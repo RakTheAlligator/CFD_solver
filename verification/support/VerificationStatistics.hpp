@@ -31,8 +31,10 @@ struct ErrorAccumulator
     double area_weighted_squared_error{};
     double linf_error{};
 
-    void add(const double cell_area, const double error) noexcept
+    void add(const double cell_area, const double error)
     {
+        if (!std::isfinite(cell_area) || !(cell_area > 0.0) || !std::isfinite(error))
+            throw std::invalid_argument("Verification requires positive finite cell area and finite error.");
         const double absolute_error{std::abs(error)};
         ++cell_count;
         total_area += cell_area;
@@ -59,11 +61,17 @@ struct ErrorAccumulator
             throw std::runtime_error("Verification produced invalid error statistics.");
         }
 
+        const double squared_rms{area_weighted_squared_error / total_area};
+        const double rms{std::isfinite(squared_rms) && (squared_rms > 0.0 || area_weighted_squared_error == 0.0)
+                             ? std::sqrt(squared_rms)
+                             : std::sqrt(area_weighted_squared_error) / std::sqrt(total_area)};
+        if (!std::isfinite(rms))
+            throw std::runtime_error("Verification RMS error is not representable.");
         return {
             .cell_count = cell_count,
             .total_area = total_area,
             .area_weighted_squared_error = area_weighted_squared_error,
-            .area_weighted_rms_error = std::sqrt(area_weighted_squared_error / total_area),
+            .area_weighted_rms_error = rms,
             .linf_error = linf_error,
         };
     }
@@ -90,13 +98,21 @@ inline std::optional<double> observed_order(const double coarse_error, const dou
         return std::nullopt;
     }
 
-    const double logarithmic_length_ratio{std::log(coarse_length / fine_length)};
+    const auto log_ratio = [](double numerator, double denominator) {
+        const double ratio{numerator / denominator};
+        if (!std::isnormal(ratio))
+            return std::log(numerator) - std::log(denominator);
+        if (ratio == 1.0)
+            return std::log1p((numerator - denominator) / denominator);
+        return std::log(ratio);
+    };
+    const double logarithmic_length_ratio{log_ratio(coarse_length, fine_length)};
     if (!std::isfinite(logarithmic_length_ratio) || logarithmic_length_ratio == 0.0)
     {
         throw std::runtime_error("Cannot compute convergence order from an invalid refinement-length ratio.");
     }
 
-    const double order{std::log(coarse_error / fine_error) / logarithmic_length_ratio};
+    const double order{log_ratio(coarse_error, fine_error) / logarithmic_length_ratio};
     if (!std::isfinite(order))
     {
         throw std::runtime_error("Computed convergence order is non-finite.");
