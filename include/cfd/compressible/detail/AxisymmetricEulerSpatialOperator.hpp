@@ -33,6 +33,11 @@ class AxisymmetricEulerSpatialOperator
     /// Caller supplies the checked Mesh, a nonzero-area boundary face and matching field.
     void validate_boundary_state(const Mesh &mesh, const ConservativeField &field, Index face) const;
 
+    [[nodiscard]] std::span<const Index> characteristic_faces() const noexcept
+    {
+        return characteristic_faces_;
+    }
+
     [[nodiscard]] const Mesh &mesh() const
     {
         return *mesh_;
@@ -82,6 +87,7 @@ class AxisymmetricEulerSpatialOperator
     std::vector<double> wave_sums_;
     std::vector<double> face_areas_;
     std::vector<double> boundary_group_areas_;
+    std::vector<Index> characteristic_faces_;
     EulerIntegralQuantities boundary_outflow_;
     double radial_source_{};
     double mass_flow_in_{};

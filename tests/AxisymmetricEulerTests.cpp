@@ -1,4 +1,5 @@
 #include "cfd/compressible/AxisymmetricEulerSolver.hpp"
+#include "cfd/compressible/EulerCharacteristicBoundaryFlux.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
 #include "support/EulerTube.hpp"
 #include "support/TestUtils.hpp"
@@ -315,6 +316,65 @@ void test_flux_errors_are_not_hidden_by_backtracking()
     require_uniform(solver.state(), value);
 }
 
+void test_characteristic_candidate_rejection()
+{
+    const auto built{cfd::build_mesh(cfd::verification::make_euler_tube(1, 1))};
+    const cfd::CaloricallyPerfectGas model{2, 1};
+    const auto initial_value{model.to_conservative({1, .5, 0, 2})};
+    const cfd::ConservativeField initial{1, initial_value};
+    const auto inlet{cfd::EulerBoundaryCondition::total_conditions_inlet(2, 25.0 / 16, {1, 0})};
+    const cfd::EulerBoundaryConditions bc{4, {Type::Axis, Type::SlipWall, inlet, Type::SlipWall}};
+    cfd::AxisymmetricEulerOptions options{.cfl = 1, .maximum_step_attempts = 3};
+    cfd::AxisymmetricEulerSolver exhausted{built.mesh, initial, model, bc, options};
+    const auto cfl{exhausted.evaluate_cfl()};
+    const auto residual{exhausted.evaluate_steady_residual()};
+    const auto before{exhausted.diagnostics()};
+    require_throws_with_message<std::runtime_error>([&] { exhausted.step(1); }, "stagnation bound",
+                                                    "An EOS-admissible incompatible trial was accepted.");
+    const auto saved{exhausted.restart_state()};
+    const auto &failed{saved.diagnostics};
+    require_uniform(saved.conservative, initial_value);
+    require(failed.rejected_steps == 3 && failed.accepted_steps == 0 && failed.time == before.time &&
+                failed.time_step == before.time_step && failed.integrals == before.integrals &&
+                failed.balance_error == before.balance_error &&
+                failed.radial_pressure_source_rate == before.radial_pressure_source_rate &&
+                failed.boundary_outflow_rate == before.boundary_outflow_rate,
+            "Rejected trials must preserve accepted diagnostics except the rejection counter.");
+    require(exhausted.evaluate_cfl().time_step == cfl.time_step &&
+                exhausted.evaluate_steady_residual().absolute_residual == residual.absolute_residual,
+            "Rejected trials changed accepted-state assembly or the cached CFL.");
+
+    // Restart the last accepted state and clip to the independently known admissible fourth trial.
+    const double p_wall{2 + (3 + std::sqrt(265.0)) / 16};
+    const double dt{.125 / (2.5 + std::sqrt(2 * p_wall) + 4)};
+    cfd::AxisymmetricEulerSolver restarted{built.mesh, saved, model, bc, options};
+    const auto resumed{restarted.step(dt)};
+    options.maximum_step_attempts = 4;
+    cfd::AxisymmetricEulerSolver retry{built.mesh, initial, model, bc, options};
+    const auto accepted{retry.step(1)};
+    require(accepted.accepted_steps == 1 && accepted.rejected_steps == 3 && resumed.rejected_steps == 3,
+            "Expected three rejections before the fourth trial.");
+    require_near(accepted.time, dt, tolerance, "Wrong physical time after retry.");
+    require_balance(accepted);
+    require_balance(resumed);
+    const double q{(2 * std::sqrt(13.0) - 7) / 6}, temperature{25.0 / 16 - q * q / 4};
+    const double pressure{2 * std::pow(temperature / (25.0 / 16), 2)}, rho{pressure / temperature};
+    require_uniform(retry.state(), {1 + dt * rho * q, .5 + dt * (rho * q * q + pressure - p_wall), 0,
+                                    2.125 + dt * (2 * pressure + .5 * rho * q * q) * q});
+    require_uniform(restarted.state(), retry.state().state(0));
+    require(retry.evaluate_cfl().time_step != cfl.time_step &&
+                retry.evaluate_steady_residual().absolute_residual != residual.absolute_residual,
+            "Acceptance did not invalidate the old spatial and CFL caches.");
+
+    const auto wrong{cfd::EulerBoundaryCondition::total_conditions_inlet(2, 2, {-1, 0})};
+    cfd::AxisymmetricEulerSolver bad{
+        built.mesh, initial, model, {4, {Type::Axis, Type::SlipWall, wrong, Type::SlipWall}}};
+    require_throws_with_message<std::runtime_error>([&] { bad.step(1); }, "direction",
+                                                    "Invalid inlet orientation must propagate.");
+    require(bad.diagnostics().rejected_steps == 0 && bad.diagnostics().time == 0,
+            "Configuration failure must not be counted as a rejection.");
+}
+
 void test_receding_slip_wall_has_positive_pressure()
 {
     const auto built{cfd::build_mesh(cfd::verification::make_euler_tube(1, 1))};
@@ -352,6 +412,8 @@ int main()
     failures +=
         cfd::test::run_test("Euler persistent alternating buffers", test_state_buffers_alternate_without_copying);
     failures += cfd::test::run_test("Euler unrecoverable flux error", test_flux_errors_are_not_hidden_by_backtracking);
+    failures +=
+        cfd::test::run_test("Euler characteristic candidate rejection", test_characteristic_candidate_rejection);
     failures += cfd::test::run_test("Euler receding slip-wall pressure", test_receding_slip_wall_has_positive_pressure);
     return cfd::test::finish_tests(failures, "axisymmetric Euler");
 }

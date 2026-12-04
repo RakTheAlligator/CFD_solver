@@ -50,9 +50,14 @@ Euler explicite utilise un pas global `CFL min(V / sum(A lambda))`, CFL=0.2
 par défaut. Cette estimation de faces ne garantit pas à elle seule
 l'admissibilité avec la source géométrique : les candidats invalides entraînent
 une division globale du pas par deux, avec un nombre de tentatives borné.
-Aucun clipping n'est appliqué. Les erreurs de flux/assemblage ne sont pas
-réessayées. Un échec conserve le dernier état accepté et signale cellule,
-état candidat et pas ; une absence de progression temporelle est rejetée.
+Avant acceptation, les faces à condition caractéristique sont réévaluées
+avec le candidat. Une incompatibilité caractéristique typée réduit le pas
+de moitié comme un refus de l'EOS. Les erreurs d'assemblage de l'état courant,
+de configuration ou d'arithmétique restent fatales. Aucun clipping.
+Sur refus, seuls les compteurs de rejet évoluent. L'état, le temps, les
+bilans du dernier pas accepté et ses données de reprise restent disponibles.
+Un nouveau pas part de l'état et du cache conservés. Le budget de rejets
+cumulés s'applique aussi après reprise.
 
 ## Exemple Sod reproductible
 

@@ -19,6 +19,21 @@ namespace
 {
 using Clock = std::chrono::steady_clock;
 
+bool is_characteristic(const EulerBoundaryConditionType type) noexcept
+{
+    switch (type)
+    {
+    case EulerBoundaryConditionType::TotalConditionsInlet:
+    case EulerBoundaryConditionType::MassFlowInlet:
+    case EulerBoundaryConditionType::SupersonicInlet:
+    case EulerBoundaryConditionType::PressureOutlet:
+    case EulerBoundaryConditionType::SupersonicOutlet:
+        return true;
+    default:
+        return false;
+    }
+}
+
 void validate_boundary_geometry(const Mesh &mesh, const EulerBoundaryConditions &conditions)
 {
     if (conditions.size() != mesh.boundary_groups().size())
@@ -109,6 +124,8 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(const Mesh &m
         {
             const auto group{mesh.face_boundary_ids()[face]};
             const auto type{boundary_conditions_[group]};
+            if (is_characteristic(type))
+                characteristic_faces_.push_back(face);
             if (type == EulerBoundaryConditionType::MassFlowInlet)
                 boundary_group_areas_[group] =
                     finite_value(static_cast<long double>(boundary_group_areas_[group]) + face_areas_[face]);

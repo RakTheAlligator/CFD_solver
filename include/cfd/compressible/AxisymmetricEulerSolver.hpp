@@ -124,7 +124,9 @@ class AxisymmetricEulerSolver
     /// dt = CFL*min(V/sum(A*lambda)); zero-area axis faces contribute nothing.
     /// The radial source is explicit; this face CFL alone is not a positivity
     /// theorem. Inadmissible candidates halve dt, with a bounded attempt count.
-    /// Only candidate-state failures are retried: flux/BC/assembly errors propagate.
+    /// Candidate EOS failures and typed characteristic incompatibilities halve dt.
+    /// Characteristic faces are checked before acceptance using the same flux
+    /// evaluation as assembly. Other arithmetic and configuration failures propagate.
     /// On failure the last accepted state/time are preserved; rejected-step counts
     /// include all tested invalid candidates. Diagnostics describe accepted steps.
     /// @throws std::invalid_argument If final_time is non-finite or earlier than time.

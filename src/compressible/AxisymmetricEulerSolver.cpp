@@ -1,6 +1,7 @@
 #include "cfd/compressible/AxisymmetricEulerSolver.hpp"
 
 #include "EulerFiniteValue.hpp"
+#include "cfd/compressible/EulerCharacteristicBoundaryFlux.hpp"
 #include "cfd/mesh/Mesh.hpp"
 
 #include <algorithm>
@@ -47,6 +48,30 @@ EulerIntegralQuantities balance_error(const EulerIntegralQuantities &before, con
                      static_cast<long double>(dt) * (static_cast<long double>(outflow.momentum_r) - source)),
         finite_value(static_cast<long double>(after.energy) - before.energy +
                      static_cast<long double>(dt) * outflow.energy)};
+}
+
+bool candidate_boundaries_compatible(const detail::AxisymmetricEulerSpatialOperator &spatial,
+                                     const ConservativeField &candidate, const double dt, std::string &failure)
+{
+    const auto &mesh{spatial.mesh()};
+    for (const Index face : spatial.characteristic_faces())
+    {
+        try
+        {
+            spatial.validate_boundary_state(mesh, candidate, face);
+        }
+        catch (const EulerCharacteristicCompatibilityError &error)
+        {
+            std::ostringstream message;
+            message.precision(17);
+            message << "Euler incompatible candidate BC: face=" << face
+                    << ", cell=" << mesh.face_adjacencies()[face].owner << ", group=" << mesh.face_boundary_ids()[face]
+                    << ", dt=" << dt << ": " << error.what();
+            failure = message.str();
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -182,7 +207,7 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
             }
             candidate.set_state(cell, value);
         }
-        if (admissible)
+        if (admissible && candidate_boundaries_compatible(spatial_, candidate, dt, failure))
         {
             const auto summary{spatial_.summarize(candidate)};
             AxisymmetricEulerResult next;
