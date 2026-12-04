@@ -23,7 +23,8 @@ namespace cfd
 ///
 /// @note Copy construction is an intentional deep O(N) copy that allocates and
 ///       copies both component arrays. Numerical hot paths should pass velocity
-///       fields by reference.
+///       fields by reference. Component access borrows storage from an lvalue.
+///       Treat saved views as invalid after moving or destroying the owner.
 class CellVelocityField
 {
   public:
@@ -50,31 +51,34 @@ class CellVelocityField
 
     /// Returns the mutable x-velocity component field.
     [[nodiscard]]
-    CellScalarField &u() noexcept
+    CellScalarView u() & noexcept
     {
         return u_;
     }
 
     /// Returns the read-only x-velocity component field.
     [[nodiscard]]
-    const CellScalarField &u() const noexcept
+    ConstCellScalarView u() const & noexcept
     {
         return u_;
     }
 
     /// Returns the mutable y-velocity component field.
     [[nodiscard]]
-    CellScalarField &v() noexcept
+    CellScalarView v() & noexcept
     {
         return v_;
     }
 
     /// Returns the read-only y-velocity component field.
     [[nodiscard]]
-    const CellScalarField &v() const noexcept
+    ConstCellScalarView v() const & noexcept
     {
         return v_;
     }
+
+    ConstCellScalarView u() const && = delete;
+    ConstCellScalarView v() const && = delete;
 
   private:
     CellScalarField u_;

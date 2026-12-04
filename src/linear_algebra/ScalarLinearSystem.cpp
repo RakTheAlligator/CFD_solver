@@ -1,35 +1,14 @@
 #include "cfd/linear_algebra/ScalarLinearSystem.hpp"
 
+#include "SpansOverlap.hpp"
 #include "cfd/mesh/Face.hpp"
 #include "cfd/mesh/Mesh.hpp"
 
 #include <algorithm>
-#include <functional>
 #include <stdexcept>
 
 namespace cfd
 {
-
-namespace
-{
-
-[[nodiscard]]
-bool spans_overlap(const std::span<const double> input, const std::span<double> output) noexcept
-{
-    if (input.empty() || output.empty())
-    {
-        return false;
-    }
-
-    const double *const input_begin{input.data()};
-    const double *const input_end{input.data() + input.size()};
-    const double *const output_begin{output.data()};
-    const double *const output_end{output.data() + output.size()};
-    const std::less<const double *> precedes;
-    return precedes(input_begin, output_end) && precedes(output_begin, input_end);
-}
-
-} // namespace
 
 ScalarLinearSystem::ScalarLinearSystem(const Mesh &mesh)
     : mesh_(&mesh), diagonal_(mesh.cell_count()), owner_neighbor_coefficients_(mesh.face_count()),
@@ -112,6 +91,7 @@ void ScalarLinearSystem::clear() noexcept
 
 void ScalarLinearSystem::apply_matrix(const std::span<const double> input, const std::span<double> output) const
 {
+    const Mesh &mesh{*mesh_};
     if (input.size() != cell_count())
     {
         throw std::invalid_argument("Scalar linear system input size must match its cell count.");
@@ -120,9 +100,15 @@ void ScalarLinearSystem::apply_matrix(const std::span<const double> input, const
     {
         throw std::invalid_argument("Scalar linear system output size must match its cell count.");
     }
-    if (spans_overlap(input, output))
+    if (detail::spans_overlap(input, output))
     {
         throw std::invalid_argument("Scalar linear system input and output spans must not overlap.");
+    }
+
+    if (detail::spans_overlap(output, diagonal_) || detail::spans_overlap(output, owner_neighbor_coefficients_) ||
+        detail::spans_overlap(output, neighbor_owner_coefficients_))
+    {
+        throw std::invalid_argument("Scalar linear system output must not overlap matrix coefficients.");
     }
 
     for (Index cell_id = 0; cell_id < cell_count(); ++cell_id)
@@ -130,7 +116,7 @@ void ScalarLinearSystem::apply_matrix(const std::span<const double> input, const
         output[cell_id] = diagonal_[cell_id] * input[cell_id];
     }
 
-    const auto face_adjacencies{mesh_->face_adjacencies()};
+    const auto face_adjacencies{mesh.face_adjacencies()};
     for (Index face_id = 0; face_id < face_count(); ++face_id)
     {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};

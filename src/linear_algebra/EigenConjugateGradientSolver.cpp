@@ -1,5 +1,6 @@
 #include "cfd/linear_algebra/EigenConjugateGradientSolver.hpp"
 
+#include "SpansOverlap.hpp"
 #include "cfd/linear_algebra/EigenSparseMatrixPattern.hpp"
 #include "cfd/linear_algebra/ScalarLinearSystem.hpp"
 
@@ -7,7 +8,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -17,22 +17,6 @@ namespace cfd
 
 namespace
 {
-
-[[nodiscard]]
-bool spans_overlap(const std::span<const double> first, const std::span<double> second) noexcept
-{
-    if (first.empty() || second.empty())
-    {
-        return false;
-    }
-
-    const double *const first_begin{first.data()};
-    const double *const first_end{first.data() + first.size()};
-    const double *const second_begin{second.data()};
-    const double *const second_end{second.data() + second.size()};
-    const std::less<const double *> precedes;
-    return precedes(first_begin, second_end) && precedes(second_begin, first_end);
-}
 
 void require_finite(const std::span<const double> values, const char *const message)
 {
@@ -136,7 +120,7 @@ LinearSolveResult EigenConjugateGradientSolver::solve(const std::span<const doub
     {
         throw std::invalid_argument("Eigen conjugate-gradient vectors must match the prepared matrix size.");
     }
-    if (spans_overlap(rhs, solution))
+    if (detail::spans_overlap(rhs, solution))
     {
         throw std::invalid_argument("Eigen conjugate-gradient RHS and solution spans must not overlap.");
     }

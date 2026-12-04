@@ -102,6 +102,20 @@ void test_uniform_inlet_and_no_flux_changes()
     }
 }
 
+void test_rejects_empty_velocity()
+{
+    const auto mesh{make_mesh()};
+    const auto boundary{conditions()};
+    cfd::CellVelocityField velocity{0};
+    cfd::CellScalarField pressure{mesh.cell_count()};
+    require_throws_with_message<std::invalid_argument>(
+        [&] {
+            cfd::app::initialize_from_boundary_conditions(mesh, boundary.u, boundary.v, boundary.p, boundary.correction,
+                                                          {}, 0, velocity, pressure);
+        },
+        "cardinalities", "Boundary initialization accepted an empty velocity field.");
+}
+
 void test_weighted_inflows_ignore_outflow()
 {
     const auto mesh{make_mesh()};
@@ -264,6 +278,7 @@ void test_cardinalities_and_pressure_pairing()
 int main()
 {
     int failures{};
+    failures += cfd::test::run_test("reject empty velocity", test_rejects_empty_velocity);
     failures += cfd::test::run_test("uniform inlet and unchanged flux", test_uniform_inlet_and_no_flux_changes);
     failures += cfd::test::run_test("weighted inflow excludes outflow", test_weighted_inflows_ignore_outflow);
     failures += cfd::test::run_test("fallback without inflow", test_no_inflow_preserves_fallback);

@@ -47,10 +47,6 @@ void initialize_from_boundary_conditions(
     {
         throw std::invalid_argument("Boundary initialization cardinalities must match the Mesh.");
     }
-    if (&pressure == &velocity.u() || &pressure == &velocity.v())
-    {
-        throw std::invalid_argument("Boundary initialization requires distinct velocity and pressure outputs.");
-    }
     if (!std::isfinite(fallback_velocity.x) || !std::isfinite(fallback_velocity.y) || !std::isfinite(fallback_pressure))
     {
         throw std::invalid_argument("Boundary initialization requires finite internalField fallback values.");

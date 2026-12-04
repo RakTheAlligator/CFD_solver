@@ -318,6 +318,14 @@ void test_rejects_cardinality_mismatches()
             cfd::compute_least_squares_gradient(mesh, field, wrong_boundary_conditions, gradient);
         },
         "Least-squares gradient accepted boundary conditions with incorrect cardinality.");
+
+    gradient[0] = {2.0, 3.0};
+    const cfd::ConstCellScalarView aliased{std::span<const double>{&gradient[0].x, 1}};
+    require_throws<std::invalid_argument>(
+        [&] { cfd::compute_least_squares_gradient(mesh, aliased, boundary_conditions, gradient); },
+        "Least-squares gradient accepted a scalar view of its gradient workspace.");
+    cfd::test::require(gradient[0].x == 2.0 && gradient[0].y == 3.0,
+                       "Rejected gradient reconstruction changed its output.");
 }
 
 } // namespace

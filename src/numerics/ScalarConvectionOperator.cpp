@@ -1,6 +1,6 @@
 #include "cfd/numerics/ScalarConvectionOperator.hpp"
 
-#include "cfd/field/CellScalarField.hpp"
+#include "SpansOverlap.hpp"
 #include "cfd/field/CellVectorField.hpp"
 #include "cfd/field/FaceFluxField.hpp"
 #include "cfd/field/ScalarBoundaryConditions.hpp"
@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <functional>
 #include <stdexcept>
 
 namespace cfd
@@ -54,21 +53,7 @@ void validate_gradient_size(const Mesh &mesh, const CellVectorField &gradient)
     }
 }
 
-[[nodiscard]]
-bool spans_overlap(const std::span<const double> first, const std::span<const double> second) noexcept
-{
-    if (first.empty() || second.empty())
-    {
-        return false;
-    }
-
-    const double *const first_end{first.data() + first.size()};
-    const double *const second_end{second.data() + second.size()};
-    const std::less<const double *> pointer_less;
-    return pointer_less(first.data(), second_end) && pointer_less(second.data(), first_end);
-}
-
-void validate_barth_jespersen_inputs(const Mesh &mesh, const CellScalarField &field, const CellVectorField &gradient,
+void validate_barth_jespersen_inputs(const Mesh &mesh, ConstCellScalarView field, const CellVectorField &gradient,
                                      const FaceFluxField &face_flux, const std::span<double> limiter_workspace)
 {
     if (field.size() != mesh.cell_count())
@@ -198,13 +183,13 @@ ScalarConvectionOperator::ScalarConvectionOperator(const Mesh &mesh, const Scala
         return;
     }
 
-    internal_face_interpolation_weights_.resize(mesh_->face_count());
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto cell_centers{mesh_->cell_centers()};
-    const auto face_centers{mesh_->face_centers()};
-    const auto face_lengths{mesh_->face_lengths()};
-    const auto face_area_vectors{mesh_->face_area_vectors()};
-    for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+    internal_face_interpolation_weights_.resize(mesh.face_count());
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto cell_centers{mesh.cell_centers()};
+    const auto face_centers{mesh.face_centers()};
+    const auto face_lengths{mesh.face_lengths()};
+    const auto face_area_vectors{mesh.face_area_vectors()};
+    for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
     {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};
         if (adjacency.is_boundary())
@@ -226,17 +211,18 @@ ScalarConvectionOperator::ScalarConvectionOperator(const Mesh &mesh, const Scala
 HybridConvectionFaceCounts ScalarConvectionOperator::classify_hybrid_faces(
     const FaceFluxField &face_flux, const std::span<const double> face_diffusion_conductances) const
 {
+    const Mesh &mesh{*mesh_};
     if (scheme_ != ScalarConvectionScheme::Hybrid)
     {
         throw std::invalid_argument("Hybrid face classification requires a Hybrid convection operator.");
     }
-    validate_face_flux_count(*mesh_, face_flux);
-    validate_hybrid_conductance_count(*mesh_, scheme_, face_diffusion_conductances);
+    validate_face_flux_count(mesh, face_flux);
+    validate_hybrid_conductance_count(mesh, scheme_, face_diffusion_conductances);
 
     HybridConvectionFaceCounts counts;
-    const auto face_adjacencies{mesh_->face_adjacencies()};
+    const auto face_adjacencies{mesh.face_adjacencies()};
     const auto flux_values{face_flux.values()};
-    for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+    for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
     {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};
         const double carrier_flux{flux_values[face_id]};
@@ -267,12 +253,13 @@ HybridConvectionFaceCounts ScalarConvectionOperator::classify_hybrid_faces(
     return counts;
 }
 
-void ScalarConvectionOperator::compute_flux_balance(const CellScalarField &field,
+void ScalarConvectionOperator::compute_flux_balance(ConstCellScalarView field,
                                                     const ScalarBoundaryConditions &boundary_conditions,
-                                                    const FaceFluxField &face_flux, CellScalarField &flux_balance,
+                                                    const FaceFluxField &face_flux, CellScalarView flux_balance,
                                                     const std::span<const double> face_diffusion_conductances) const
 {
-    const Index cell_count{mesh_->cell_count()};
+    const Mesh &mesh{*mesh_};
+    const Index cell_count{mesh.cell_count()};
 
     if (scheme_ == ScalarConvectionScheme::LinearUpwind)
     {
@@ -287,20 +274,23 @@ void ScalarConvectionOperator::compute_flux_balance(const CellScalarField &field
     {
         throw std::invalid_argument("Scalar convection output size must match the mesh cell count.");
     }
-    validate_face_flux_count(*mesh_, face_flux);
-    validate_boundary_condition_count(*mesh_, boundary_conditions);
-    validate_hybrid_conductance_count(*mesh_, scheme_, face_diffusion_conductances);
-    if (&field == &flux_balance)
+    validate_face_flux_count(mesh, face_flux);
+    validate_boundary_condition_count(mesh, boundary_conditions);
+    validate_hybrid_conductance_count(mesh, scheme_, face_diffusion_conductances);
+    if (detail::spans_overlap(field.values(), flux_balance.values()) ||
+        detail::spans_overlap(face_flux.values(), flux_balance.values()) ||
+        (scheme_ == ScalarConvectionScheme::Hybrid &&
+         detail::spans_overlap(face_diffusion_conductances, flux_balance.values())))
     {
-        throw std::invalid_argument("Scalar convection output must not alias the input scalar field.");
+        throw std::invalid_argument("Scalar convection output must not overlap input storage.");
     }
 
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto face_boundary_ids{mesh_->face_boundary_ids()};
-    const auto cell_centers{mesh_->cell_centers()};
-    const auto face_centers{mesh_->face_centers()};
-    const auto face_lengths{mesh_->face_lengths()};
-    const auto face_area_vectors{mesh_->face_area_vectors()};
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto face_boundary_ids{mesh.face_boundary_ids()};
+    const auto cell_centers{mesh.cell_centers()};
+    const auto face_centers{mesh.face_centers()};
+    const auto face_lengths{mesh.face_lengths()};
+    const auto face_area_vectors{mesh.face_area_vectors()};
     const auto field_values{field.values()};
     const auto flux_values{face_flux.values()};
     auto balance_values{flux_balance.values()};
@@ -309,7 +299,7 @@ void ScalarConvectionOperator::compute_flux_balance(const CellScalarField &field
 
     if (scheme_ == ScalarConvectionScheme::Linear)
     {
-        for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+        for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
         {
             const FaceAdjacency &adjacency{face_adjacencies[face_id]};
             const Index owner_id{adjacency.owner};
@@ -348,7 +338,7 @@ void ScalarConvectionOperator::compute_flux_balance(const CellScalarField &field
 
     if (scheme_ == ScalarConvectionScheme::Hybrid)
     {
-        for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+        for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
         {
             const FaceAdjacency &adjacency{face_adjacencies[face_id]};
             const Index owner_id{adjacency.owner};
@@ -397,7 +387,7 @@ void ScalarConvectionOperator::compute_flux_balance(const CellScalarField &field
         return;
     }
 
-    for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+    for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
     {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};
         const Index owner_id{adjacency.owner};
@@ -435,23 +425,24 @@ void ScalarConvectionOperator::compute_flux_balance(const CellScalarField &field
     }
 }
 
-void ScalarConvectionOperator::compute_barth_jespersen_limiter(const CellScalarField &field,
+void ScalarConvectionOperator::compute_barth_jespersen_limiter(ConstCellScalarView field,
                                                                const ScalarBoundaryConditions &boundary_conditions,
                                                                const CellVectorField &gradient,
                                                                const std::span<double> limiter_coefficients) const
 {
-    const auto cell_offsets{mesh_->cell_node_offsets()};
-    const auto cell_faces{mesh_->cell_faces()};
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto face_boundary_ids{mesh_->face_boundary_ids()};
-    const auto cell_centers{mesh_->cell_centers()};
-    const auto face_centers{mesh_->face_centers()};
-    const auto face_lengths{mesh_->face_lengths()};
-    const auto face_area_vectors{mesh_->face_area_vectors()};
+    const Mesh &mesh{*mesh_};
+    const auto cell_offsets{mesh.cell_node_offsets()};
+    const auto cell_faces{mesh.cell_faces()};
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto face_boundary_ids{mesh.face_boundary_ids()};
+    const auto cell_centers{mesh.cell_centers()};
+    const auto face_centers{mesh.face_centers()};
+    const auto face_lengths{mesh.face_lengths()};
+    const auto face_area_vectors{mesh.face_area_vectors()};
     const auto field_values{field.values()};
     const auto gradient_values{gradient.values()};
 
-    for (Index cell_id = 0; cell_id < mesh_->cell_count(); ++cell_id)
+    for (Index cell_id = 0; cell_id < mesh.cell_count(); ++cell_id)
     {
         const double cell_value{field_values[cell_id]};
         double minimum_value{cell_value};
@@ -509,11 +500,12 @@ void ScalarConvectionOperator::compute_barth_jespersen_limiter(const CellScalarF
     }
 }
 
-void ScalarConvectionOperator::compute_flux_balance(const CellScalarField &field,
+void ScalarConvectionOperator::compute_flux_balance(ConstCellScalarView field,
                                                     const ScalarBoundaryConditions &boundary_conditions,
                                                     const FaceFluxField &face_flux, const CellVectorField &gradient,
-                                                    CellScalarField &flux_balance) const
+                                                    CellScalarView flux_balance) const
 {
+    const Mesh &mesh{*mesh_};
     if (scheme_ != ScalarConvectionScheme::LinearUpwind)
     {
         throw std::invalid_argument("Gradient-aware convection flux balance requires a LinearUpwind operator.");
@@ -524,7 +516,7 @@ void ScalarConvectionOperator::compute_flux_balance(const CellScalarField &field
         throw std::invalid_argument("Limited LinearUpwind flux balance requires a limiter workspace.");
     }
 
-    const Index cell_count{mesh_->cell_count()};
+    const Index cell_count{mesh.cell_count()};
     if (field.size() != cell_count)
     {
         throw std::invalid_argument("Scalar convection field size must match the mesh cell count.");
@@ -533,20 +525,22 @@ void ScalarConvectionOperator::compute_flux_balance(const CellScalarField &field
     {
         throw std::invalid_argument("Scalar convection output size must match the mesh cell count.");
     }
-    validate_gradient_size(*mesh_, gradient);
-    validate_face_flux_count(*mesh_, face_flux);
-    validate_boundary_condition_count(*mesh_, boundary_conditions);
-    if (&field == &flux_balance)
+    validate_gradient_size(mesh, gradient);
+    validate_face_flux_count(mesh, face_flux);
+    validate_boundary_condition_count(mesh, boundary_conditions);
+    if (detail::spans_overlap(field.values(), flux_balance.values()) ||
+        detail::spans_overlap(face_flux.values(), flux_balance.values()) ||
+        detail::spans_overlap(flux_balance.values(), gradient.values()))
     {
-        throw std::invalid_argument("Scalar convection output must not alias the input scalar field.");
+        throw std::invalid_argument("Scalar convection output must not overlap input storage.");
     }
 
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto face_boundary_ids{mesh_->face_boundary_ids()};
-    const auto cell_centers{mesh_->cell_centers()};
-    const auto face_centers{mesh_->face_centers()};
-    const auto face_lengths{mesh_->face_lengths()};
-    const auto face_area_vectors{mesh_->face_area_vectors()};
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto face_boundary_ids{mesh.face_boundary_ids()};
+    const auto cell_centers{mesh.cell_centers()};
+    const auto face_centers{mesh.face_centers()};
+    const auto face_lengths{mesh.face_lengths()};
+    const auto face_area_vectors{mesh.face_area_vectors()};
     const auto field_values{field.values()};
     const auto gradient_values{gradient.values()};
     const auto flux_values{face_flux.values()};
@@ -554,7 +548,7 @@ void ScalarConvectionOperator::compute_flux_balance(const CellScalarField &field
 
     std::fill(balance_values.begin(), balance_values.end(), 0.0);
 
-    for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+    for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
     {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};
         const Index owner_id{adjacency.owner};
@@ -603,18 +597,19 @@ void ScalarConvectionOperator::compute_flux_balance(const CellScalarField &field
     }
 }
 
-void ScalarConvectionOperator::compute_flux_balance(const CellScalarField &field,
+void ScalarConvectionOperator::compute_flux_balance(ConstCellScalarView field,
                                                     const ScalarBoundaryConditions &boundary_conditions,
                                                     const FaceFluxField &face_flux, const CellVectorField &gradient,
                                                     const std::span<double> limiter_workspace,
-                                                    CellScalarField &flux_balance) const
+                                                    CellScalarView flux_balance) const
 {
+    const Mesh &mesh{*mesh_};
     if (scheme_ != ScalarConvectionScheme::LinearUpwind)
     {
         throw std::invalid_argument("Gradient-aware convection flux balance requires a LinearUpwind operator.");
     }
 
-    const Index cell_count{mesh_->cell_count()};
+    const Index cell_count{mesh.cell_count()};
     if (field.size() != cell_count)
     {
         throw std::invalid_argument("Scalar convection field size must match the mesh cell count.");
@@ -623,31 +618,35 @@ void ScalarConvectionOperator::compute_flux_balance(const CellScalarField &field
     {
         throw std::invalid_argument("Scalar convection output size must match the mesh cell count.");
     }
-    validate_gradient_size(*mesh_, gradient);
-    validate_face_flux_count(*mesh_, face_flux);
-    validate_boundary_condition_count(*mesh_, boundary_conditions);
-    if (&field == &flux_balance)
+    validate_gradient_size(mesh, gradient);
+    validate_face_flux_count(mesh, face_flux);
+    validate_boundary_condition_count(mesh, boundary_conditions);
+    if (detail::spans_overlap(field.values(), flux_balance.values()) ||
+        detail::spans_overlap(face_flux.values(), flux_balance.values()) ||
+        detail::spans_overlap(flux_balance.values(), gradient.values()))
     {
-        throw std::invalid_argument("Scalar convection output must not alias the input scalar field.");
+        throw std::invalid_argument("Scalar convection output must not overlap input storage.");
     }
-    if (spans_overlap(limiter_workspace, field.values()) || spans_overlap(limiter_workspace, face_flux.values()) ||
-        spans_overlap(limiter_workspace, flux_balance.values()))
+    if (detail::spans_overlap(limiter_workspace, field.values()) ||
+        detail::spans_overlap(limiter_workspace, face_flux.values()) ||
+        detail::spans_overlap(limiter_workspace, gradient.values()) ||
+        detail::spans_overlap(limiter_workspace, flux_balance.values()))
     {
         throw std::invalid_argument("Barth-Jespersen limiter workspace must not overlap input or output storage.");
     }
 
     if (limiter_ == ScalarConvectionLimiter::BarthJespersen)
     {
-        validate_barth_jespersen_inputs(*mesh_, field, gradient, face_flux, limiter_workspace);
+        validate_barth_jespersen_inputs(mesh, field, gradient, face_flux, limiter_workspace);
         compute_barth_jespersen_limiter(field, boundary_conditions, gradient, limiter_workspace);
     }
 
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto face_boundary_ids{mesh_->face_boundary_ids()};
-    const auto cell_centers{mesh_->cell_centers()};
-    const auto face_centers{mesh_->face_centers()};
-    const auto face_lengths{mesh_->face_lengths()};
-    const auto face_area_vectors{mesh_->face_area_vectors()};
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto face_boundary_ids{mesh.face_boundary_ids()};
+    const auto cell_centers{mesh.cell_centers()};
+    const auto face_centers{mesh.face_centers()};
+    const auto face_lengths{mesh.face_lengths()};
+    const auto face_area_vectors{mesh.face_area_vectors()};
     const auto field_values{field.values()};
     const auto gradient_values{gradient.values()};
     const auto flux_values{face_flux.values()};
@@ -655,7 +654,7 @@ void ScalarConvectionOperator::compute_flux_balance(const CellScalarField &field
 
     std::fill(balance_values.begin(), balance_values.end(), 0.0);
 
-    for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+    for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
     {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};
         const Index owner_id{adjacency.owner};
@@ -712,11 +711,12 @@ void ScalarConvectionOperator::add_matrix_contributions(const ScalarBoundaryCond
                                                         const FaceFluxField &face_flux, ScalarLinearSystem &system,
                                                         const std::span<const double> face_diffusion_conductances) const
 {
-    validate_boundary_condition_count(*mesh_, boundary_conditions);
-    validate_face_flux_count(*mesh_, face_flux);
-    validate_hybrid_conductance_count(*mesh_, scheme_, face_diffusion_conductances);
-    if (&system.mesh() != mesh_ || system.cell_count() != mesh_->cell_count() ||
-        system.face_count() != mesh_->face_count())
+    const Mesh &mesh{*mesh_};
+    validate_boundary_condition_count(mesh, boundary_conditions);
+    validate_face_flux_count(mesh, face_flux);
+    validate_hybrid_conductance_count(mesh, scheme_, face_diffusion_conductances);
+    if (&system.mesh() != &mesh || system.cell_count() != mesh.cell_count() ||
+        system.face_count() != mesh.face_count())
     {
         throw std::invalid_argument("Scalar convection system must reference the operator Mesh.");
     }
@@ -724,13 +724,20 @@ void ScalarConvectionOperator::add_matrix_contributions(const ScalarBoundaryCond
     auto diagonal{system.diagonal()};
     auto owner_neighbor_coefficients{system.owner_neighbor_coefficients()};
     auto neighbor_owner_coefficients{system.neighbor_owner_coefficients()};
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto face_boundary_ids{mesh_->face_boundary_ids()};
+    if (scheme_ == ScalarConvectionScheme::Hybrid &&
+        (detail::spans_overlap(face_diffusion_conductances, diagonal) ||
+         detail::spans_overlap(face_diffusion_conductances, owner_neighbor_coefficients) ||
+         detail::spans_overlap(face_diffusion_conductances, neighbor_owner_coefficients)))
+    {
+        throw std::invalid_argument("Hybrid conductances must not overlap assembled matrix coefficients.");
+    }
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto face_boundary_ids{mesh.face_boundary_ids()};
     const auto flux_values{face_flux.values()};
 
     if (scheme_ == ScalarConvectionScheme::Linear)
     {
-        for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+        for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
         {
             const FaceAdjacency &adjacency{face_adjacencies[face_id]};
             const double carrier_flux{flux_values[face_id]};
@@ -757,7 +764,7 @@ void ScalarConvectionOperator::add_matrix_contributions(const ScalarBoundaryCond
 
     if (scheme_ == ScalarConvectionScheme::Hybrid)
     {
-        for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+        for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
         {
             const FaceAdjacency &adjacency{face_adjacencies[face_id]};
             const double carrier_flux{flux_values[face_id]};
@@ -802,7 +809,7 @@ void ScalarConvectionOperator::add_matrix_contributions(const ScalarBoundaryCond
         return;
     }
 
-    for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+    for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
     {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};
         const double carrier_flux{flux_values[face_id]};
@@ -830,22 +837,30 @@ void ScalarConvectionOperator::add_boundary_rhs(const ScalarBoundaryConditions &
                                                 const FaceFluxField &face_flux, const std::span<double> rhs,
                                                 const std::span<const double> face_diffusion_conductances) const
 {
-    validate_boundary_condition_count(*mesh_, boundary_conditions);
-    validate_face_flux_count(*mesh_, face_flux);
-    validate_rhs_size(*mesh_, rhs);
-    validate_hybrid_conductance_count(*mesh_, scheme_, face_diffusion_conductances);
+    const Mesh &mesh{*mesh_};
+    validate_boundary_condition_count(mesh, boundary_conditions);
+    validate_face_flux_count(mesh, face_flux);
+    validate_rhs_size(mesh, rhs);
+    validate_hybrid_conductance_count(mesh, scheme_, face_diffusion_conductances);
 
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto face_boundary_ids{mesh_->face_boundary_ids()};
-    const auto cell_centers{mesh_->cell_centers()};
-    const auto face_centers{mesh_->face_centers()};
-    const auto face_lengths{mesh_->face_lengths()};
-    const auto face_area_vectors{mesh_->face_area_vectors()};
+    if (detail::spans_overlap(rhs, face_flux.values()) ||
+        (scheme_ == ScalarConvectionScheme::Hybrid && detail::spans_overlap(rhs, face_diffusion_conductances)))
+    {
+        throw std::invalid_argument(
+            "Scalar convection boundary RHS must not overlap face flux or Hybrid conductances.");
+    }
+
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto face_boundary_ids{mesh.face_boundary_ids()};
+    const auto cell_centers{mesh.cell_centers()};
+    const auto face_centers{mesh.face_centers()};
+    const auto face_lengths{mesh.face_lengths()};
+    const auto face_area_vectors{mesh.face_area_vectors()};
     const auto flux_values{face_flux.values()};
 
     if (scheme_ == ScalarConvectionScheme::Linear)
     {
-        for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+        for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
         {
             const FaceAdjacency &adjacency{face_adjacencies[face_id]};
             if (!adjacency.is_boundary())
@@ -873,7 +888,7 @@ void ScalarConvectionOperator::add_boundary_rhs(const ScalarBoundaryConditions &
 
     if (scheme_ == ScalarConvectionScheme::Hybrid)
     {
-        for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+        for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
         {
             const FaceAdjacency &adjacency{face_adjacencies[face_id]};
             const double diffusion_conductance{validated_hybrid_conductance(face_diffusion_conductances, face_id)};
@@ -904,7 +919,7 @@ void ScalarConvectionOperator::add_boundary_rhs(const ScalarBoundaryConditions &
         return;
     }
 
-    for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+    for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
     {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};
         const double carrier_flux{flux_values[face_id]};
@@ -933,6 +948,7 @@ void ScalarConvectionOperator::add_deferred_correction_rhs(const CellVectorField
                                                            const FaceFluxField &face_flux,
                                                            const std::span<double> rhs) const
 {
+    const Mesh &mesh{*mesh_};
     if (scheme_ != ScalarConvectionScheme::LinearUpwind)
     {
         return;
@@ -942,12 +958,12 @@ void ScalarConvectionOperator::add_deferred_correction_rhs(const CellVectorField
         throw std::invalid_argument("Limited LinearUpwind assembly requires field data and a limiter workspace.");
     }
 
-    validate_gradient_size(*mesh_, gradient);
-    validate_face_flux_count(*mesh_, face_flux);
-    validate_rhs_size(*mesh_, rhs);
-    if (spans_overlap(rhs, face_flux.values()))
+    validate_gradient_size(mesh, gradient);
+    validate_face_flux_count(mesh, face_flux);
+    validate_rhs_size(mesh, rhs);
+    if (detail::spans_overlap(rhs, face_flux.values()) || detail::spans_overlap(rhs, gradient.values()))
     {
-        throw std::invalid_argument("Scalar convection RHS must not overlap face-flux storage.");
+        throw std::invalid_argument("Scalar convection RHS must not overlap face-flux or gradient storage.");
     }
     add_linear_upwind_deferred_correction(gradient, face_flux, {}, rhs);
 }
@@ -957,12 +973,13 @@ void ScalarConvectionOperator::add_linear_upwind_deferred_correction(const CellV
                                                                      const std::span<const double> limiter_coefficients,
                                                                      const std::span<double> rhs) const
 {
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto cell_centers{mesh_->cell_centers()};
-    const auto face_centers{mesh_->face_centers()};
+    const Mesh &mesh{*mesh_};
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto cell_centers{mesh.cell_centers()};
+    const auto face_centers{mesh.face_centers()};
     const auto gradient_values{gradient.values()};
     const auto flux_values{face_flux.values()};
-    for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+    for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
     {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};
         const double carrier_flux{flux_values[face_id]};
@@ -993,23 +1010,26 @@ void ScalarConvectionOperator::add_linear_upwind_deferred_correction(const CellV
 }
 
 void ScalarConvectionOperator::add_deferred_correction_rhs(
-    const CellScalarField &field, const ScalarBoundaryConditions &boundary_conditions, const CellVectorField &gradient,
+    ConstCellScalarView field, const ScalarBoundaryConditions &boundary_conditions, const CellVectorField &gradient,
     const FaceFluxField &face_flux, const std::span<double> limiter_workspace, const std::span<double> rhs) const
 {
+    const Mesh &mesh{*mesh_};
     if (scheme_ != ScalarConvectionScheme::LinearUpwind)
     {
         return;
     }
 
-    validate_gradient_size(*mesh_, gradient);
-    validate_face_flux_count(*mesh_, face_flux);
-    validate_rhs_size(*mesh_, rhs);
-    if (spans_overlap(rhs, field.values()) || spans_overlap(rhs, face_flux.values()))
+    validate_gradient_size(mesh, gradient);
+    validate_face_flux_count(mesh, face_flux);
+    validate_rhs_size(mesh, rhs);
+    if (detail::spans_overlap(rhs, field.values()) || detail::spans_overlap(rhs, face_flux.values()) ||
+        detail::spans_overlap(rhs, gradient.values()))
     {
-        throw std::invalid_argument("Scalar convection RHS must not overlap scalar-field or face-flux storage.");
+        throw std::invalid_argument("Scalar convection RHS must not overlap input storage.");
     }
-    if (spans_overlap(limiter_workspace, field.values()) || spans_overlap(limiter_workspace, face_flux.values()) ||
-        spans_overlap(limiter_workspace, rhs))
+    if (detail::spans_overlap(limiter_workspace, field.values()) ||
+        detail::spans_overlap(limiter_workspace, face_flux.values()) ||
+        detail::spans_overlap(limiter_workspace, gradient.values()) || detail::spans_overlap(limiter_workspace, rhs))
     {
         throw std::invalid_argument("Barth-Jespersen limiter workspace must not overlap input or RHS storage.");
     }
@@ -1020,8 +1040,8 @@ void ScalarConvectionOperator::add_deferred_correction_rhs(
         return;
     }
 
-    validate_boundary_condition_count(*mesh_, boundary_conditions);
-    validate_barth_jespersen_inputs(*mesh_, field, gradient, face_flux, limiter_workspace);
+    validate_boundary_condition_count(mesh, boundary_conditions);
+    validate_barth_jespersen_inputs(mesh, field, gradient, face_flux, limiter_workspace);
     compute_barth_jespersen_limiter(field, boundary_conditions, gradient, limiter_workspace);
     add_linear_upwind_deferred_correction(gradient, face_flux, limiter_workspace, rhs);
 }

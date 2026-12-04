@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/field/CellScalarView.hpp"
+
 #include "cfd/math/Vector2.hpp"
 
 #include <span>
@@ -8,7 +10,6 @@
 namespace cfd
 {
 
-class CellScalarField;
 class CellVectorField;
 class Mesh;
 class ScalarBoundaryConditions;
@@ -28,6 +29,9 @@ class ScalarLinearSystem;
 /// @note The referenced Mesh is not owned and must outlive this operator.
 /// @note Repeated valid calls to `compute_flux_balance()` perform no dynamic
 ///       allocation; the caller owns the fixed-cardinality output field.
+/// Assembly accumulates directly in caller-owned storage. If a numerical
+/// error is detected after traversal starts, discard the partial output.
+/// Callers must clear additive systems/RHS before rebuilding them.
 class ScalarDiffusionOperator
 {
   public:
@@ -63,9 +67,9 @@ class ScalarDiffusionOperator
     ///        corrections.
     /// @param flux_balance Caller-owned output, overwritten in full.
     /// @throws std::invalid_argument If any cardinality is incompatible with
-    ///         the Mesh or if `field` and `flux_balance` are the same object.
-    void compute_flux_balance(const CellScalarField &field, const ScalarBoundaryConditions &boundary_conditions,
-                              const CellVectorField &gradient, CellScalarField &flux_balance) const;
+    ///         the Mesh or the output overlaps the scalar field or gradient.
+    void compute_flux_balance(ConstCellScalarView field, const ScalarBoundaryConditions &boundary_conditions,
+                              const CellVectorField &gradient, CellScalarView flux_balance) const;
 
     /// Adds the two-point diffusion coefficients to an existing system matrix.
     ///
@@ -89,7 +93,7 @@ class ScalarDiffusionOperator
     ///
     /// This operation does not clear `rhs`.
     ///
-    /// @throws std::invalid_argument If a cardinality is incompatible.
+    /// @throws std::invalid_argument If a cardinality is incompatible or RHS overlaps the gradient.
     void add_non_orthogonal_rhs(const ScalarBoundaryConditions &boundary_conditions, const CellVectorField &gradient,
                                 std::span<double> rhs) const;
 

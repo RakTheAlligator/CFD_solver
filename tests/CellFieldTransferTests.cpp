@@ -97,7 +97,7 @@ double affine_value(const cfd::Point2 &point, const cfd::Vector2 gradient, const
     return gradient.x * point.x + gradient.y * point.y + offset;
 }
 
-void fill_affine(const cfd::Mesh &mesh, cfd::CellScalarField &field, const cfd::Vector2 gradient, const double offset)
+void fill_affine(const cfd::Mesh &mesh, cfd::CellScalarView field, const cfd::Vector2 gradient, const double offset)
 {
     for (cfd::Index cell = 0; cell < mesh.cell_count(); ++cell)
     {
@@ -121,7 +121,7 @@ cfd::ScalarBoundaryConditions affine_boundary_data(const cfd::Mesh &mesh, const 
     return {mesh.boundary_groups().size(), std::move(conditions)};
 }
 
-void require_affine(const cfd::Mesh &mesh, const cfd::CellScalarField &field, const cfd::Vector2 gradient,
+void require_affine(const cfd::Mesh &mesh, cfd::ConstCellScalarView field, const cfd::Vector2 gradient,
                     const double offset)
 {
     for (cfd::Index cell = 0; cell < mesh.cell_count(); ++cell)

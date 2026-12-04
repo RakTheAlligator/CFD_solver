@@ -83,7 +83,7 @@ class ScalarLinearSystem
     /// Computes `output = A * input` without allocation.
     ///
     /// @throws std::invalid_argument If either span cardinality differs from
-    ///         `cell_count()` or the spans overlap.
+    ///         `cell_count()`, the spans overlap, or the output overlaps matrix coefficients.
     void apply_matrix(std::span<const double> input, std::span<double> output) const;
 
   private:

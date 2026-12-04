@@ -1,9 +1,10 @@
 #pragma once
 
+#include "cfd/field/CellScalarView.hpp"
+
 namespace cfd
 {
 
-class CellScalarField;
 class CellVectorField;
 class Mesh;
 class ScalarBoundaryConditions;
@@ -23,10 +24,12 @@ class ScalarBoundaryConditions;
 /// @param gradient Caller-owned output whose size must equal the mesh cell
 ///        count.
 /// @throws std::invalid_argument If a field or boundary-condition cardinality
-///         is incompatible with the mesh.
+///         is incompatible with the mesh, or field and gradient storage overlap.
 /// @throws std::runtime_error If a cell stencil cannot resolve a two-dimensional
-///         gradient.
-void compute_least_squares_gradient(const Mesh &mesh, const CellScalarField &field,
+///         gradient or if the reconstructed gradient is not finite.
+/// A numerical failure can leave a partially written gradient workspace.
+/// Recompute it successfully before using it.
+void compute_least_squares_gradient(const Mesh &mesh, ConstCellScalarView field,
                                     const ScalarBoundaryConditions &boundary_conditions, CellVectorField &gradient);
 
 } // namespace cfd

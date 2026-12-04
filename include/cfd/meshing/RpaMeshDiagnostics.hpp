@@ -19,6 +19,7 @@ class Mesh;
 /// These IDs are not physical groups. Legacy layouts use region IDs instead.
 /// @throws std::runtime_error If a cell centre lies outside the fluid domain
 ///         (including inside the fictitious wall).
+/// The optional output spans must not overlap.
 void write_rpa_mesh_diagnostics(std::ostream &output, const Mesh &mesh, const RpaNozzleDomain &domain,
                                 const MeshGenerationOptions &generation, const RpaNozzleMeshingOptions &options,
                                 std::span<double> region_ids = {}, std::span<double> block_ids = {});

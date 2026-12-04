@@ -158,7 +158,7 @@ void validate_field_cardinalities(const Mesh &mesh, const CellVelocityField &vel
                                   const FaceFluxField &mass_flux)
 {
     const Index cell_count{mesh.cell_count()};
-    if (velocity.size() != cell_count || velocity.u().size() != cell_count || velocity.v().size() != cell_count)
+    if (velocity.size() != cell_count)
     {
         throw std::invalid_argument("SIMPLE velocity cardinality must match the Mesh cell count.");
     }

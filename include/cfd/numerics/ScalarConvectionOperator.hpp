@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/field/CellScalarView.hpp"
+
 #include "cfd/mesh/Types.hpp"
 
 #include <cstdint>
@@ -9,7 +11,6 @@
 namespace cfd
 {
 
-class CellScalarField;
 class CellVectorField;
 class FaceFluxField;
 class Mesh;
@@ -67,6 +68,9 @@ struct HybridConvectionFaceCounts
 ///
 /// @note The referenced Mesh is not owned and must outlive this operator.
 /// @note Repeated valid calls perform no dynamic allocation.
+/// Assembly accumulates directly in caller-owned storage. If a numerical
+/// error is detected after traversal starts, discard the partial output.
+/// Callers must clear additive systems/RHS before rebuilding them.
 class ScalarConvectionOperator
 {
   public:
@@ -105,16 +109,16 @@ class ScalarConvectionOperator
 
     /// Computes one integrated outward convective-flux balance per cell.
     ///
-    /// The output is overwritten in full. For Hybrid,
+    /// The output is overwritten in full and must not overlap any used input. For Hybrid,
     /// `face_diffusion_conductances[face]` is the integrated principal
     /// diffusion coefficient for that same face and must be finite and positive.
     ///
     /// @throws std::invalid_argument If a cardinality is incompatible, `field`
-    ///         and `flux_balance` are the same object, or Hybrid conductances
-    ///         are absent, have incorrect cardinality, are non-finite, or are
-    ///         not strictly positive.
-    void compute_flux_balance(const CellScalarField &field, const ScalarBoundaryConditions &boundary_conditions,
-                              const FaceFluxField &face_flux, CellScalarField &flux_balance,
+    ///         or face flux overlaps the output, or Hybrid conductances
+    ///         are absent, have incorrect cardinality, are non-finite/nonpositive,
+    ///         or overlap the output.
+    void compute_flux_balance(ConstCellScalarView field, const ScalarBoundaryConditions &boundary_conditions,
+                              const FaceFluxField &face_flux, CellScalarView flux_balance,
                               std::span<const double> face_diffusion_conductances = {}) const;
 
     /// Computes the complete LinearUpwind convective-flux balance.
@@ -124,24 +128,25 @@ class ScalarConvectionOperator
     /// from the owner cell. The supplied gradient is treated as explicit data.
     ///
     /// @throws std::invalid_argument If this operator is not configured for
-    ///         unlimited LinearUpwind, a cardinality is incompatible, or `field` and
-    ///         `flux_balance` are the same object.
-    void compute_flux_balance(const CellScalarField &field, const ScalarBoundaryConditions &boundary_conditions,
+    ///         unlimited LinearUpwind, a cardinality is incompatible, or the output
+    ///         overlaps the scalar field, gradient or carrier flux.
+    void compute_flux_balance(ConstCellScalarView field, const ScalarBoundaryConditions &boundary_conditions,
                               const FaceFluxField &face_flux, const CellVectorField &gradient,
-                              CellScalarField &flux_balance) const;
+                              CellScalarView flux_balance) const;
 
     /// Computes the complete optionally limited LinearUpwind convective-flux balance.
     ///
+    /// The output must not overlap the scalar field, gradient or carrier flux.
     /// For BarthJespersen, `limiter_workspace` is overwritten with one
-    /// coefficient per mesh cell and must not overlap `field`, `face_flux`,
-    /// or `flux_balance` storage.
+    /// coefficient per mesh cell and must not overlap `field`, `gradient`,
+    /// `face_flux` or `flux_balance` storage.
     ///
     /// @throws std::invalid_argument If this operator is not configured for
     ///         LinearUpwind, a cardinality is incompatible, an input required
     ///         by the limiter is non-finite, or storage ranges overlap.
-    void compute_flux_balance(const CellScalarField &field, const ScalarBoundaryConditions &boundary_conditions,
+    void compute_flux_balance(ConstCellScalarView field, const ScalarBoundaryConditions &boundary_conditions,
                               const FaceFluxField &face_flux, const CellVectorField &gradient,
-                              std::span<double> limiter_workspace, CellScalarField &flux_balance) const;
+                              std::span<double> limiter_workspace, CellScalarView flux_balance) const;
 
     /// Adds coefficients for the selected scheme to an existing system matrix.
     ///
@@ -152,7 +157,7 @@ class ScalarConvectionOperator
     /// @throws std::invalid_argument If a cardinality is incompatible, `system`
     ///         does not reference this operator's exact Mesh instance, or Hybrid
     ///         conductances are absent, have incorrect cardinality, are
-    ///         non-finite, or are not strictly positive.
+    ///         non-finite, are not strictly positive, or overlap matrix coefficients.
     void add_matrix_contributions(const ScalarBoundaryConditions &boundary_conditions, const FaceFluxField &face_flux,
                                   ScalarLinearSystem &system,
                                   std::span<const double> face_diffusion_conductances = {}) const;
@@ -166,7 +171,8 @@ class ScalarConvectionOperator
     ///
     /// @throws std::invalid_argument If a cardinality is incompatible or Hybrid
     ///         conductances are absent, have incorrect cardinality, are
-    ///         non-finite, or are not strictly positive.
+    ///         non-finite, or are not strictly positive. Also thrown if `rhs` overlaps
+    ///         the carrier flux or Hybrid conductances.
     void add_boundary_rhs(const ScalarBoundaryConditions &boundary_conditions, const FaceFluxField &face_flux,
                           std::span<double> rhs, std::span<const double> face_diffusion_conductances = {}) const;
 
@@ -178,7 +184,7 @@ class ScalarConvectionOperator
     ///
     /// @throws std::invalid_argument For LinearUpwind, if a cardinality is
     ///         incompatible, this operator has a limiter, or `rhs` overlaps
-    ///         `face_flux` storage.
+    ///         carrier flux or gradient storage.
     void add_deferred_correction_rhs(const CellVectorField &gradient, const FaceFluxField &face_flux,
                                      std::span<double> rhs) const;
 
@@ -186,20 +192,19 @@ class ScalarConvectionOperator
     ///
     /// BarthJespersen derives one coefficient per cell from `field`, its
     /// boundary conditions, and the raw gradient. `limiter_workspace` is
-    /// overwritten and must not overlap `field`, `face_flux`, or `rhs`.
-    /// The `rhs` storage must not overlap `field` or `face_flux`. Other
+    /// overwritten and must not overlap `field`, `gradient`, `face_flux` or `rhs`.
+    /// The `rhs` storage must not overlap `field`, `gradient` or `face_flux`. Other
     /// schemes perform no work.
     ///
     /// @throws std::invalid_argument For LinearUpwind, if a cardinality is
     ///         incompatible, an input required by the limiter is non-finite,
     ///         or storage ranges overlap.
-    void add_deferred_correction_rhs(const CellScalarField &field, const ScalarBoundaryConditions &boundary_conditions,
+    void add_deferred_correction_rhs(ConstCellScalarView field, const ScalarBoundaryConditions &boundary_conditions,
                                      const CellVectorField &gradient, const FaceFluxField &face_flux,
                                      std::span<double> limiter_workspace, std::span<double> rhs) const;
 
   private:
-    void compute_barth_jespersen_limiter(const CellScalarField &field,
-                                         const ScalarBoundaryConditions &boundary_conditions,
+    void compute_barth_jespersen_limiter(ConstCellScalarView field, const ScalarBoundaryConditions &boundary_conditions,
                                          const CellVectorField &gradient, std::span<double> limiter_coefficients) const;
 
     void add_linear_upwind_deferred_correction(const CellVectorField &gradient, const FaceFluxField &face_flux,

@@ -1,5 +1,6 @@
 #include "cfd/meshing/RpaMeshDiagnostics.hpp"
 #include "RpaMeshDiscretization.hpp"
+#include "SpansOverlap.hpp"
 
 #include "cfd/mesh/Mesh.hpp"
 #include "cfd/meshing/RpaRegionLayout.hpp"
@@ -21,6 +22,8 @@ void write_rpa_mesh_diagnostics(std::ostream &output, const Mesh &mesh, const Rp
     if ((!region_ids.empty() && region_ids.size() != mesh.cell_count()) ||
         (!block_ids.empty() && block_ids.size() != mesh.cell_count()))
         throw std::invalid_argument("RPA region output cardinality mismatch.");
+    if (detail::spans_overlap(region_ids, block_ids))
+        throw std::invalid_argument("RPA region and block outputs must not overlap.");
     const RpaRegionLayout layout{domain, options.regions};
     std::vector<double> plume_interfaces;
     if (options.regions.plume_length_factor)

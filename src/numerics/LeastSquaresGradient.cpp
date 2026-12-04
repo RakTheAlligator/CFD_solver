@@ -1,6 +1,6 @@
 #include "cfd/numerics/LeastSquaresGradient.hpp"
 
-#include "cfd/field/CellScalarField.hpp"
+#include "SpansOverlap.hpp"
 #include "cfd/field/CellVectorField.hpp"
 #include "cfd/field/ScalarBoundaryConditions.hpp"
 #include "cfd/math/Point2.hpp"
@@ -41,7 +41,7 @@ void throw_singular_stencil(const Index cell_id, const double m00, const double 
 
 } // namespace
 
-void compute_least_squares_gradient(const Mesh &mesh, const CellScalarField &field,
+void compute_least_squares_gradient(const Mesh &mesh, ConstCellScalarView field,
                                     const ScalarBoundaryConditions &boundary_conditions, CellVectorField &gradient)
 {
     const Index cell_count{mesh.cell_count()};
@@ -60,6 +60,9 @@ void compute_least_squares_gradient(const Mesh &mesh, const CellScalarField &fie
     {
         throw std::invalid_argument("Scalar boundary-condition count must match the mesh boundary-group count.");
     }
+
+    if (detail::spans_overlap(field.values(), gradient.values()))
+        throw std::invalid_argument("Least-squares field and gradient must not overlap.");
 
     // Cell-to-face connectivity shares these offsets by the current 2D Mesh invariant.
     const auto cell_offsets{mesh.cell_node_offsets()};

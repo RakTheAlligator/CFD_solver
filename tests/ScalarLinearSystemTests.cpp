@@ -172,6 +172,17 @@ void test_apply_matrix_validates_cardinality_and_aliasing()
             system.apply_matrix(aliased, aliased);
         },
         "Scalar system accepted overlapping input and output spans.");
+    cfd::ScalarLinearSystem mutable_system{build_result.mesh};
+    mutable_system.diagonal()[0] = 4.0;
+    require_throws<std::invalid_argument>([&] { mutable_system.apply_matrix(valid_input, mutable_system.diagonal()); },
+                                          "Matrix product cannot write into its diagonal.");
+    require_throws<std::invalid_argument>(
+        [&] {
+            mutable_system.apply_matrix(valid_input,
+                                        mutable_system.owner_neighbor_coefficients().subspan(1, valid_input.size()));
+        },
+        "Matrix product cannot write into an offset slice of face coefficients.");
+    require_near(mutable_system.diagonal()[0], 4.0, 0, "Invalid output changed matrix coefficients.");
 }
 
 } // namespace

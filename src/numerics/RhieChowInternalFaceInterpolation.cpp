@@ -62,13 +62,13 @@ RhieChowInternalFaceInterpolation::RhieChowInternalFaceInterpolation(const Mesh 
         throw std::invalid_argument("Rhie-Chow density must be finite and strictly positive.");
     }
 
-    internal_face_geometry_.resize(mesh_->face_count());
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto cell_centers{mesh_->cell_centers()};
-    const auto face_centers{mesh_->face_centers()};
-    const auto face_lengths{mesh_->face_lengths()};
-    const auto face_area_vectors{mesh_->face_area_vectors()};
-    for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+    internal_face_geometry_.resize(mesh.face_count());
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto cell_centers{mesh.cell_centers()};
+    const auto face_centers{mesh.face_centers()};
+    const auto face_lengths{mesh.face_lengths()};
+    const auto face_area_vectors{mesh.face_area_vectors()};
+    for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
     {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};
         if (adjacency.is_boundary())
@@ -109,15 +109,15 @@ void RhieChowInternalFaceInterpolation::update_internal_faces(
     const FaceFluxField &previous_mass_flux, const double momentum_relaxation_factor, FaceFluxField &mass_flux,
     FacePressureResponseField &face_pressure_response) const
 {
-    const Index cell_count{mesh_->cell_count()};
-    const Index face_count{mesh_->face_count()};
+    const Mesh &mesh{*mesh_};
+    const Index cell_count{mesh.cell_count()};
+    const Index face_count{mesh.face_count()};
 
-    if (velocity.size() != cell_count || velocity.u().size() != cell_count || velocity.v().size() != cell_count)
+    if (velocity.size() != cell_count)
     {
         throw std::invalid_argument("Rhie-Chow velocity size must match the mesh cell count.");
     }
-    if (previous_velocity.size() != cell_count || previous_velocity.u().size() != cell_count ||
-        previous_velocity.v().size() != cell_count)
+    if (previous_velocity.size() != cell_count)
     {
         throw std::invalid_argument("Previous Rhie-Chow velocity size must match the mesh cell count.");
     }
@@ -129,8 +129,7 @@ void RhieChowInternalFaceInterpolation::update_internal_faces(
     {
         throw std::invalid_argument("Rhie-Chow pressure-gradient size must match the mesh cell count.");
     }
-    if (momentum_response.size() != cell_count || momentum_response.u().size() != cell_count ||
-        momentum_response.v().size() != cell_count)
+    if (momentum_response.size() != cell_count)
     {
         throw std::invalid_argument("Rhie-Chow momentum-response size must match the mesh cell count.");
     }
@@ -189,9 +188,9 @@ void RhieChowInternalFaceInterpolation::update_internal_faces(
         }
     }
 
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto cell_centers{mesh_->cell_centers()};
-    const auto area_vectors{mesh_->face_area_vectors()};
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto cell_centers{mesh.cell_centers()};
+    const auto area_vectors{mesh.face_area_vectors()};
 
     const auto evaluate_face = [&](const Index face_id) {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};

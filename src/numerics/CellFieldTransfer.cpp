@@ -1,6 +1,6 @@
 #include "cfd/numerics/CellFieldTransfer.hpp"
 
-#include "cfd/field/CellScalarField.hpp"
+#include "SpansOverlap.hpp"
 #include "cfd/field/CellVectorField.hpp"
 #include "cfd/field/ScalarBoundaryConditions.hpp"
 #include "cfd/mesh/Mesh.hpp"
@@ -212,7 +212,7 @@ CellFieldTransfer::CellFieldTransfer(const Mesh &source_mesh, const Mesh &target
     }
 }
 
-void CellFieldTransfer::validate_fields(const CellScalarField &source, const CellScalarField &target) const
+void CellFieldTransfer::validate_fields(ConstCellScalarView source, ConstCellScalarView target) const
 {
     if (source_mesh_->cell_count() != source_cell_count_ || target_mesh_->cell_count() != entries_.size() ||
         source_mesh_->cell_centers().data() != source_centers_ ||
@@ -224,13 +224,13 @@ void CellFieldTransfer::validate_fields(const CellScalarField &source, const Cel
     {
         throw std::invalid_argument("Cell field transfer fields must match source and target cell counts.");
     }
-    if (&source == &target)
+    if (detail::spans_overlap(source.values(), target.values()))
     {
         throw std::invalid_argument("Cell field transfer source and target fields must be distinct.");
     }
 }
 
-void CellFieldTransfer::apply_piecewise_constant(const CellScalarField &source, CellScalarField &target) const
+void CellFieldTransfer::apply_piecewise_constant(ConstCellScalarView source, CellScalarView target) const
 {
     validate_fields(source, target);
     const auto values{source.values()};
@@ -248,10 +248,10 @@ void CellFieldTransfer::apply_piecewise_constant(const CellScalarField &source, 
     }
 }
 
-void CellFieldTransfer::apply_linear_reconstruction(const CellScalarField &source,
+void CellFieldTransfer::apply_linear_reconstruction(ConstCellScalarView source,
                                                     const ScalarBoundaryConditions &source_boundary_conditions,
                                                     CellVectorField &source_gradient_workspace,
-                                                    CellScalarField &target) const
+                                                    CellScalarView target) const
 {
     validate_fields(source, target);
     if (source_gradient_workspace.size() != source_cell_count_ ||
@@ -259,6 +259,8 @@ void CellFieldTransfer::apply_linear_reconstruction(const CellScalarField &sourc
     {
         throw std::invalid_argument("Cell field transfer WLS workspace and boundary data must match the source mesh.");
     }
+    if (detail::spans_overlap(target.values(), source_gradient_workspace.values()))
+        throw std::invalid_argument("Cell transfer output must not overlap the gradient workspace.");
     const auto values{source.values()};
     for (const double value : values)
     {
