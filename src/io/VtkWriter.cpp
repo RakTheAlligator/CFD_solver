@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -425,6 +426,7 @@ void write_vtu(const Mesh &mesh, const std::filesystem::path &file_path, const V
 
     // max_digits10 preserves enough decimal digits for a written double to
     // round-trip back to the same binary value.
+    output.imbue(std::locale::classic());
     output << std::setprecision(std::numeric_limits<double>::max_digits10);
 
     // ASCII keeps this diagnostic export simple and inspectable. If VTU output

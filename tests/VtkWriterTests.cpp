@@ -11,6 +11,7 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <locale>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -213,6 +214,35 @@ void test_scalar_cell_field_vtu_export()
                      "VTU output contains incorrect scalar field values.");
 }
 
+class CommaDecimalPoint final : public std::numpunct<char>
+{
+    char do_decimal_point() const override
+    {
+        return ',';
+    }
+};
+
+void test_export_uses_portable_decimal_point()
+{
+    struct LocaleRestore
+    {
+        std::locale previous{std::locale::global(std::locale{std::locale::classic(), new CommaDecimalPoint{}})};
+
+        LocaleRestore() = default;
+        LocaleRestore(const LocaleRestore &) = delete;
+        LocaleRestore &operator=(const LocaleRestore &) = delete;
+        LocaleRestore(LocaleRestore &&) = delete;
+        LocaleRestore &operator=(LocaleRestore &&) = delete;
+
+        ~LocaleRestore()
+        {
+            std::locale::global(previous);
+        }
+    } restore;
+
+    test_scalar_cell_field_vtu_export();
+}
+
 void test_vector_cell_field_vtu_export()
 {
     cfd::CellVectorField gradient{2};
@@ -401,6 +431,7 @@ int main()
     failure_count += cfd::test::run_test("single triangle VTU export", test_single_triangle_vtu_export);
     failure_count += cfd::test::run_test("single quadrilateral VTU export", test_single_quadrilateral_vtu_export);
     failure_count += cfd::test::run_test("scalar cell field VTU export", test_scalar_cell_field_vtu_export);
+    failure_count += cfd::test::run_test("portable VTU numeric format", test_export_uses_portable_decimal_point);
     failure_count += cfd::test::run_test("vector cell field VTU export", test_vector_cell_field_vtu_export);
     failure_count +=
         cfd::test::run_test("component-vector cell field VTU export", test_component_vector_cell_field_vtu_export);

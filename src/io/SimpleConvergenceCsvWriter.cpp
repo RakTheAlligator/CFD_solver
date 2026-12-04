@@ -4,6 +4,7 @@
 
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <stdexcept>
 
 namespace cfd
@@ -28,6 +29,7 @@ SimpleConvergenceCsvWriter::SimpleConvergenceCsvWriter(const std::filesystem::pa
         throw std::runtime_error("Unable to open SIMPLE convergence CSV file: " + file_path.string());
     }
 
+    output_.imbue(std::locale::classic());
     output_ << csv_header << '\n';
     if (!output_)
     {

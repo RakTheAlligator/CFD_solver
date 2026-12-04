@@ -4,12 +4,14 @@
 
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <stdexcept>
 
 namespace cfd
 {
 EulerSteadyCsvWriter::EulerSteadyCsvWriter(const std::filesystem::path &path) : output_(path)
 {
+    output_.imbue(std::locale::classic());
     output_
         << "step,time,dt,CFL,residual_rho,residual_rhoux,residual_rhour,residual_rhoE,"
            "mass_flow_in,mass_flow_out,mass_flow_relative_imbalance,minimum_density,minimum_pressure,rejected_steps,"

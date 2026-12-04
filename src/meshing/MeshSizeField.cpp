@@ -4,6 +4,7 @@
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <locale>
 #include <stdexcept>
 #include <vector>
 
@@ -12,6 +13,7 @@ namespace cfd
 MeshSizeField read_mesh_size_field(const std::filesystem::path &file)
 {
     std::ifstream input{file};
+    input.imbue(std::locale::classic());
     std::size_t nx{}, nr{};
     double xmin{}, xmax{}, rmin{}, rmax{};
     if (!(input >> nx >> nr >> xmin >> xmax >> rmin >> rmax) || nx < 2 || nr < 2 || nx > 10000000 / nr ||
