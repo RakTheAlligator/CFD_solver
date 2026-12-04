@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
@@ -400,24 +401,12 @@ class CaseParser
         }
 
         const std::string_view text{std::string_view{source_}.substr(start, position_ - start)};
-        const std::string text_copy{text};
-        std::size_t converted_character_count{};
+        auto digits{text};
+        if (digits.starts_with('+'))
+            digits.remove_prefix(1);
         double value{};
-
-        try
-        {
-            value = std::stod(text_copy, &converted_character_count);
-        }
-        catch (const std::invalid_argument &)
-        {
-            fail(token_line, "Scalar values must be finite decimal numbers.");
-        }
-        catch (const std::out_of_range &)
-        {
-            fail(token_line, "Scalar values must be finite decimal numbers.");
-        }
-
-        if (converted_character_count != text_copy.size() || !std::isfinite(value))
+        const auto converted{std::from_chars(digits.begin(), digits.end(), value)};
+        if (converted.ec != std::errc{} || converted.ptr != digits.end() || !std::isfinite(value))
         {
             fail(token_line, "Scalar values must be finite decimal numbers.");
         }
@@ -619,13 +608,65 @@ class CaseParser
     [[nodiscard]]
     Index positive_index(const Token &token, const std::string_view entry_name)
     {
-        if (token.number < 1.0 || std::trunc(token.number) != token.number ||
-            token.number >= static_cast<double>(std::numeric_limits<Index>::max()))
+        const auto invalid = [&] { fail(token.line, std::string(entry_name) + " must be a positive integer."); };
+        auto digits{token.text};
+        if (digits.starts_with('-'))
+            invalid();
+        if (digits.starts_with('+'))
+            digits.remove_prefix(1);
+
+        // Preserve decimal/exponent spellings of exact integers without
+        // rounding through the double already stored for scalar entries.
+        const auto exponent_start{digits.find_first_of("eE")};
+        const auto mantissa{digits.substr(0, exponent_start)};
+        Index exponent{};
+        bool divide{};
+        if (exponent_start != std::string_view::npos)
         {
-            fail(token.line, std::string(entry_name) + " must be a positive integer.");
+            auto power{digits.substr(exponent_start + 1)};
+            divide = power.starts_with('-');
+            if (divide || power.starts_with('+'))
+                power.remove_prefix(1);
+            const auto result{std::from_chars(power.begin(), power.end(), exponent)};
+            if (result.ec != std::errc{} || result.ptr != power.end())
+                invalid();
         }
 
-        return static_cast<Index>(token.number);
+        const auto dot{mantissa.find('.')};
+        const Index fractional{dot == std::string_view::npos ? 0 : mantissa.size() - dot - 1};
+        const Index digit_count{mantissa.size() - (dot == std::string_view::npos ? 0 : 1)};
+        if (divide && exponent > digit_count - fractional)
+            invalid();
+        Index remove{divide ? fractional + exponent : fractional - std::min(fractional, exponent)};
+        Index append{!divide && exponent > fractional ? exponent - fractional : 0};
+        if (append > std::numeric_limits<Index>::digits10)
+            invalid();
+        auto kept{mantissa};
+        while (remove != 0)
+        {
+            if (kept.back() != '.')
+            {
+                if (kept.back() != '0')
+                    invalid();
+                --remove;
+            }
+            kept.remove_suffix(1);
+        }
+        constexpr Index maximum{invalid_index - 1};
+        Index value{};
+        const auto push_digit = [&](Index digit) {
+            if (value > (maximum - digit) / 10)
+                invalid();
+            value = 10 * value + digit;
+        };
+        for (const char digit : kept)
+            if (digit != '.')
+                push_digit(static_cast<Index>(digit - '0'));
+        for (Index k = 0; k < append; ++k)
+            push_digit(0);
+        if (value == 0)
+            invalid();
+        return value;
     }
 
     [[nodiscard]]

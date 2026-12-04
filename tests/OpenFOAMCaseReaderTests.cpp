@@ -13,6 +13,7 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -261,6 +262,24 @@ void test_reads_initialization_modes_and_target()
         "initialization { targetCoarseCellCount 15000; type coarseMesh; } monitoring { liveConvergence false; }"))};
     require(explicit_target.initialization.target_coarse_cell_count == 15000, "Wrong explicit coarse target.");
     require(!explicit_target.live_convergence, "Initialization interfered with monitoring.");
+    for (const std::string_view spelling : {"15000.0", "+15e3", ".15e5", "150000e-1"})
+    {
+        const auto input{read_control_input(make_control_dictionary(
+            "initialization { type coarseMesh; targetCoarseCellCount " + std::string{spelling} + "; }"))};
+        require(input.initialization.target_coarse_cell_count == 15000, "Equivalent integer spelling changed.");
+    }
+    const auto max_index{std::numeric_limits<cfd::Index>::max()};
+    const auto largest{read_control_input(make_control_dictionary(
+        "initialization { type coarseMesh; targetCoarseCellCount " + std::to_string(max_index - 1) + "; }"))};
+    require(largest.initialization.target_coarse_cell_count == max_index - 1,
+            "The largest non-sentinel index must round-trip exactly.");
+    if constexpr (std::numeric_limits<cfd::Index>::digits > 53)
+    {
+        const auto input{read_control_input(
+            make_control_dictionary("initialization { type coarseMesh; targetCoarseCellCount 9007199254740993; }"))};
+        require(input.initialization.target_coarse_cell_count == 9007199254740993ULL,
+                "Integer above double precision changed.");
+    }
 }
 
 void test_rejects_invalid_initialization()
@@ -270,6 +289,7 @@ void test_rejects_invalid_initialization()
         "initialization { type coarseMesh; targetCoarseCellCount 0; }",
         "initialization { type coarseMesh; targetCoarseCellCount -1; }",
         "initialization { type coarseMesh; targetCoarseCellCount 1.5; }",
+        "initialization { type coarseMesh; targetCoarseCellCount 1.00000000000000001; }",
         "initialization { type coarseMesh; targetCoarseCellCount 1e100; }",
         "initialization { type coarseMesh; targetCoarseCellCount many; }",
         "initialization { type zero; targetCoarseCellCount 1; }",
