@@ -407,6 +407,21 @@ void test_rejects_intrinsic_cell_field_name_collision()
                                "VTU writer accepted a name colliding with intrinsic CellData.");
 }
 
+void test_pending_publication_does_not_replace_existing_output()
+{
+    const auto built{cfd::build_mesh(make_two_triangle_raw_mesh())};
+    const TemporaryDirectory directory;
+    const auto path{directory.path() / "existing.vtu"};
+    cfd::write_vtu(built.mesh, path);
+    const auto before{read_text_file(path)};
+    const auto pending{directory.path() / "existing.vtu.pending"};
+    require(std::filesystem::create_directory(pending), "Unable to create pending-directory fixture.");
+    cfd::test::require_throws_with_message<std::runtime_error>([&] { cfd::write_vtu(built.mesh, path); },
+                                                               "already exists", "Concurrent staging must fail.");
+    require(read_text_file(path) == before && std::filesystem::is_directory(pending),
+            "Failed publication modified existing output or removed a staging directory it did not own.");
+}
+
 void test_escapes_xml_special_characters_in_field_name()
 {
     const cfd::CellScalarField scalar_field{2};
@@ -450,5 +465,7 @@ int main()
     failure_count +=
         cfd::test::run_test("escape XML-special field name", test_escapes_xml_special_characters_in_field_name);
 
+    failure_count += cfd::test::run_test("VTU pending publication preserves output",
+                                         test_pending_publication_does_not_replace_existing_output);
     return cfd::test::finish_tests(failure_count, "vtk writer");
 }

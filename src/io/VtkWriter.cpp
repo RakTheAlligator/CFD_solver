@@ -1,5 +1,6 @@
 #include "cfd/io/VtkWriter.hpp"
 
+#include "PendingOutputFile.hpp"
 #include "cfd/mesh/Cell.hpp"
 #include "cfd/mesh/Mesh.hpp"
 #include "cfd/mesh/Node.hpp"
@@ -417,7 +418,15 @@ void write_vtu(const Mesh &mesh, const std::filesystem::path &file_path, const V
 {
     validate_cell_data(mesh, cell_data);
 
-    std::ofstream output{file_path};
+    const auto type{std::filesystem::symlink_status(file_path).type()};
+    if (file_path.filename().empty() ||
+        (type != std::filesystem::file_type::not_found && type != std::filesystem::file_type::regular))
+        throw std::runtime_error("Unable to open VTU output file: " + file_path.string() +
+                                 " (destination must be a regular file or a new path).");
+
+    const detail::PendingOutputFile temporary{file_path};
+    const auto staged_path{temporary.payload()};
+    std::ofstream output{staged_path};
 
     if (!output)
     {
@@ -453,6 +462,7 @@ void write_vtu(const Mesh &mesh, const std::filesystem::path &file_path, const V
     {
         throw std::runtime_error("Error while writing VTU output file: " + file_path.string());
     }
+    std::filesystem::rename(staged_path, file_path);
 }
 
 } // namespace cfd

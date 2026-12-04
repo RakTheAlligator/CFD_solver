@@ -1,5 +1,6 @@
 #include "cfd/io/EulerCheckpoint.hpp"
 
+#include "PendingOutputFile.hpp"
 #include "cfd/mesh/Mesh.hpp"
 
 #include <charconv>
@@ -310,27 +311,6 @@ std::string payload(const EulerCheckpointConfiguration &c, const EulerCheckpoint
     return bytes;
 }
 
-struct TemporaryFile
-{
-    std::filesystem::path directory;
-
-    explicit TemporaryFile(const std::filesystem::path &path) : directory(path.string() + ".pending")
-    {
-        if (!std::filesystem::create_directory(directory))
-            throw std::runtime_error("Euler checkpoint: pending publication already exists.");
-    }
-
-    ~TemporaryFile()
-    {
-        std::error_code error;
-        std::filesystem::remove_all(directory, error);
-    }
-
-    TemporaryFile(const TemporaryFile &) = delete;
-    TemporaryFile &operator=(const TemporaryFile &) = delete;
-    TemporaryFile(TemporaryFile &&) = delete;
-    TemporaryFile &operator=(TemporaryFile &&) = delete;
-};
 } // namespace
 
 void write_euler_checkpoint(const std::filesystem::path &path, const EulerCheckpointConfiguration &c,
@@ -340,8 +320,8 @@ void write_euler_checkpoint(const std::filesystem::path &path, const EulerCheckp
         std::filesystem::exists(std::filesystem::symlink_status(path)))
         throw std::runtime_error("Euler checkpoint: destination must be a new file.");
     const auto bytes{payload(c, p)};
-    const TemporaryFile temporary{path};
-    const auto name{temporary.directory / "payload"};
+    const detail::PendingOutputFile temporary{path};
+    const auto name{temporary.payload()};
     std::ofstream out{name, std::ios::binary};
     out.imbue(std::locale::classic());
     out << bytes << "FNV1A64 " << checksum(bytes) << '\n';
