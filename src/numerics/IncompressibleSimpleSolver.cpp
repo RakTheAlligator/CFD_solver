@@ -606,7 +606,7 @@ IncompressibleSimpleResult IncompressibleSimpleSolver::solve(
             velocity, previous_velocity_, pressure, pressure_gradient_, momentum_response_,
             pressure_boundary_conditions, pressure_correction_boundary_conditions, previous_mass_flux_,
             options_.momentum_relaxation_factor, mass_flux, face_pressure_response_);
-        double rhie_chow_flux_relative_residual{};
+        std::optional<double> rhie_chow_flux_relative_residual;
         if (preserve_previous_mass_flux)
         {
             const double relaxation_factor{options_.rhie_chow_flux_relaxation_factor};
@@ -711,7 +711,8 @@ IncompressibleSimpleResult IncompressibleSimpleSolver::solve(
             timings,
         };
         result.converged = result.velocity_relative_change <= options_.velocity_relative_tolerance &&
-                           result.rhie_chow_flux_relative_residual <= options_.rhie_chow_flux_relative_tolerance &&
+                           (!result.rhie_chow_flux_relative_residual ||
+                            *result.rhie_chow_flux_relative_residual <= options_.rhie_chow_flux_relative_tolerance) &&
                            result.provisional_continuity_relative_residual <= options_.continuity_relative_tolerance;
         timings.convergence_diagnostics_seconds += elapsed_seconds_since(convergence_diagnostics_start);
         if (result.converged)

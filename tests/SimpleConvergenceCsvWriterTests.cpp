@@ -143,6 +143,16 @@ void test_writes_and_flushes_stable_csv_rows()
 
         require(second_lines[2] == "8,0.0625,0.25,0.5,0.0625,0.0234375,0.03125,0.015625,3,0.0078125,4,0.00390625,5,2.5",
                 "SIMPLE convergence CSV second row contains incorrect values.");
+        second_info.iteration = 9;
+        second_info.rhie_chow_flux_relative_residual.reset();
+        writer.write(second_info);
+        second_info.iteration = 10;
+        second_info.rhie_chow_flux_relative_residual = 0.0;
+        writer.write(second_info);
+        const auto final_lines{lines(read_text_file(file_path))};
+        require(final_lines.size() == 5 && final_lines[3].starts_with("9,0.0625,0.25,0.5,0.0625,,") &&
+                    final_lines[4].starts_with("10,0.0625,0.25,0.5,0.0625,0,"),
+                "SIMPLE CSV did not distinguish an unavailable residual from zero.");
     }
 
     require(std::filesystem::exists(file_path), "SIMPLE convergence CSV file was not created.");

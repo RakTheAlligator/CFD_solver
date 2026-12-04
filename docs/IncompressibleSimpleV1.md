@@ -138,15 +138,15 @@ faces on which provisional Rhie-Chow flux relaxation is applied.
 `FixedMassFlux` boundaries are excluded because their imposed flux is not
 relaxed.
 
-With `alpha_u < 1` and `alpha_rc == 1`, this residual remains active. Only the
-fully unrelaxed path (`alpha_u == 1` and `alpha_rc == 1`) reports zero for this
-diagnostic in the current implementation.
+With `alpha_u < 1` and `alpha_rc == 1`, this residual remains active. On the
+fully unrelaxed path (`alpha_u == 1` and `alpha_rc == 1`), this diagnostic is
+absent (an empty CSV value) and the existing stopping rule omits this check.
 
 Outer SIMPLE convergence therefore requires:
 
 ```text
 velocity_relative_change <= velocity_relative_tolerance
-rhie_chow_flux_relative_residual <= rhie_chow_flux_relative_tolerance
+rhie_chow_flux_relative_residual <= rhie_chow_flux_relative_tolerance (when available)
 provisional_continuity_relative_residual <= continuity_relative_tolerance
 (x_momentum_relative_residual <= velocity_relative_tolerance
  OR x_momentum_absolute_residual <= momentum_absolute_tolerance)
@@ -156,7 +156,7 @@ provisional_continuity_relative_residual <= continuity_relative_tolerance
 
 The last two conditions require an actual current-state check. If they fail, iterations continue; reaching the limit returns `converged == false`. Stagnant variables or an inner solver accepting its initial guess are not sufficient evidence of physical momentum convergence.
 
-The face-flux criterion prevents convergence from being reported while the
+When active, the face-flux criterion prevents convergence from being reported while the
 momentum-weighted flux is still moving toward its fixed point, independently
 of whether an additional alpha_rc blend is applied.
 

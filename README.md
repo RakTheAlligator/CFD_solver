@@ -179,7 +179,7 @@ Each auxiliary VTU is written immediately after that level converges, before tra
 
 - provisional and corrected continuity;
 - external x/y momentum-equation residuals;
-- velocity change;
+- velocity change and the Rhie–Chow flux fixed-point residual (empty when unavailable);
 - Eigen residual estimates and iteration counts for all three linear solves;
 - maximum pressure correction.
 

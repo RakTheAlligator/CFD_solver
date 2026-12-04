@@ -944,10 +944,10 @@ void test_rhie_chow_residual_is_measured_before_flux_relaxation()
     const OneIterationFluxResult relaxed_flux{
         run_one_iteration_with_flux_relaxation(mesh, 0.3, initial_mass_flux, momentum_relaxation_factor)};
 
-    require(unrelaxed_flux.solve_result.rhie_chow_flux_relative_residual > 0.0,
+    require(unrelaxed_flux.solve_result.rhie_chow_flux_relative_residual.value_or(0.0) > 0.0,
             "The momentum-relaxed fixture produced a zero Rhie-Chow fixed-point residual.");
-    require_near(unrelaxed_flux.solve_result.rhie_chow_flux_relative_residual,
-                 relaxed_flux.solve_result.rhie_chow_flux_relative_residual, test_tolerance,
+    require_near(unrelaxed_flux.solve_result.rhie_chow_flux_relative_residual.value(),
+                 relaxed_flux.solve_result.rhie_chow_flux_relative_residual.value(), test_tolerance,
                  "Rhie-Chow flux relaxation changed the pre-relaxation fixed-point residual.");
 }
 
@@ -988,7 +988,8 @@ void test_reports_each_completed_iteration()
         require(std::isfinite(info.y_velocity_equation_residual) && info.y_velocity_equation_residual >= 0.0 &&
                     info.y_velocity_equation_residual <= residual_upper_bound,
                 "SIMPLE callback reported an invalid y-velocity equation residual.");
-        require(std::isfinite(info.rhie_chow_flux_relative_residual) && info.rhie_chow_flux_relative_residual >= 0.0,
+        require(!info.rhie_chow_flux_relative_residual || (std::isfinite(*info.rhie_chow_flux_relative_residual) &&
+                                                           *info.rhie_chow_flux_relative_residual >= 0.0),
                 "SIMPLE callback reported an invalid Rhie-Chow flux residual.");
     }
 
@@ -1072,6 +1073,8 @@ void test_rhie_chow_flux_relaxation_path()
     // preserves the same blend that was applied to the provisional flux.
     const OneIterationFluxResult unrelaxed{
         run_one_iteration_with_flux_relaxation(mesh, 1.0, initial_mass_flux, 1.0, uniform_flux_velocity.y)};
+    require(!unrelaxed.solve_result.rhie_chow_flux_relative_residual,
+            "Fully unrelaxed SIMPLE must report its flux residual as unavailable.");
     constexpr double relaxation_factor{0.25};
     const OneIterationFluxResult relaxed{run_one_iteration_with_flux_relaxation(
         mesh, relaxation_factor, initial_mass_flux, 1.0, uniform_flux_velocity.y)};
@@ -1205,7 +1208,7 @@ void test_does_not_converge_while_relaxed_face_flux_is_still_changing()
 
     require(result.provisional_continuity_relative_residual <= options.continuity_relative_tolerance,
             "Relaxed-flux false-convergence fixture does not satisfy the provisional-continuity criterion.");
-    require(result.rhie_chow_flux_relative_residual > options.rhie_chow_flux_relative_tolerance,
+    require(result.rhie_chow_flux_relative_residual.value_or(0.0) > options.rhie_chow_flux_relative_tolerance,
             "Relaxed-flux false-convergence fixture does not retain a significant "
             "Rhie-Chow flux fixed-point residual.");
     require(!result.converged, "SIMPLE reported convergence while the relaxed face flux was still changing.");

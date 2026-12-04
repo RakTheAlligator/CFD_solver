@@ -86,7 +86,7 @@ struct LevelResult
     cfd::Index simple_iterations{};
 
     double velocity_relative_change{};
-    double rhie_chow_flux_relative_residual{};
+    std::optional<double> rhie_chow_flux_relative_residual{};
     double provisional_continuity_relative_residual{};
     double continuity_relative_residual{};
     double maximum_mass_imbalance{};
@@ -573,7 +573,8 @@ void validate_convergence_diagnostics(const LevelResult &result, const cfd::Inco
         throw std::runtime_error(std::string{context} + " velocity relative change exceeds its tolerance.");
     }
 
-    if (result.rhie_chow_flux_relative_residual > options.rhie_chow_flux_relative_tolerance)
+    if (result.rhie_chow_flux_relative_residual &&
+        *result.rhie_chow_flux_relative_residual > options.rhie_chow_flux_relative_tolerance)
     {
         throw std::runtime_error(std::string{context} + " Rhie-Chow flux residual exceeds its tolerance.");
     }
@@ -705,8 +706,9 @@ void print_results(const std::vector<LevelResult> &results)
 
         std::cout << std::scientific << std::setprecision(5) << std::setw(16)
                   << result.maximum_absolute_transverse_velocity << std::setw(16) << result.velocity_relative_change
-                  << std::setw(16) << result.rhie_chow_flux_relative_residual << std::setw(16)
-                  << result.provisional_continuity_relative_residual << std::setw(16)
+                  << std::setw(16)
+                  << result.rhie_chow_flux_relative_residual.value_or(std::numeric_limits<double>::quiet_NaN())
+                  << std::setw(16) << result.provisional_continuity_relative_residual << std::setw(16)
                   << result.continuity_relative_residual << std::setw(16) << result.maximum_mass_imbalance
                   << std::setw(16) << result.relative_mass_flow_mismatch << std::setw(16)
                   << result.relative_mass_flow_error << std::setw(16) << result.normalized_pressure_error << '\n';
@@ -725,7 +727,8 @@ void print_cold_start_result(const LevelResult &result)
     std::cout << "\nCold-start coupled rotated solve (" << cold_start_grid.streamwise_cell_count << 'x'
               << cold_start_grid.transverse_cell_count << ", " << result.cell_count << " cells)\n"
               << std::scientific << std::setprecision(6) << "  iterations: " << result.simple_iterations
-              << ", r_U: " << result.velocity_relative_change << ", r_RC: " << result.rhie_chow_flux_relative_residual
+              << ", r_U: " << result.velocity_relative_change << ", r_RC: "
+              << result.rhie_chow_flux_relative_residual.value_or(std::numeric_limits<double>::quiet_NaN())
               << ", r_cont(provisional): " << result.provisional_continuity_relative_residual
               << ", r_cont(corrected): " << result.continuity_relative_residual
               << "\n  rel_L2(U): " << result.relative_velocity_error

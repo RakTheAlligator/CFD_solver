@@ -79,8 +79,8 @@ struct SimpleIterationInfo
     double x_velocity_equation_residual{};
     double y_velocity_equation_residual{};
     double velocity_relative_change{};
-    /// Relative fixed-point residual of the Rhie-Chow face flux.
-    double rhie_chow_flux_relative_residual{};
+    /// Relative fixed-point residual, absent when both flux and momentum relaxation equal one.
+    std::optional<double> rhie_chow_flux_relative_residual{};
     /// Default continuity monitor: provisional continuity before pressure correction.
     double provisional_continuity_relative_residual{};
     double corrected_continuity_relative_residual{};
@@ -135,8 +135,8 @@ struct IncompressibleSimpleResult
     bool converged{};
     Index iteration_count{};
     double velocity_relative_change{};
-    /// Relative fixed-point residual of the Rhie-Chow face flux.
-    double rhie_chow_flux_relative_residual{};
+    /// Relative fixed-point residual, absent when both flux and momentum relaxation equal one.
+    std::optional<double> rhie_chow_flux_relative_residual{};
     /// Relative continuity residual of the provisional flux before correction.
     double provisional_continuity_relative_residual{};
     /// Relative continuity residual of the corrected final flux.
@@ -202,7 +202,7 @@ class IncompressibleSimpleSolver
     ~IncompressibleSimpleSolver() = default;
 
     /// Iterates until velocity relative change, provisional continuity, and the
-    /// momentum-weighted face-flux fixed-point residual simultaneously satisfy
+    /// momentum-weighted face-flux fixed-point residual (when measured) satisfy
     /// their tolerances, and each current-state unrelaxed momentum component
     /// satisfies either `velocity_relative_tolerance` relatively or
     /// `momentum_absolute_tolerance` absolutely. Both components must pass;
