@@ -133,6 +133,33 @@ d'un zéro ou d'un bruit d'arrondi n'est exigée : elle doit rester sous la tol�
 Le diagnostic de réduction est `Rmax/max(Rmax_initial,tolerance)` ; ce dénominateur
 explicite concerne uniquement ce diagnostic, pas le résidu ni le CFL.
 
+### Sauvegardes et référence de réduction
+
+La référence initiale est celle de la **première observation de chaque instance**,
+pas celle d'un indice cumulé fourni par un pilote. Charger uniquement les quatre
+conservatives dans une nouvelle instance réinitialise cette référence, le champ
+de comparaison, les débits précédents, les fenêtres de stagnation et les
+confirmations. Un champ relu exactement ne constitue donc pas une reprise du
+moniteur local. Le mécanisme de reprise de `EulerSteadyMonitor` concerne le
+solveur transitoire et ne restaure pas cet état local.
+
+Avec `epsilon=residual_tolerance` et `eta=residual_reduction`, une composante
+initialement au-dessus de `epsilon` doit satisfaire
+`Rmax <= min(epsilon, eta*Rmax_initial)`. Une reprise après diminution du résidu
+peut donc imposer une cible plus stricte ; si le résidu est déjà sous `epsilon`
+au chargement, la réduction supplémentaire est dispensée comme indiqué plus haut.
+Les reprises ne retardent ainsi pas systématiquement la convergence, et peuvent
+aussi perdre les gardes d'historique : elles changent la fenêtre de décision.
+
+Pour une campagne continue, conserver une seule instance et appeler `iterate()`
+jusqu'à son arrêt. Les sauvegardes périodiques lisent seulement `state()` et les
+diagnostics disponibles : elles ne construisent aucun nouveau solveur/moniteur
+et n'ajoutent pas d'`observe()` hors du calendrier prévu. Les confirmations et la
+référence de réduction sont alors préservées pendant tout le calcul. Après une
+interruption réelle, une reprise depuis les seules conservatives reste une
+nouvelle fenêtre, à documenter explicitement. Une sérialisation complète du
+moniteur local n'est pas implémentée.
+
 `observe()` est idempotent à une même itération : des appels répétés ne fabriquent
 pas d'observations stables. `observation_iteration` identifie l'état des diagnostics
 entre deux contrôles planifiés. Une observation terminale ne reprend pas le solveur.
@@ -149,11 +176,14 @@ stagnation utilise les **pics de fenêtres complètes, séparément pour les qua
 supérieure à `minimum_residual_progress` sur une équation encore non résolue
 renouvelle sa référence et remet le compteur commun à zéro. Sinon, la référence
 reste fixe afin que de petites baisses puissent s'accumuler. Une équation déjà
-sous la tolérance ne peut pas masquer un plateau des autres ; si elle redevient
+sous sa cible ne peut pas masquer un plateau des autres ; si elle redevient
 non résolue, sa référence est réinitialisée sans compter cette hausse comme un
 progrès. L'arrêt exige `stagnation_windows` fenêtres consécutives sans progrès
-significatif sur aucune équation non résolue, avec un résidu encore supérieur à
-la tolérance. Par défaut, trois fenêtres sont requises : un ou deux pics
+significatif sur aucune équation non résolue, avec un maximum cellulaire
+encore au-dessus de sa cible effective. Cette cible combine le seuil absolu
+et le seuil relatif lorsque le maximum initial dépasse le seuil absolu.
+Ainsi, un plateau sous le seuil absolu peut donner `STAGNATED` si la cible
+relative est plus stricte. Les critères de `CONVERGED` sont identiques. Par défaut, trois fenêtres sont requises : un ou deux pics
 croissants peuvent appartenir à une oscillation acoustique amortie, comme sur
 la tuyère 32x4. `stagnation_checks` fixe le nombre
 d'observations par fenêtre, pas une limite d'itérations. Cette garde heuristique

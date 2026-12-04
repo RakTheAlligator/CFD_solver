@@ -325,6 +325,48 @@ void test_initial_boundary_incompatibility_and_fatal_errors()
     same_field(fatal.state(), rest);
 }
 
+void test_relative_residual_plateau_and_confirmation()
+{
+    auto o{options()};
+    o.minimum_iterations = 1;
+    o.maximum_iterations = 100;
+    o.stagnation_checks = 2;
+    o.stagnation_windows = 2;
+    o.consecutive_checks = 2;
+    o.residual_tolerance = 1e-7;
+    o.residual_reduction = .01;
+
+    cfd::detail::EulerLocalSteadyMonitor continuous;
+    cfd::EulerLocalSteadyResult result;
+    result.maximum_cell_residual[3] = 1e-6; // Effective energy target: 1e-8.
+    continuous.observe(result, o, true);
+    result.maximum_cell_residual[3] = 5e-8;
+    for (cfd::Index i = 1; i <= 8 && result.status == Status::Running; ++i)
+    {
+        result.iteration = i;
+        continuous.observe(result, o, true);
+    }
+    require(result.status == Status::Stagnated && result.iteration == 8,
+            "A persistent plateau above the relative target must stagnate even below the absolute threshold.");
+
+    cfd::detail::EulerLocalSteadyMonitor fresh;
+    result = {};
+    result.maximum_cell_residual[3] = 5e-8;
+    fresh.observe(result, o, true);
+    require(result.status == Status::Running, "An initial observation cannot declare convergence.");
+    result.iteration = 1;
+    fresh.observe(result, o, true);
+    require(result.status == Status::Running, "One passing check is insufficient.");
+    result.iteration = 2;
+    fresh.observe(result, o, false); // An independent balance or field gate fails.
+    result.iteration = 3;
+    fresh.observe(result, o, true);
+    require(result.status == Status::Running, "Failed gate did not reset consecutive confirmations.");
+    result.iteration = 4;
+    fresh.observe(result, o, true);
+    require(result.status == Status::Converged, "A fresh monitor must use its own reference and both confirmations.");
+}
+
 void test_small_steps_cannot_fake_convergence_and_stop_statuses()
 {
     const auto built{cfd::build_mesh(cfd::verification::make_euler_tube(2, 1))};
@@ -612,6 +654,8 @@ int main()
                                     test_candidate_boundary_rejection_and_global_retry);
     failures += cfd::test::run_test("Local steady initial BC incompatibility and fatal errors",
                                     test_initial_boundary_incompatibility_and_fatal_errors);
+    failures += cfd::test::run_test("Local steady relative plateau and confirmation",
+                                    test_relative_residual_plateau_and_confirmation);
     failures += cfd::test::run_test("Local steady residual and stop statuses",
                                     test_small_steps_cannot_fake_convergence_and_stop_statuses);
     failures +=

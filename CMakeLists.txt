@@ -434,6 +434,10 @@ if(BUILD_TESTING)
     target_link_libraries(cfd_axisymmetric_euler_steady_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_axisymmetric_euler_steady_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
 
+    cfd_add_test(cfd_axisymmetric_euler_steady_history_tests axisymmetric_euler_steady_history tests/AxisymmetricEulerSteadyHistoryTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_steady_history_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_steady_history_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
     cfd_add_test(cfd_axisymmetric_euler_sod_tests axisymmetric_euler_sod tests/AxisymmetricEulerSodTests.cpp)
     target_link_libraries(cfd_axisymmetric_euler_sod_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_axisymmetric_euler_sod_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)

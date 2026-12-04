@@ -22,7 +22,7 @@ bool residual_passes(const double residual, const double initial, const EulerLoc
 }
 } // namespace
 
-bool EulerLocalSteadyMonitor::update_stagnation(const EulerLocalSteadyOptions &options, const bool above_absolute_tolerance)
+bool EulerLocalSteadyMonitor::update_stagnation(const EulerLocalSteadyOptions &options, const bool residuals_pass)
 {
     if (!observed_ || ++window_checks_ < options.stagnation_checks)
         return false;
@@ -34,7 +34,7 @@ bool EulerLocalSteadyMonitor::update_stagnation(const EulerLocalSteadyOptions &o
     {
         auto &reference{reference_window_peaks_.at(k)};
         const double peak{window_peaks_.at(k)};
-        if (!have_reference_window_ || reference <= options.residual_tolerance)
+        if (!have_reference_window_ || residual_passes(reference, initial_residual_.at(k), options))
             reference = peak;
         else if (peak < (1.0 - options.minimum_residual_progress) * reference)
         {
@@ -49,7 +49,7 @@ bool EulerLocalSteadyMonitor::update_stagnation(const EulerLocalSteadyOptions &o
     window_peaks_.fill(0);
     window_checks_ = 0;
     have_reference_window_ = true;
-    return above_absolute_tolerance && unproductive_windows_ >= options.stagnation_windows;
+    return !residuals_pass && unproductive_windows_ >= options.stagnation_windows;
 }
 
 void EulerLocalSteadyMonitor::observe(EulerLocalSteadyResult &result, const EulerLocalSteadyOptions &options,
@@ -71,9 +71,10 @@ void EulerLocalSteadyMonitor::observe(EulerLocalSteadyResult &result, const Eule
     const bool passed{observed_ && result.iteration >= options.minimum_iterations && residuals_pass &&
                       other_checks_pass};
     stable_checks_ = passed ? stable_checks_ + 1 : 0;
-    const double worst{*std::max_element(maxima.begin(), maxima.end())};
-    const bool stagnated{update_stagnation(options, worst > options.residual_tolerance)};
+    const bool stagnated{update_stagnation(options, residuals_pass)};
     observed_ = true;
+
+    const double worst{*std::max_element(maxima.begin(), maxima.end())};
     const double initial_worst{*std::max_element(initial_residual_.begin(), initial_residual_.end())};
     if (worst >
         static_cast<long double>(options.maximum_residual_growth) * std::max(initial_worst, options.residual_tolerance))

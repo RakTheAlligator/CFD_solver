@@ -28,7 +28,7 @@ class EulerLocalSteadyMonitor
     Index stable_checks_{}, window_checks_{}, unproductive_windows_{};
     bool observed_{}, have_reference_window_{};
 
-    [[nodiscard]] bool update_stagnation(const EulerLocalSteadyOptions &options, bool above_absolute_tolerance);
+    [[nodiscard]] bool update_stagnation(const EulerLocalSteadyOptions &options, bool residuals_pass);
 };
 } // namespace detail
 } // namespace cfd
