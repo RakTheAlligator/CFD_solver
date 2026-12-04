@@ -226,7 +226,7 @@ cmake --build build-release --target cfd_axisymmetric_euler_steady --parallel 2
 ./build-release/cfd_axisymmetric_euler_steady steady rpa /tmp/steady-rpa .05 50 5 5 /path/to/rpa-case
 ```
 
-Arguments : `MODE CASE NEW_OUTPUT CFL MAX_ITER CHECK_INTERVAL WALL_SECONDS [RPA_CASE [uniform|quasi1d]]`.
+Arguments : `MODE CASE NEW_OUTPUT CFL MAX_ITER CHECK_INTERVAL WALL_SECONDS [RPA_CASE [uniform|quasi1d]] [--ambient-pressure PA]`.
 `MODE=steady|transient`, `CASE=tube|nozzle|rpa`. Le pilote reprend les conventions
 positionnelles des drivers Euler existants, pas un nouveau système de configuration.
 Les critères avancés sont configurables via les options C++ ; aucun réglage du
@@ -239,7 +239,7 @@ tuyère subsonique et sa projection quasi-1D existantes (16x2). Une quasi-1D n'e
 pas une solution exacte 2D ; cette grille très grossière ne valide pas la précision
 spatiale. `rpa` lit tous les paramètres du `meshDict` donné, sans modifier le cas.
 Ses données nominales et hypothèses ambiantes exploratoires sont celles des essais
-antérieurs (gaz équivalent, p_ext=1e-4 Pa, T_ext=300 K, vitesse extérieure nulle).
+antérieurs par défaut (gaz équivalent, p_ext=1e-4 Pa, T_ext=300 K, vitesse extérieure nulle).
 
 Pour RPA, le dernier argument facultatif sélectionne `uniform` (défaut historique,
 identique bit à bit) ou `quasi1d` (choix explicite). Ce choix est enregistré dans
@@ -257,7 +257,7 @@ isentropie constantes. Les valeurs ponctuelles aux centres cellulaires ont
 une vitesse radiale nulle ; elles ne sont ni des moyennes cellulaires exactes,
 ni une solution stationnaire 2D. Le débit critique est déduit de P0/T0/A*,
 sans prescription indépendante. Seul ENGINE est remplacé ; les quatre autres
-régions conservent exactement leurs conservatives historiques. Aucun choix
+régions conservent exactement leurs conservatives calculées à partir du réservoir extérieur sélectionné. Aucun choix
 n'est transmis au solveur, aucun BC/CFL/critère n'est modifié. La qualité de
 cette initialisation ne démontre pas la convergence asymptotique de F4.
 
@@ -299,3 +299,24 @@ frontières ouvertes, oscillations, stagnation et choix des échelles. Une déte
 spatiale vers le quasi-vide reste un modèle continu exploratoire, sans validation
 thermochimique, visqueuse ou raréfiée. Ne pas appeler « débit moteur stationnaire »
 la vidange d'un état initial encore en évolution.
+
+## Pression extérieure du pilote RPA
+
+Le pilote accepte `--ambient-pressure PA` en plus des arguments positionnels
+historiques, par exemple :
+
+```sh
+build-release/cfd_axisymmetric_euler_steady steady rpa NEW_OUTPUT 0.5 100000 20 110 RPA_CASE quasi1d --ambient-pressure 1000
+```
+
+Sans cette option, le réservoir historique reste à `1e-4 Pa`. La pression est
+absolue, finie, strictement positive et doit permettre un état EOS représentable.
+Une option dupliquée, une valeur manquante ou invalide est rejetée avant maillage.
+Le même réservoir initialise BAND/PLUME/TRANSITION/FARFIELD et les trois BC
+Farfield, avec T=300 K et vitesse nulle (hypothèses exploratoires). Leur traitement
+caractéristique, notamment en sortie supersonique, reste inchangé. ENGINE quasi-1D
+conserve ses propres conditions totales et ne dépend pas de cette pression.
+La pression sélectionnée est enregistrée dans `summary.txt`. Une pression de
+1000 Pa constitue un cas d’étude, pas un optimum ni une validation préalable.
+La limite temporelle positionnelle borne le solveur, pas le chargement/maillage
+et les exports ; prévoir une réserve et un timeout externe pour un budget global.

@@ -17,7 +17,7 @@
 namespace cfd::verification
 {
 /// Case-specific constants, not a second thermodynamic model. Ambient T/u are
-/// explicitly exploratory; only its pressure is nominal mission input.
+/// explicitly exploratory; the default pressure is nominal mission input.
 struct EulerRpaModel
 {
     static constexpr double gamma{1.177}, gas_constant{414.2};
@@ -40,11 +40,14 @@ struct EulerRpaModel
                 pressure};
     }
 
-    [[nodiscard]] static PrimitiveState ambient(const double t, const double ux, const double ur)
+    [[nodiscard]] static PrimitiveState ambient(const double t, const double ux, const double ur,
+                                                const double pressure_pa = ambient_pressure)
     {
         if (!std::isfinite(t) || !(t > 0.0) || !std::isfinite(ux) || !std::isfinite(ur))
             throw std::invalid_argument("RPA ambient requires finite T>0 and finite velocities.");
-        const PrimitiveState state{ambient_pressure / (gas_constant * t), ux, ur, ambient_pressure};
+        if (!std::isfinite(pressure_pa) || !(pressure_pa > 0.0))
+            throw std::invalid_argument("RPA ambient pressure must be finite and strictly positive (Pa absolute).");
+        const PrimitiveState state{pressure_pa / (gas_constant * t), ux, ur, pressure_pa};
         (void)CaloricallyPerfectGas{gamma, gas_constant}.to_conservative(state);
         return state;
     }

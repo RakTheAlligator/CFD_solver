@@ -8,6 +8,7 @@
 #include "support/EulerRpaExploratory.hpp"
 #include "support/EulerRpaInitialization.hpp"
 #include "support/EulerRpaTemporal.hpp"
+#include "support/EulerSteadyArguments.hpp"
 
 #include <algorithm>
 #include <array>
@@ -43,7 +44,8 @@ struct Problem
     double rho_ref{}, velocity_ref{}, length_ref{};
 };
 
-Problem make_problem(const std::string_view name, const fs::path &rpa_case, const std::string_view initialization)
+Problem make_problem(const std::string_view name, const fs::path &rpa_case, const std::string_view initialization,
+                     const double ambient_pressure = Model::ambient_pressure)
 {
     if (name == "rpa")
     {
@@ -53,7 +55,7 @@ Problem make_problem(const std::string_view name, const fs::path &rpa_case, cons
                                                       input.backward_facing_step_meshing, input.rpa_nozzle_meshing))};
         cfd::verification::require_connected_rpa(built.mesh);
         const cfd::RpaRegionLayout layout{domain, input.rpa_nozzle_meshing.regions};
-        const auto ambient{Model::ambient(300, 0, 0)}; // Same explicitly exploratory exterior as previous RPA runs.
+        const auto ambient{Model::ambient(300, 0, 0, ambient_pressure)}; // T/u remain explicitly exploratory.
         auto conditions{cfd::verification::rpa_euler_conditions(built.mesh.boundary_groups(), ambient)};
         cfd::ConservativeField field{built.mesh.cell_count()};
         std::vector<double> labels(field.size());
@@ -242,7 +244,8 @@ class SteadyCampaignOutput
 };
 
 int run(const Problem &problem, const std::string &mode, const fs::path &directory,
-        cfd::EulerLocalSteadyOptions options, const std::string_view initialization = {})
+        cfd::EulerLocalSteadyOptions options, const std::string_view initialization = {},
+        const double ambient_pressure = Model::ambient_pressure)
 {
     SteadyCampaignOutput output{problem, directory, mode};
     output.snapshot(0, problem.initial);
@@ -374,7 +377,8 @@ int run(const Problem &problem, const std::string &mode, const fs::path &directo
             << "\nmaximum_wall_seconds=" << options.maximum_wall_seconds << "\ngamma=" << problem.gas.gamma()
             << "\nR=" << problem.gas.gas_constant() << '\n';
     if (!initialization.empty())
-        summary << "initialization=" << initialization << '\n';
+        summary << "initialization=" << initialization << '\n' << "ambient_pressure=" << ambient_pressure << '\n';
+    summary.close();
     std::cout << mode << ' ' << status << " iterations=" << iteration << " step_seconds=" << step_seconds << '\n';
     if (status == "NUMERICAL_FAILURE")
         std::cerr << failure << '\n';
@@ -386,37 +390,46 @@ int main(int argc, char **argv)
 {
     try
     {
-        if (argc < 8 || argc > 10)
+        const std::span<char *> raw_arguments{argv, static_cast<cfd::Index>(argc)};
+        std::vector<std::string_view> tokens;
+        tokens.reserve(raw_arguments.size());
+        for (const auto *argument : raw_arguments)
+            tokens.emplace_back(argument);
+        const auto parsed{cfd::verification::parse_euler_steady_arguments(tokens)};
+        const auto &args{parsed.positional};
+        const auto argument_count{args.size()};
+        if (argument_count < 8 || argument_count > 10)
             throw std::invalid_argument("Usage: cfd_axisymmetric_euler_steady MODE CASE NEW_OUTPUT CFL MAX_ITER "
-                                        "CHECK_INTERVAL WALL_SECONDS [RPA_CASE [uniform|quasi1d]]\n"
+                                        "CHECK_INTERVAL WALL_SECONDS [RPA_CASE [uniform|quasi1d]] "
+                                        "[--ambient-pressure PA]\n"
                                         "MODE=steady|transient, CASE=tube|nozzle|rpa");
-        const std::span<char *> args{argv, static_cast<cfd::Index>(argc)};
         const std::string mode{args[1]}, name{args[2]};
         if (mode != "steady" && mode != "transient")
             throw std::invalid_argument("MODE must be steady or transient.");
-        if ((name == "rpa") != (argc >= 9))
+        if ((name == "rpa") != (argument_count >= 9))
             throw std::invalid_argument("RPA requires exactly one explicit case directory.");
-        const std::string_view initialization{argc == 10 ? args[9] : "uniform"};
+        const std::string_view initialization{argument_count == 10 ? args[9] : "uniform"};
         if (initialization != "uniform" && initialization != "quasi1d")
             throw std::invalid_argument("RPA initialization must be uniform or quasi1d.");
-        const fs::path output{args[3]}, input{argc >= 9 ? fs::path{args[8]} : fs::path{"."}};
+        const fs::path output{args[3]}, input{argument_count >= 9 ? fs::path{args[8]} : fs::path{"."}};
         if (name == "rpa")
             cfd::verification::require_external_empty_output(input, output);
         else if (fs::exists(output) && (!fs::is_directory(output) || !fs::is_empty(output)))
             throw std::invalid_argument("Output directory must be empty; existing results are never overwritten.");
         cfd::EulerLocalSteadyOptions options;
-        options.cfl = real(args[4]);
-        options.maximum_iterations = count(args[5]);
+        options.cfl = real(args[4].data());
+        options.maximum_iterations = count(args[5].data());
         options.minimum_iterations = std::min<cfd::Index>(20, options.maximum_iterations);
-        options.check_interval = count(args[6]);
-        options.maximum_wall_seconds = real(args[7]);
+        options.check_interval = count(args[6].data());
+        options.maximum_wall_seconds = real(args[7].data());
         if (options.maximum_iterations > 100000 || options.maximum_wall_seconds > 120)
             throw std::invalid_argument("Verification guard: at most 100000 iterations and 120 s per invocation.");
-        const auto problem{make_problem(name, input, initialization)};
+        const auto problem{make_problem(name, input, initialization, parsed.ambient_pressure)};
         options.reference_density = problem.rho_ref;
         options.reference_velocity = problem.velocity_ref;
         options.reference_length = problem.length_ref;
-        return run(problem, mode, output, options, name == "rpa" ? initialization : std::string_view{});
+        return run(problem, mode, output, options, name == "rpa" ? initialization : std::string_view{},
+                   parsed.ambient_pressure);
     }
     catch (const std::exception &error)
     {

@@ -1,5 +1,6 @@
 #include "support/EulerRpaExploratory.hpp"
 #include "support/EulerRpaInitialization.hpp"
+#include "support/EulerSteadyArguments.hpp"
 #include "support/TestUtils.hpp"
 
 #include "cfd/geometry/AxisymmetricGeometry.hpp"
@@ -133,6 +134,123 @@ void test_uniform_historical_state_is_bit_exact()
     }
 }
 
+void test_ambient_cli_and_historical_arguments()
+{
+    using cfd::verification::parse_euler_steady_arguments;
+    const std::array<std::string_view, 10> historical{"driver", "steady", "rpa", "new output",       ".5",
+                                                      "100000", "20",     "110", "case with spaces", "quasi1d"};
+    const auto old{parse_euler_steady_arguments(historical)};
+    require(std::ranges::equal(old.positional, historical) && !old.ambient_pressure_supplied,
+            "Historical positional arguments must be retained verbatim.");
+    const cfd::CaloricallyPerfectGas gas{Model::gamma, Model::gas_constant};
+    const auto expected{gas.to_conservative({1e-4 / (414.2 * 300), 0, 0, 1e-4})};
+    require(bits(gas.to_conservative(Model::ambient(300, 0, 0, old.ambient_pressure))) == bits(expected),
+            "No-option ambient must retain historical conservative bits.");
+    for (const cfd::Index size : {cfd::Index{8}, cfd::Index{9}, cfd::Index{10}})
+        require(std::ranges::equal(parse_euler_steady_arguments(std::span{historical}.first(size)).positional,
+                                   std::span{historical}.first(size)),
+                "Legacy required/case/initialization positional forms.");
+    std::vector<std::string_view> args(historical.begin(), historical.end());
+    args.insert(args.end(), {"--ambient-pressure", "1000"});
+    const auto parsed{parse_euler_steady_arguments(args)};
+    require(parsed.ambient_pressure == 1000 && parsed.ambient_pressure_supplied &&
+                std::ranges::equal(parsed.positional, historical),
+            "Explicit pressure must not change the historical options.");
+    for (const std::string_view valid : {"1e-310", "1e-200", "1e200"})
+    {
+        args.back() = valid;
+        const auto pressure{parse_euler_steady_arguments(args).ambient_pressure};
+        require(pressure > 0 && std::isfinite(pressure), "Representable small/large EOS states accepted.");
+    }
+    for (const std::string_view invalid : {"0", "-1", "nan", "inf", "-inf", "1000Pa", "", "1e-9999", "1e9999",
+                                           "4.9406564584124654e-324", "1.7976931348623157e308"})
+    {
+        args.back() = invalid;
+        require_throws<std::invalid_argument>([&] { (void)parse_euler_steady_arguments(args); },
+                                              "Malformed/nonfinite/nonpositive/unrepresentable ambient.");
+    }
+    args.back() = "1000";
+    args.insert(args.end(), {"--ambient-pressure", "1000"});
+    require_throws<std::invalid_argument>([&] { (void)parse_euler_steady_arguments(args); }, "Duplicate option.");
+    args.resize(historical.size() + 1);
+    require_throws<std::invalid_argument>([&] { (void)parse_euler_steady_arguments(args); }, "Missing pressure.");
+    args.push_back("1000");
+    args[2] = "tube";
+    require_throws<std::invalid_argument>([&] { (void)parse_euler_steady_arguments(args); }, "RPA-only flag.");
+}
+
+void test_ambient_pressure_all_regions_farfields_and_engine_bits()
+{
+    const cfd::CaloricallyPerfectGas gas{Model::gamma, Model::gas_constant};
+    const auto ambient{Model::ambient(300, 0, 0, 1000)};
+    require_near(ambient.density, 1000 / (414.2 * 300), 1e-15, "Ambient density from independent ideal gas law.");
+    const auto evaluated{gas.evaluate(gas.to_conservative(ambient))};
+    require_near(evaluated.primitive.pressure, 1000, 2e-15, "Selected absolute pressure.");
+    require_near(evaluated.thermodynamics.temperature, 300, 2e-15, "Exterior temperature.");
+    require(ambient.velocity_x == 0 && ambient.velocity_r == 0, "Stationary ambient.");
+    const std::array<cfd::BoundaryGroup, 8> groups{{{0, "inlet"},
+                                                    {1, "axis"},
+                                                    {2, "inner_wall"},
+                                                    {3, "outer_wall"},
+                                                    {4, "nozzle_lip"},
+                                                    {5, "farfield_upstream"},
+                                                    {6, "farfield_radial"},
+                                                    {7, "farfield_downstream"}}};
+    const auto conditions{cfd::verification::rpa_euler_conditions(groups, ambient)};
+    for (cfd::Index id = 5; id < 8; ++id)
+    {
+        require(conditions[id] == cfd::EulerBoundaryConditionType::Farfield, "Do not replace Farfield by outlet.");
+        require(bits(gas.to_conservative(conditions.condition(id).prescribed_state())) ==
+                    bits(gas.to_conservative(ambient)),
+                "All three Farfields must use the same selected reservoir.");
+    }
+    // Tiny disconnected probe cells exercise each actual geometric region, without any Euler advancement.
+    const cfd::RpaNozzleDomain domain{.inner_wall = {{0, .1}, {.5, .05}, {1, .1}},
+                                      .outer_wall = {{0, .12}, {1, .12}},
+                                      .curve_junctions = {},
+                                      .throat = {.5, .05},
+                                      .downstream_x = 2,
+                                      .farfield_radius = 1};
+    const cfd::RpaRegionLayout layout{domain, {.band_thickness_factor = .5, .plume_outlet_radius_factor = 6}};
+    cfd::RawMeshData raw;
+    raw.boundary_groups = {{0, "probe"}};
+    raw.cell_node_offsets = {0};
+    for (const cfd::Point2 center : {cfd::Point2{.25, .01}, {.25, .13}, {1.5, .1}, {.25, .25}, {.25, .9}})
+    {
+        const auto n{raw.nodes.size()};
+        raw.nodes.insert(raw.nodes.end(), {{center.x - .001, center.y - .001},
+                                           {center.x + .001, center.y - .001},
+                                           {center.x + .001, center.y + .001},
+                                           {center.x - .001, center.y + .001}});
+        raw.cell_nodes.insert(raw.cell_nodes.end(), {n, n + 1, n + 2, n + 3});
+        raw.cell_node_offsets.push_back(raw.cell_nodes.size());
+        raw.cell_types.push_back(cfd::CellType::Quadrilateral);
+        for (cfd::Index j = 0; j < 4; ++j)
+            raw.boundary_edges.push_back({{n + j, n + (j + 1) % 4}, 0});
+    }
+    const auto probes{cfd::build_mesh(std::move(raw))};
+    cfd::ConservativeField field{5};
+    std::array<double, 5> labels{};
+    (void)cfd::verification::initialize_rpa(probes.mesh, layout, ambient, field, labels);
+    for (cfd::Index cell = 0; cell < 5; ++cell)
+    {
+        require(labels.at(cell) == static_cast<double>(cell + 1), "All five actual geometric regions exercised.");
+        require(bits(field.state(cell)) == bits(gas.to_conservative(cell == 0 ? Model::hot() : ambient)),
+                "Every exterior region must use the selected ambient.");
+    }
+    const auto built{nozzle()};
+    const std::array<cfd::Index, 8> regions{2, 1, 1, 1, 3, 4, 1, 5};
+    cfd::ConservativeField old{8, gas.to_conservative(Model::ambient(300, 0, 0))};
+    cfd::ConservativeField selected{8, gas.to_conservative(ambient)};
+    for (auto *state : {&old, &selected})
+        (void)cfd::verification::initialize_rpa_quasi1d(built.mesh, regions, gas, Model::total_pressure(),
+                                                        Model::total_temperature(), *state);
+    for (cfd::Index cell = 0; cell < 8; ++cell)
+        require(bits(selected.state(cell)) ==
+                    (regions.at(cell) == 1 ? bits(old.state(cell)) : bits(gas.to_conservative(ambient))),
+                "Quasi1D ENGINE bits independent of ambient; exterior preserved.");
+}
+
 void test_invalid_initialization_inputs()
 {
     const auto built{nozzle()}, unnamed{nozzle(false)};
@@ -172,6 +290,10 @@ void test_invalid_initialization_inputs()
 int main()
 {
     int failures{};
+    failures +=
+        cfd::test::run_test("ambient pressure CLI and legacy arguments", test_ambient_cli_and_historical_arguments);
+    failures += cfd::test::run_test("ambient regions/BC and unchanged quasi1D ENGINE",
+                                    test_ambient_pressure_all_regions_farfields_and_engine_bits);
     failures += cfd::test::run_test("quasi1d geometry, totals, branches and exterior",
                                     test_quasi1d_geometry_totals_branches_and_exterior);
     failures += cfd::test::run_test("uniform historical conservative bits", test_uniform_historical_state_is_bit_exact);
