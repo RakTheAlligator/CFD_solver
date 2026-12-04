@@ -1,20 +1,18 @@
 """Independent geometry expectations for the mesh-only report."""
-import importlib.util
 import math
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-spec = importlib.util.spec_from_file_location(
-    "rpa_mesh_report", Path(__file__).resolve().parents[1] / "verification/rpa_mesh_topology_report.py")
-report = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(report)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "verification"))
+import rpa_mesh_topology_report as report
 
 
 def write_rectangles(path):
     root = ET.Element("VTKFile")
-    piece = ET.SubElement(root, "Piece")
+    piece = ET.SubElement(root, "Piece", NumberOfPoints="12", NumberOfCells="5")
     points = ET.SubElement(piece, "Points")
     ET.SubElement(points, "DataArray").text = " ".join(str(v) for x in range(6) for r in (0, 1) for v in (x, r, 0))
     cells = ET.SubElement(piece, "Cells")
@@ -55,8 +53,24 @@ class ReportTests(unittest.TestCase):
             node = tree.find('.//Cells/DataArray[@Name="connectivity"]')
             node.text = " ".join(node.text.split()[3::-1] + node.text.split()[4:])
             tree.write(path)
-            with self.assertRaises(AssertionError):
+            with self.assertRaises(ValueError):
                 report.audit(path)
+
+    def test_invalid_topology_is_rejected(self):
+        for field, value in (
+            ("connectivity", lambda tokens: ["-1", *tokens[1:]]),
+            ("types", lambda tokens: tokens[:-1]),
+            ("offsets", lambda tokens: [*tokens[:-1], "21"]),
+        ):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "invalid.vtu"
+                write_rectangles(path)
+                tree = ET.parse(path)
+                node = tree.find(f'.//Cells/DataArray[@Name="{field}"]')
+                node.text = " ".join(value(node.text.split()))
+                tree.write(path)
+                with self.assertRaises(ValueError):
+                    report.audit(path)
 
     def test_visualization_subset_preserves_fields(self):
         with tempfile.TemporaryDirectory() as directory:

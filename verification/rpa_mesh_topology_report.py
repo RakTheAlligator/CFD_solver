@@ -8,6 +8,8 @@ from pathlib import Path
 import statistics
 import xml.etree.ElementTree as ET
 
+from validate_rpa_euler_output import require, validated_polygons
+
 
 def percentile(values, fraction):
     ordered = sorted(values)
@@ -18,25 +20,40 @@ def percentile(values, fraction):
 
 def audit(path):
     piece = ET.parse(path).find('.//Piece')
+    require(piece is not None, 'Missing VTU Piece')
+    point_count = int(piece.attrib['NumberOfPoints'])
+    cell_count = int(piece.attrib['NumberOfCells'])
     flat = list(map(float, piece.find('Points/DataArray').text.split()))
+    require(len(flat) == 3 * point_count and all(math.isfinite(v) for v in flat), 'Invalid VTU points')
+    require(all(z == 0 for z in flat[2::3]) and all(r >= 0 for r in flat[1::3]), 'Invalid meridional coordinates')
     points = list(zip(flat[::3], flat[1::3]))
-    data = {a.attrib['Name']: list(map(float, a.text.split())) for a in piece.findall('CellData/DataArray')}
+    # The report consumes scalar fields only. The subset export preserves all components.
+    field_names = {'axisymmetric_volume', 'rpa_region', 'cell_quality', 'rpa_block'}
+    data = {a.attrib['Name']: list(map(float, a.text.split())) for a in piece.findall('CellData/DataArray')
+            if a.attrib['Name'] in field_names}
+    for name in field_names - {'rpa_block'}:
+        require(name in data, f'Missing VTU field {name}')
+    for name, values in data.items():
+        require(len(values) == cell_count and all(math.isfinite(v) for v in values), f'Invalid VTU field {name}')
+    require(all(r in range(1, 6) for r in data['rpa_region']), 'Invalid RPA region ID')
+    require(all(b in range(1, 9) for b in data.get('rpa_block', data['rpa_region'])), 'Invalid RPA block ID')
     topology = {a.attrib['Name']: list(map(int, a.text.split())) for a in piece.findall('Cells/DataArray')}
-    cells, faces, start = [], {}, 0
-    for index, (end, kind) in enumerate(zip(topology['offsets'], topology['types'])):
-        ids = topology['connectivity'][start:end]
-        assert kind in (5, 9) and len(ids) == (3 if kind == 5 else 4)
+    polygons = validated_polygons(topology, cell_count, point_count)
+    cells, faces = [], {}
+    for index, (ids, kind) in enumerate(zip(polygons, topology['types'])):
         polygon = [points[n] for n in ids]
         edges = list(zip(polygon, polygon[1:]+polygon[:1]))
         crosses = [a[0]*b[1]-b[0]*a[1] for a, b in edges]
         twice_area = sum(crosses)
-        assert twice_area > 0
+        require(math.isfinite(twice_area) and twice_area > 0, f"Inverted or degenerate cell {index}")
         area = .5*twice_area
         centre = [sum((a[k]+b[k])*cross for (a,b),cross in zip(edges,crosses))/(3*twice_area) for k in (0,1)]
         lengths = [math.dist(a,b) for a,b in edges]
         surface = sum(2*math.pi*.5*(a[1]+b[1])*length for (a,b),length in zip(edges,lengths))
         volume = data['axisymmetric_volume'][index]
-        assert all(math.isfinite(value) and value > 0 for value in (area,volume,surface))
+        require(all(math.isfinite(value) and value > 0 for value in (area, volume, surface)),
+                f"Invalid metrics in cell {index}")
+        require(all(length > 0 for length in lengths), f"Zero-length edge in cell {index}")
         angles=[]
         for i in range(len(polygon)):
             a,b,c=polygon[i],polygon[(i+1)%len(polygon)],polygon[(i+2)%len(polygon)]
@@ -52,9 +69,8 @@ def audit(path):
         cells.append(row)
         for a,b in zip(ids,ids[1:]+ids[:1]):
             faces.setdefault(tuple(sorted((a,b))),[]).append(index)
-        start=end
     for (a,b), owners in faces.items():
-        assert len(owners) in (1,2), 'Nonmanifold face'
+        require(len(owners) in (1, 2), 'Nonmanifold face')
         p,q=points[a],points[b]
         normal=(q[1]-p[1],p[0]-q[0])
         c=cells[owners[0]]
@@ -70,7 +86,7 @@ def audit(path):
     regions={}
     for region in range(1,6):
         group=[c for c in cells if c['region']==region]
-        assert group
+        require(group, f"Empty RPA region {region}")
         stats=dict(cells=len(group),tri=sum(c['type']==5 for c in group),quad=sum(c['type']==9 for c in group))
         for name in ('edge_min','edge_max','dx','dr','area','volume','quality','angular_quality','aspect','h_axi','size','nonorthogonality','gradation'):
             values=[c[name] for c in group]
@@ -131,8 +147,8 @@ def main():
     parser.add_argument('output',type=Path)
     parser.add_argument('--subsets',action='store_true',help='Export standalone ENGINE/PLUME-block/TRANSITION VTUs')
     args=parser.parse_args()
-    args.output.mkdir(parents=True,exist_ok=False)
     report,cells=audit(args.mesh)
+    args.output.mkdir(parents=True,exist_ok=False)
     (args.output/'metrics.json').write_text(json.dumps(report,indent=2)+'\n')
     with (args.output/'cells.csv').open('w') as stream:
         writer=csv.DictWriter(stream,fieldnames=[key for key in cells[0] if key!='polygon'])
