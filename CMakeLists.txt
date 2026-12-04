@@ -87,6 +87,7 @@ add_library(
     src/mesh/MeshStatistics.cpp
 
     src/meshing/GmshMesher.cpp
+    src/meshing/BackwardFacingStepLayout.cpp
     src/meshing/MeshSizeField.cpp
     src/meshing/RpaMeshDiagnostics.cpp
     src/meshing/RpaRegionLayout.cpp

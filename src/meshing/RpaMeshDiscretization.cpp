@@ -333,6 +333,32 @@ RpaStructuredGrid wall_grid(const RpaNozzleDomain &domain, const std::vector<Poi
     return grid;
 }
 
+void require_transition_outlet_angle(const RpaNozzleDomain &d, const RpaRegionLayout &layout, double quality,
+                                     double run, double radius)
+{
+    const double downstream_factor{run / radius};
+    const double requested_factor{layout.plume_outlet_radius() / radius};
+    const double outer_factor{d.farfield_radius / radius};
+    // Invert the outlet-angle sine bound. q == 1 needs an infinite rise for
+    // positive run; the factored radicand avoids cancellation near that limit.
+    const double minimum_factor{quality == 1.0
+                                    ? std::numeric_limits<double>::infinity()
+                                    : layout.plume_inlet_radius() / radius +
+                                          downstream_factor * (quality / std::sqrt((1.0 - quality) * (1.0 + quality)))};
+    if (!std::isfinite(minimum_factor) || requested_factor < minimum_factor || !(minimum_factor < outer_factor))
+    {
+        std::ostringstream message;
+        message << std::setprecision(17)
+                << "RPA TRANSITION outlet angle requires plumeOutletRadiusFactor >= minimum=" << minimum_factor
+                << "; requested=" << requested_factor
+                << ", downstreamFactor=" << (d.downstream_x - d.inner_wall.back().x) / radius
+                << ", minCellQuality=" << quality << ", outerRadiusFactor=" << outer_factor << '.';
+        if (!(minimum_factor < outer_factor))
+            message << " The minimum plume radius must be strictly below the outer box radius.";
+        throw std::runtime_error(message.str());
+    }
+}
+
 } // namespace
 
 double rpa_wall_chord_error(const std::span<const Point2> wall, Point2 a, Point2 b)
@@ -408,31 +434,8 @@ RpaMeshDiscretization discretize_rpa(const RpaNozzleDomain &d, const RpaRegionLa
             throw std::invalid_argument(
                 "RPA near-plume refinement radius must be positive and no larger than its outlet radius.");
     }
-    const double downstream_factor{run / radius};
-    const double requested_factor{layout.plume_outlet_radius() / radius};
-    const double outer_factor{d.farfield_radius / radius};
-    const double quality{options.min_cell_quality};
-    // Invert the outlet-angle sine bound. q == 1 needs an infinite rise for
-    // positive run; the factored radicand avoids cancellation near that limit.
-    const double minimum_factor{quality == 1.0
-                                    ? std::numeric_limits<double>::infinity()
-                                    : layout.plume_inlet_radius() / radius +
-                                          downstream_factor * (quality / std::sqrt((1.0 - quality) * (1.0 + quality)))};
-    if (!finite_plume &&
-        (!std::isfinite(minimum_factor) || requested_factor < minimum_factor || !(minimum_factor < outer_factor)))
-    {
-        std::ostringstream message;
-        message << std::setprecision(17)
-                << "RPA TRANSITION outlet angle requires plumeOutletRadiusFactor >= minimum=" << minimum_factor
-                << "; requested=" << requested_factor
-                << ", downstreamFactor=" << (d.downstream_x - d.inner_wall.back().x) / radius
-                << ", minCellQuality=" << quality << ", outerRadiusFactor=" << outer_factor << '.';
-        if (finite_plume)
-            message << " plumeLengthFactor=" << downstream_factor << '.';
-        if (!(minimum_factor < outer_factor))
-            message << " The minimum plume radius must be strictly below the outer box radius.";
-        throw std::runtime_error(message.str());
-    }
+    if (!finite_plume)
+        require_transition_outlet_angle(d, layout, options.min_cell_quality, run, radius);
     RpaMeshDiscretization result;
     result.engine = wall_grid(
         d, d.inner_wall,
