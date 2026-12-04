@@ -261,7 +261,8 @@ régions conservent exactement leurs conservatives historiques. Aucun choix
 n'est transmis au solveur, aucun BC/CFL/critère n'est modifié. La qualité de
 cette initialisation ne démontre pas la convergence asymptotique de F4.
 
-VTU initial, intermédiaires espacés, final ; `snapshots.csv` indexe des **itérations**,
+Les VTU initial, intermédiaires et final contiennent les quatre conservatives,
+les primitives et le vecteur `U`. `snapshots.csv` indexe des **itérations**,
 sans série PVD de faux temps physiques. `iterations.csv` fournit résidus, maxima,
 bilans, extrema, pas, rejets et sections ; `regions.csv` identifie notamment ENGINE.
 Le débit de section utilise le flux numérique existant. Dans le tube, `mid` est

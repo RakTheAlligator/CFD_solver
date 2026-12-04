@@ -14,6 +14,7 @@
 #include "cfd/meshing/RpaNozzleGeometry.hpp"
 #include "cfd/meshing/RpaRegionLayout.hpp"
 #include "support/EulerBoundaryWave.hpp"
+#include "support/EulerPrimitiveOutput.hpp"
 #include "support/EulerRpaExploratory.hpp"
 #include "support/EulerRpaTemporal.hpp"
 
@@ -162,43 +163,40 @@ struct Options
 struct OutputBuffers
 {
     explicit OutputBuffers(cfd::Index count)
-        : p(count), T(count), ux(count), ur(count), speed(count), mach(count), log10p(count), log10rho(count),
-          region(count)
+        : primitive(count), speed(count), log10p(count), log10rho(count), region(count)
     {
     }
 
-    std::vector<double> p, T, ux, ur, speed, mach, log10p, log10rho, region;
+    cfd::verification::EulerPrimitiveOutput primitive;
+    std::vector<double> speed, log10p, log10rho, region;
 };
 
 void write_snapshot(const fs::path &path, const cfd::Mesh &mesh, const cfd::ConservativeField &field,
                     const cfd::CaloricallyPerfectGas &gas, OutputBuffers &b)
 {
-    for (cfd::Index cell = 0; cell < mesh.cell_count(); ++cell)
+    b.primitive.evaluate(field, gas);
+    for (cfd::Index cell = 0; cell < field.size(); ++cell)
     {
-        const auto evaluated = gas.evaluate(field.state(cell));
-        b.p[cell] = evaluated.primitive.pressure;
-        b.T[cell] = evaluated.thermodynamics.temperature;
-        b.ux[cell] = evaluated.primitive.velocity_x;
-        b.ur[cell] = evaluated.primitive.velocity_r;
-        b.speed[cell] = std::hypot(b.ux[cell], b.ur[cell]);
-        b.mach[cell] = b.speed[cell] / evaluated.thermodynamics.sound_speed;
-        b.log10p[cell] = std::log10(b.p[cell]);
-        b.log10rho[cell] = std::log10(evaluated.primitive.density);
+        b.speed[cell] = std::hypot(b.primitive.velocity_x[cell], b.primitive.velocity_r[cell]);
+        b.log10p[cell] = std::log10(b.primitive.pressure[cell]);
+        b.log10rho[cell] = std::log10(field.density()[cell]);
     }
     const std::array scalars{
         cfd::VtkCellScalarData{"rho", field.density()},
-        cfd::VtkCellScalarData{"p", b.p},
-        cfd::VtkCellScalarData{"T", b.T},
-        cfd::VtkCellScalarData{"ux", b.ux},
-        cfd::VtkCellScalarData{"ur", b.ur},
+        cfd::VtkCellScalarData{"p", b.primitive.pressure},
+        cfd::VtkCellScalarData{"T", b.primitive.temperature},
+        cfd::VtkCellScalarData{"ux", b.primitive.velocity_x},
+        cfd::VtkCellScalarData{"ur", b.primitive.velocity_r},
         cfd::VtkCellScalarData{"velocity_magnitude", b.speed},
-        cfd::VtkCellScalarData{"Mach", b.mach},
+        cfd::VtkCellScalarData{"Mach", b.primitive.mach},
         cfd::VtkCellScalarData{"rhoE", field.total_energy_density()},
+        cfd::VtkCellScalarData{"rho_ux", field.momentum_x()},
+        cfd::VtkCellScalarData{"rho_ur", field.momentum_r()},
         cfd::VtkCellScalarData{"log10_p_Pa", b.log10p},
         cfd::VtkCellScalarData{"log10_rho", b.log10rho},
         cfd::VtkCellScalarData{"rpa_region", b.region},
     };
-    const std::array vectors{cfd::VtkCellVectorComponentData{"U", b.ux, b.ur}};
+    const std::array vectors{cfd::VtkCellVectorComponentData{"U", b.primitive.velocity_x, b.primitive.velocity_r}};
     cfd::write_vtu(mesh, path, {.scalars = scalars, .component_vectors = vectors});
 }
 

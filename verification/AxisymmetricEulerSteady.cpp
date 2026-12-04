@@ -4,6 +4,7 @@
 #include "cfd/io/VtkWriter.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
 #include "support/EulerNozzle.hpp"
+#include "support/EulerPrimitiveOutput.hpp"
 #include "support/EulerRpaExploratory.hpp"
 #include "support/EulerRpaInitialization.hpp"
 #include "support/EulerRpaTemporal.hpp"
@@ -17,6 +18,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <locale>
 #include <numbers>
 #include <span>
 #include <string>
@@ -135,13 +137,12 @@ cfd::Index count(const char *token)
     return result;
 }
 
-class Output
+class SteadyCampaignOutput
 {
   public:
-    Output(const Problem &problem, const fs::path &directory, const std::string &mode)
+    SteadyCampaignOutput(const Problem &problem, const fs::path &directory, const std::string &mode)
         : problem_(&problem), directory_(directory), mode_(mode), geometry_(problem.built.mesh),
-          regions_(problem.regions.begin(), problem.regions.end()), p_(problem.initial.size()), t_(p_.size()),
-          ux_(p_.size()), ur_(p_.size()), mach_(p_.size()),
+          regions_(problem.regions.begin(), problem.regions.end()), primitive_(problem.initial.size()),
           sections_{cfd::verification::RpaFaceSection{problem.built.mesh, geometry_, regions_, problem.section_x[0],
                                                       problem.section_radius[0]},
                     cfd::verification::RpaFaceSection{problem.built.mesh, geometry_, regions_, problem.section_x[1],
@@ -156,6 +157,7 @@ class Output
         for (auto *stream : {&history_, &regional_, &manifest_})
         {
             stream->exceptions(std::ios::badbit | std::ios::failbit);
+            stream->imbue(std::locale::classic());
             *stream << std::setprecision(17);
         }
         history_
@@ -201,29 +203,29 @@ class Output
     {
         if (last_export_ && *last_export_ == iteration)
             return;
-        for (cfd::Index cell = 0; cell < state.size(); ++cell)
-        {
-            const auto value{problem_->gas.evaluate(state.state(cell))};
-            p_[cell] = value.primitive.pressure;
-            t_[cell] = value.thermodynamics.temperature;
-            ux_[cell] = value.primitive.velocity_x;
-            ur_[cell] = value.primitive.velocity_r;
-            mach_[cell] = std::hypot(ux_[cell], ur_[cell]) / value.thermodynamics.sound_speed;
-        }
+        primitive_.evaluate(state, problem_->gas);
         const auto filename{mode_ + "_iteration_" + std::to_string(iteration) + ".vtu"};
         const std::array scalars{cfd::VtkCellScalarData{"rho", state.density()},
                                  cfd::VtkCellScalarData{"rho_ux", state.momentum_x()},
                                  cfd::VtkCellScalarData{"rho_ur", state.momentum_r()},
                                  cfd::VtkCellScalarData{"rhoE", state.total_energy_density()},
-                                 cfd::VtkCellScalarData{"p", p_},
-                                 cfd::VtkCellScalarData{"T", t_},
-                                 cfd::VtkCellScalarData{"ux", ux_},
-                                 cfd::VtkCellScalarData{"ur", ur_},
-                                 cfd::VtkCellScalarData{"Mach", mach_},
+                                 cfd::VtkCellScalarData{"p", primitive_.pressure},
+                                 cfd::VtkCellScalarData{"T", primitive_.temperature},
+                                 cfd::VtkCellScalarData{"ux", primitive_.velocity_x},
+                                 cfd::VtkCellScalarData{"ur", primitive_.velocity_r},
+                                 cfd::VtkCellScalarData{"Mach", primitive_.mach},
                                  cfd::VtkCellScalarData{"region", regions_}};
-        cfd::write_vtu(problem_->built.mesh, directory_ / filename, {.scalars = scalars});
+        const std::array vectors{cfd::VtkCellVectorComponentData{"U", primitive_.velocity_x, primitive_.velocity_r}};
+        cfd::write_vtu(problem_->built.mesh, directory_ / filename, {.scalars = scalars, .component_vectors = vectors});
         manifest_ << iteration << ',' << filename << ',' << mode_ << "_iteration_not_physical_time\n";
         last_export_ = iteration;
+    }
+
+    void finish()
+    {
+        history_.close();
+        regional_.close();
+        manifest_.close();
     }
 
   private:
@@ -231,7 +233,8 @@ class Output
     fs::path directory_;
     std::string mode_;
     cfd::AxisymmetricGeometry geometry_;
-    std::vector<double> regions_, p_, t_, ux_, ur_, mach_;
+    std::vector<double> regions_;
+    cfd::verification::EulerPrimitiveOutput primitive_;
     std::array<cfd::verification::RpaFaceSection, 3> sections_;
     std::ofstream history_, regional_, manifest_;
     std::optional<cfd::Index> last_export_;
@@ -241,7 +244,7 @@ class Output
 int run(const Problem &problem, const std::string &mode, const fs::path &directory,
         cfd::EulerLocalSteadyOptions options, const std::string_view initialization = {})
 {
-    Output output{problem, directory, mode};
+    SteadyCampaignOutput output{problem, directory, mode};
     output.snapshot(0, problem.initial);
     const auto start{Clock::now()};
     const auto cpu_start{std::clock()};
@@ -252,13 +255,17 @@ int run(const Problem &problem, const std::string &mode, const fs::path &directo
     std::string status;
     std::string failure;
     cfd::EulerLocalSteadyResult final;
+    std::optional<cfd::Index> last_observation;
     const auto sample = [&](const cfd::Index i, const cfd::ConservativeField &state,
                             const cfd::EulerLocalSteadyResult &d,
                             const std::span<const cfd::EulerRegionResidual> regions) {
+        if (d.status == cfd::EulerLocalSteadyStatus::NumericalFailure)
+            return;
         const auto begin{Clock::now()};
         output.observe(i, state, d, regions, step_seconds,
                        static_cast<double>(std::clock() - cpu_start) / CLOCKS_PER_SEC);
         diagnostic_seconds += std::chrono::duration<double>(Clock::now() - begin).count();
+        last_observation = i;
     };
     const auto save = [&](const cfd::Index i, const cfd::ConservativeField &state) {
         const auto begin{Clock::now()};
@@ -304,6 +311,12 @@ int run(const Problem &problem, const std::string &mode, const fs::path &directo
             cfd::AxisymmetricEulerSteadySolver observer{problem.built.mesh, solver.state(), problem.gas,
                                                         problem.conditions, options,        problem.regions};
             observer.observe();
+            if (observer.diagnostics().status == cfd::EulerLocalSteadyStatus::NumericalFailure)
+            {
+                status = "NUMERICAL_FAILURE";
+                failure = observer.failure_message();
+                return;
+            }
             final = observer.diagnostics();
             final.observation_iteration = iteration;
             final.rejected_attempts = solver.diagnostics().rejected_steps;
@@ -311,47 +324,55 @@ int run(const Problem &problem, const std::string &mode, const fs::path &directo
             sample(iteration, solver.state(), final, observer.regional_residuals());
             last_inspected = iteration;
         };
+        status = "MAX_ITERATIONS"; // Bounded physical reference.
         inspect();
-        status = "MAX_ITERATIONS"; // A bounded physical reference, never a claim of steady convergence.
-        try
+        while (status != "NUMERICAL_FAILURE" && iteration < options.maximum_iterations)
         {
-            while (iteration < options.maximum_iterations)
+            if (elapsed() >= options.maximum_wall_seconds)
             {
-                if (elapsed() >= options.maximum_wall_seconds)
-                {
-                    status = "WALL_LIMIT";
-                    break;
-                }
-                const auto begin{Clock::now()};
-                solver.step(std::numeric_limits<double>::max());
-                step_seconds += std::chrono::duration<double>(Clock::now() - begin).count();
-                iteration = solver.diagnostics().accepted_steps;
-                if (iteration % options.check_interval == 0)
-                    inspect();
-                if (iteration % export_every == 0)
-                    save(iteration, solver.state());
+                status = "WALL_LIMIT";
+                break;
             }
-        }
-        catch (const std::runtime_error &error)
-        {
-            status = "NUMERICAL_FAILURE";
-            failure = error.what();
+            const auto begin{Clock::now()};
+            try
+            {
+                solver.step(std::numeric_limits<double>::max());
+            }
+            catch (const std::runtime_error &error)
+            {
+                status = "NUMERICAL_FAILURE";
+                failure = error.what();
+                break;
+            }
+            step_seconds += std::chrono::duration<double>(Clock::now() - begin).count();
+            iteration = solver.diagnostics().accepted_steps;
+            if (iteration % options.check_interval == 0)
+                inspect();
+            if (iteration % export_every == 0)
+                save(iteration, solver.state());
         }
         save(iteration, solver.state());
         if (status != "NUMERICAL_FAILURE")
             inspect();
+        final.rejected_attempts = solver.diagnostics().rejected_steps;
     }
+    output.finish();
     std::ofstream summary{directory / "summary.txt"};
     summary.exceptions(std::ios::badbit | std::ios::failbit);
+    summary.imbue(std::locale::classic());
     summary << std::setprecision(17) << "mode=" << mode << "\nstatus=" << status << "\nfailure=" << failure
             << "\ncells=" << problem.initial.size() << "\nfaces=" << problem.built.mesh.face_count()
-            << "\niterations=" << iteration << "\nrejected=" << final.rejected_attempts
-            << "\nobservation_iteration=" << final.observation_iteration << "\nstep_seconds=" << step_seconds
-            << "\ndiagnostic_seconds=" << diagnostic_seconds << "\nexport_seconds=" << export_seconds
-            << "\nloop_wall_seconds=" << elapsed()
+            << "\niterations=" << iteration << "\nrejected=" << final.rejected_attempts << "\nobservation_iteration=";
+    if (last_observation)
+        summary << *last_observation;
+    summary << "\nstep_seconds=" << step_seconds << "\ndiagnostic_seconds=" << diagnostic_seconds
+            << "\nexport_seconds=" << export_seconds << "\nloop_wall_seconds=" << elapsed()
             << "\nloop_cpu_seconds=" << static_cast<double>(std::clock() - cpu_start) / CLOCKS_PER_SEC
             << "\ncfl=" << options.cfl << "\nrho_ref=" << options.reference_density
-            << "\nvelocity_ref=" << options.reference_velocity << "\nlength_ref=" << options.reference_length << '\n';
+            << "\nvelocity_ref=" << options.reference_velocity << "\nlength_ref=" << options.reference_length
+            << "\nmaximum_iterations=" << options.maximum_iterations << "\ncheck_interval=" << options.check_interval
+            << "\nmaximum_wall_seconds=" << options.maximum_wall_seconds << "\ngamma=" << problem.gas.gamma()
+            << "\nR=" << problem.gas.gas_constant() << '\n';
     if (!initialization.empty())
         summary << "initialization=" << initialization << '\n';
     std::cout << mode << ' ' << status << " iterations=" << iteration << " step_seconds=" << step_seconds << '\n';
