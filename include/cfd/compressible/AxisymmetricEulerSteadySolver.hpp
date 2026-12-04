@@ -1,6 +1,9 @@
 #pragma once
 
-#include "cfd/compressible/AxisymmetricEulerSolver.hpp"
+#include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
+#include "cfd/compressible/detail/EulerLocalSteadyMonitor.hpp"
+
+#include <optional>
 
 #include <chrono>
 #include <cstdint>
@@ -111,12 +114,12 @@ class AxisymmetricEulerSteadySolver
 
     [[nodiscard]] const ConservativeField &state() const noexcept
     {
-        return engine_.state();
+        return states_.at(current_);
     }
 
     [[nodiscard]] const AxisymmetricGeometry &geometry() const noexcept
     {
-        return engine_.geometry();
+        return spatial_.geometry();
     }
 
     [[nodiscard]] const EulerLocalSteadyResult &diagnostics() const noexcept
@@ -138,7 +141,7 @@ class AxisymmetricEulerSteadySolver
 
     [[nodiscard]] const AxisymmetricEulerTimings &timings() const noexcept
     {
-        return engine_.timings();
+        return timings_;
     }
 
     [[nodiscard]] const std::string &failure_message() const noexcept
@@ -158,12 +161,17 @@ class AxisymmetricEulerSteadySolver
     const EulerLocalSteadyResult &solve();
 
   private:
+    void prepare_spatial_residual();
     void observe_current();
     void update_candidate();
     bool candidate_boundaries_compatible(const ConservativeField &candidate, double alpha);
     bool wall_limit();
     void fail(const std::runtime_error &error);
-    AxisymmetricEulerSolver engine_; // Shared FV assembly/storage, never stepped in physical time.
+    detail::AxisymmetricEulerSpatialOperator spatial_;
+    std::array<ConservativeField, 2> states_;
+    Index current_{};
+    bool spatial_residual_ready_{};
+    AxisymmetricEulerTimings timings_;
     EulerLocalSteadyOptions options_;
     ConservativeField previous_;
     std::vector<double> local_steps_;
@@ -173,13 +181,9 @@ class AxisymmetricEulerSteadySolver
     std::vector<long double> region_volumes_;
     std::vector<std::array<long double, 4>> region_sums_;
     std::array<long double, 4> field_scales_{};
-    std::array<double, 4> initial_residual_{};
     long double volume_{}, reference_time_{}, flow_scale_{};
-    std::array<double, 4> window_peaks_{}, reference_window_peaks_{};
     double previous_in_{}, previous_out_{};
-    Index stable_checks_{}, window_checks_{}, unproductive_windows_{};
-    bool observed_{};
-    bool have_reference_window_{};
+    detail::EulerLocalSteadyMonitor monitor_;
     std::optional<std::chrono::steady_clock::time_point> start_;
     EulerLocalSteadyResult result_;
     std::string failure_;

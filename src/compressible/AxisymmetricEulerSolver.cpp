@@ -1,9 +1,6 @@
 #include "cfd/compressible/AxisymmetricEulerSolver.hpp"
 
-#include "cfd/compressible/EulerCharacteristicBoundaryFlux.hpp"
-#include "cfd/compressible/EulerFarfieldBoundaryFlux.hpp"
-#include "cfd/compressible/EulerFlux.hpp"
-#include "cfd/compressible/EulerSlipWallFlux.hpp"
+#include "EulerFiniteValue.hpp"
 #include "cfd/mesh/Mesh.hpp"
 
 #include <algorithm>
@@ -20,89 +17,13 @@ namespace
 {
 using Clock = std::chrono::steady_clock;
 
-double finite_value(const long double value)
-{
-    if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<double>::max())
-        throw std::runtime_error("Axisymmetric Euler arithmetic is not representable as finite double.");
-    return static_cast<double>(value);
-}
+using detail::finite_value;
 
 void validate_options(const AxisymmetricEulerOptions &options)
 {
     if (!std::isfinite(options.cfl) || !(options.cfl > 0.0) || options.cfl > 1.0 ||
         options.maximum_step_attempts == 0 || options.maximum_steps == 0 || options.maximum_rejected_steps == 0)
         throw std::invalid_argument("Euler requires 0 < CFL <= 1 and positive step/attempt limits.");
-}
-
-void validate_boundary_geometry(const Mesh &mesh, const EulerBoundaryConditions &conditions)
-{
-    if (conditions.size() != mesh.boundary_groups().size())
-        throw std::invalid_argument("Euler boundary condition count must match Mesh boundary groups.");
-    for (Index face = 0; face < mesh.face_count(); ++face)
-    {
-        if (!mesh.face_adjacencies()[face].is_boundary())
-            continue;
-        const auto nodes{mesh.faces()[face].node_ids};
-        const bool on_axis{mesh.nodes()[nodes[0]].y == 0.0 && mesh.nodes()[nodes[1]].y == 0.0};
-        if ((conditions[mesh.face_boundary_ids()[face]] == EulerBoundaryConditionType::Axis) != on_axis)
-            throw std::invalid_argument("Euler Axis BC must identify exactly the faces on r=0 (face " +
-                                        std::to_string(face) + ").");
-    }
-}
-
-RusanovFluxResult boundary_flux(const ConservativeState &inside, const Vector2 normal,
-                                const EulerBoundaryCondition &condition, const CaloricallyPerfectGas &gas,
-                                const double group_area)
-{
-    switch (condition.type())
-    {
-    case EulerBoundaryConditionType::SlipWall: {
-        const auto wall{compute_euler_slip_wall_flux(inside, normal, gas)};
-        return {wall.flux, wall.maximum_wave_speed};
-    }
-    case EulerBoundaryConditionType::Transmissive:
-        return compute_rusanov_flux(inside, inside, normal, gas);
-    case EulerBoundaryConditionType::Axis:
-        break; // Axis faces must have been skipped before requesting any flux.
-    case EulerBoundaryConditionType::Farfield: {
-        const auto farfield{compute_euler_farfield_boundary_flux(inside, normal, condition, gas)};
-        return {farfield.flux, farfield.maximum_wave_speed};
-    }
-    case EulerBoundaryConditionType::TotalConditionsInlet:
-    case EulerBoundaryConditionType::MassFlowInlet:
-    case EulerBoundaryConditionType::SupersonicInlet:
-    case EulerBoundaryConditionType::PressureOutlet:
-    case EulerBoundaryConditionType::SupersonicOutlet: {
-        const auto open{compute_euler_characteristic_boundary_flux(inside, normal, condition, gas, group_area)};
-        return {open.flux, open.maximum_wave_speed};
-    }
-    }
-    throw std::runtime_error("Unexpected zero-area Axis flux evaluation.");
-}
-
-RusanovFluxResult timed_boundary_flux(const ConservativeState &inside, const Vector2 normal,
-                                      const EulerBoundaryCondition &condition, const CaloricallyPerfectGas &gas,
-                                      const double group_area, AxisymmetricEulerTimings *timings)
-{
-    const auto start{timings != nullptr ? Clock::now() : Clock::time_point{}};
-    const auto flux{boundary_flux(inside, normal, condition, gas, group_area)};
-    if (timings != nullptr)
-        timings->boundary_flux_seconds += std::chrono::duration<double>(Clock::now() - start).count();
-    return flux;
-}
-
-void add_flux(ConservativeField &residual, const Index cell, const EulerFlux &flux, const double signed_area)
-{
-    auto value{residual.state(cell)};
-    value.density =
-        finite_value(static_cast<long double>(value.density) + signed_area * static_cast<long double>(flux.mass));
-    value.momentum_x = finite_value(static_cast<long double>(value.momentum_x) +
-                                    signed_area * static_cast<long double>(flux.momentum_x));
-    value.momentum_r = finite_value(static_cast<long double>(value.momentum_r) +
-                                    signed_area * static_cast<long double>(flux.momentum_r));
-    value.total_energy_density = finite_value(static_cast<long double>(value.total_energy_density) +
-                                              signed_area * static_cast<long double>(flux.energy));
-    residual.set_state(cell, value);
 }
 
 std::string invalid_candidate(const Index cell, const std::array<long double, 4> &value, const double dt,
@@ -133,69 +54,17 @@ EulerIntegralQuantities balance_error(const EulerIntegralQuantities &before, con
 AxisymmetricEulerSolver::AxisymmetricEulerSolver(const Mesh &mesh, const ConservativeField &initial_state,
                                                  CaloricallyPerfectGas gas, EulerBoundaryConditions boundary_conditions,
                                                  AxisymmetricEulerOptions options)
-    : mesh_(&mesh), geometry_(mesh), gas_(gas), boundary_conditions_(std::move(boundary_conditions)), options_(options),
-      states_{ConservativeField{initial_state}, ConservativeField{mesh.cell_count()}}, residual_(mesh.cell_count()),
-      wave_sums_(mesh.cell_count()), face_areas_(mesh.face_count()),
-      boundary_group_areas_(mesh.boundary_groups().size())
+    : spatial_(mesh, gas, std::move(boundary_conditions)), options_(options),
+      states_{ConservativeField{initial_state}, ConservativeField{mesh.cell_count()}}
 {
     validate_options(options_);
-    validate_boundary_geometry(mesh, boundary_conditions_);
-    if (initial_state.size() != mesh.cell_count())
-        throw std::invalid_argument("Euler initial state cardinality must match Mesh cells.");
-    for (Index face = 0; face < mesh.face_count(); ++face)
-    {
-        const auto area{geometry_.face_area_vectors()[face]};
-        face_areas_[face] = std::hypot(area.x, area.y);
-        if (!std::isfinite(face_areas_[face]))
-            throw std::runtime_error("Euler revolved face area is not finite.");
-        if (mesh.face_adjacencies()[face].is_boundary())
-        {
-            const auto group{mesh.face_boundary_ids()[face]};
-            if (boundary_conditions_[group] == EulerBoundaryConditionType::MassFlowInlet)
-                boundary_group_areas_[group] =
-                    finite_value(static_cast<long double>(boundary_group_areas_[group]) + face_areas_[face]);
-        }
-    }
-    for (Index group = 0; group < boundary_conditions_.size(); ++group)
-        if (boundary_conditions_[group] == EulerBoundaryConditionType::MassFlowInlet &&
-            !(boundary_group_areas_[group] > 0.0))
-            throw std::invalid_argument("Euler mass inlet group must have a positive revolution area.");
-    result_ = summarize(state());
+    const auto summary{spatial_.summarize(state())};
+    result_.minimum_density = summary.minimum_density;
+    result_.maximum_density = summary.maximum_density;
+    result_.minimum_pressure = summary.minimum_pressure;
+    result_.maximum_pressure = summary.maximum_pressure;
+    result_.integrals = summary.integrals;
     result_.cfl = options_.cfl;
-}
-
-void AxisymmetricEulerSolver::validate_boundary_state(const ConservativeField &field, const Index face) const
-{
-    const auto area{mesh_->face_area_vectors()[face]};
-    const double length{mesh_->face_lengths()[face]};
-    const Vector2 normal{area.x / length, area.y / length};
-    const auto group{mesh_->face_boundary_ids()[face]};
-    (void)boundary_flux(field.state(mesh_->face_adjacencies()[face].owner), normal,
-                        boundary_conditions_.condition(group), gas_, boundary_group_areas_[group]);
-}
-
-AxisymmetricEulerResult AxisymmetricEulerSolver::summarize(const ConservativeField &field) const
-{
-    AxisymmetricEulerResult summary;
-    summary.minimum_density = std::numeric_limits<double>::infinity();
-    summary.minimum_pressure = std::numeric_limits<double>::infinity();
-    long double mass{}, mx{}, mr{}, energy{};
-    for (Index cell = 0; cell < mesh_->cell_count(); ++cell)
-    {
-        const auto value{field.state(cell)};
-        const auto primitive{gas_.evaluate(value).primitive};
-        summary.minimum_density = std::min(summary.minimum_density, primitive.density);
-        summary.maximum_density = std::max(summary.maximum_density, primitive.density);
-        summary.minimum_pressure = std::min(summary.minimum_pressure, primitive.pressure);
-        summary.maximum_pressure = std::max(summary.maximum_pressure, primitive.pressure);
-        const long double volume{geometry_.cell_volumes()[cell]};
-        mass += volume * value.density;
-        mx += volume * value.momentum_x;
-        mr += volume * value.momentum_r;
-        energy += volume * value.total_energy_density;
-    }
-    summary.integrals = {finite_value(mass), finite_value(mx), finite_value(mr), finite_value(energy)};
-    return summary;
 }
 
 AxisymmetricEulerRestartState AxisymmetricEulerSolver::restart_state() const
@@ -228,103 +97,47 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(const Mesh &mesh, const Axisymm
     result_ = d;
 }
 
-double AxisymmetricEulerSolver::assemble()
+void AxisymmetricEulerSolver::prepare_spatial_residual()
 {
-    std::fill(wave_sums_.begin(), wave_sums_.end(), 0.0);
-    long double source{};
-    for (Index cell = 0; cell < mesh_->cell_count(); ++cell)
-    {
-        const double pressure{gas_.evaluate(state().state(cell)).primitive.pressure};
-        const double radial{
-            finite_value(static_cast<long double>(geometry_.cell_radial_source_coefficients()[cell]) * pressure)};
-        residual_.set_state(cell, {0.0, 0.0, radial, 0.0});
-        source += radial;
-    }
-    radial_source_ = finite_value(source);
-    long double mass{}, mx{}, mr{}, energy{}, mass_in{}, mass_out{};
-    for (Index face = 0; face < mesh_->face_count(); ++face)
-    {
-        const double area{face_areas_[face]};
-        if (area == 0.0)
-            continue; // No flux, wave contribution, or axis-area normalization.
-        const auto adjacency{mesh_->face_adjacencies()[face]};
-        const auto area_2d{mesh_->face_area_vectors()[face]};
-        const double length{mesh_->face_lengths()[face]};
-        const Vector2 normal{area_2d.x / length, area_2d.y / length};
-        const auto left{state().state(adjacency.owner)};
-        const auto numerical{adjacency.is_boundary()
-                                 ? timed_boundary_flux(left, normal,
-                                                       boundary_conditions_.condition(mesh_->face_boundary_ids()[face]),
-                                                       gas_, boundary_group_areas_[mesh_->face_boundary_ids()[face]],
-                                                       options_.collect_timings ? &timings_ : nullptr)
-                                 : compute_rusanov_flux(left, state().state(adjacency.neighbor), normal, gas_)};
-        const double wave{finite_value(static_cast<long double>(area) * numerical.maximum_wave_speed)};
-        wave_sums_[adjacency.owner] = finite_value(static_cast<long double>(wave_sums_[adjacency.owner]) + wave);
-        add_flux(residual_, adjacency.owner, numerical.flux, -area);
-        if (!adjacency.is_boundary())
-        {
-            add_flux(residual_, adjacency.neighbor, numerical.flux, area);
-            wave_sums_[adjacency.neighbor] =
-                finite_value(static_cast<long double>(wave_sums_[adjacency.neighbor]) + wave);
-        }
-        else
-        {
-            const long double boundary_mass{static_cast<long double>(area) * numerical.flux.mass};
-            mass += boundary_mass;
-            mass_in += std::max(-boundary_mass, 0.0L);
-            mass_out += std::max(boundary_mass, 0.0L);
-            mx += static_cast<long double>(area) * numerical.flux.momentum_x;
-            mr += static_cast<long double>(area) * numerical.flux.momentum_r;
-            energy += static_cast<long double>(area) * numerical.flux.energy;
-        }
-    }
-    boundary_outflow_ = {finite_value(mass), finite_value(mx), finite_value(mr), finite_value(energy)};
-    mass_flow_in_ = finite_value(mass_in);
-    mass_flow_out_ = finite_value(mass_out);
-    long double dt{std::numeric_limits<long double>::infinity()};
-    for (Index cell = 0; cell < mesh_->cell_count(); ++cell)
-    {
-        if (!(wave_sums_[cell] > 0.0))
-            throw std::runtime_error("Euler cell has no finite positive wave scale.");
-        dt = std::min(dt, static_cast<long double>(options_.cfl) * geometry_.cell_volumes()[cell] / wave_sums_[cell]);
-    }
-    return finite_value(dt);
-}
-
-double AxisymmetricEulerSolver::prepare_assembly()
-{
-    if (!assembled_time_step_)
+    if (!spatial_residual_ready_)
     {
         const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
-        assembled_time_step_ = assemble();
+        spatial_.assemble(state(), options_.collect_timings ? &timings_.boundary_flux_seconds : nullptr);
+        spatial_residual_ready_ = true;
         if (options_.collect_timings)
             timings_.assembly_seconds += std::chrono::duration<double>(Clock::now() - start).count();
     }
+}
+
+double AxisymmetricEulerSolver::prepare_time_step()
+{
+    prepare_spatial_residual();
+    if (assembled_time_step_)
+        return *assembled_time_step_;
+    const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
+    long double dt{std::numeric_limits<long double>::infinity()};
+    for (Index cell = 0; cell < state().size(); ++cell)
+    {
+        if (!(spatial_.wave_sums()[cell] > 0.0))
+            throw std::runtime_error("Euler cell has no finite positive wave scale.");
+        dt = std::min(dt, static_cast<long double>(options_.cfl) * geometry().cell_volumes()[cell] /
+                              spatial_.wave_sums()[cell]);
+    }
+    assembled_time_step_ = finite_value(dt);
+    if (options_.collect_timings)
+        timings_.assembly_seconds += std::chrono::duration<double>(Clock::now() - start).count();
     return *assembled_time_step_;
 }
 
 EulerCflEvaluation AxisymmetricEulerSolver::evaluate_cfl()
 {
-    const double time_step{prepare_assembly()};
-    return {time_step, wave_sums_};
+    return {prepare_time_step(), spatial_.wave_sums()};
 }
 
 EulerResidualEvaluation AxisymmetricEulerSolver::evaluate_steady_residual()
 {
-    (void)prepare_assembly();
-    std::array<long double, 4> absolute{};
-    for (Index cell = 0; cell < state().size(); ++cell)
-    {
-        const auto value{residual_.state(cell)};
-        absolute[0] += std::abs(static_cast<long double>(value.density));
-        absolute[1] += std::abs(static_cast<long double>(value.momentum_x));
-        absolute[2] += std::abs(static_cast<long double>(value.momentum_r));
-        absolute[3] += std::abs(static_cast<long double>(value.total_energy_density));
-    }
-    return {
-        {finite_value(absolute[0]), finite_value(absolute[1]), finite_value(absolute[2]), finite_value(absolute[3])},
-        mass_flow_in_,
-        mass_flow_out_};
+    prepare_spatial_residual();
+    return spatial_.summarize_residual();
 }
 
 const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_time)
@@ -338,7 +151,7 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
     if (result_.rejected_steps >= options_.maximum_rejected_steps)
         throw std::runtime_error("Euler maximum rejected-step count reached.");
     const double remaining{final_time - result_.time};
-    double dt{std::min(prepare_assembly(), remaining)};
+    double dt{std::min(prepare_time_step(), remaining)};
     const auto update_start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
     auto &candidate{states_.at(1 - current_)};
     std::string failure;
@@ -347,10 +160,10 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
         if (!(dt > 0.0) || !std::isfinite(dt) || !(result_.time + dt > result_.time))
             throw std::runtime_error("Euler time step cannot advance physical time. " + failure);
         bool admissible{true};
-        for (Index cell = 0; cell < mesh_->cell_count(); ++cell)
+        for (Index cell = 0; cell < state().size(); ++cell)
         {
-            const auto old{state().state(cell)}, rate{residual_.state(cell)};
-            const long double scale{static_cast<long double>(dt) / geometry_.cell_volumes()[cell]};
+            const auto old{state().state(cell)}, rate{spatial_.residual().state(cell)};
+            const long double scale{static_cast<long double>(dt) / geometry().cell_volumes()[cell]};
             const std::array<long double, 4> attempted{
                 old.density + scale * rate.density, old.momentum_x + scale * rate.momentum_x,
                 old.momentum_r + scale * rate.momentum_r, old.total_energy_density + scale * rate.total_energy_density};
@@ -359,7 +172,7 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
             {
                 value = {finite_value(attempted[0]), finite_value(attempted[1]), finite_value(attempted[2]),
                          finite_value(attempted[3])};
-                (void)gas_.evaluate(value);
+                (void)spatial_.gas().evaluate(value);
             }
             catch (const std::runtime_error &error)
             {
@@ -371,18 +184,25 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
         }
         if (admissible)
         {
-            auto next{summarize(candidate)};
+            const auto summary{spatial_.summarize(candidate)};
+            AxisymmetricEulerResult next;
+            next.integrals = summary.integrals;
+            next.minimum_density = summary.minimum_density;
+            next.maximum_density = summary.maximum_density;
+            next.minimum_pressure = summary.minimum_pressure;
+            next.maximum_pressure = summary.maximum_pressure;
             next.time = dt == remaining ? final_time : result_.time + dt;
             next.time_step = dt;
             next.cfl = options_.cfl;
             next.accepted_steps = result_.accepted_steps + 1;
             next.rejected_steps = result_.rejected_steps;
-            next.boundary_outflow_rate = boundary_outflow_;
-            next.radial_pressure_source_rate = radial_source_;
-            next.balance_error =
-                balance_error(result_.integrals, next.integrals, boundary_outflow_, radial_source_, dt);
+            next.boundary_outflow_rate = spatial_.boundary_outflow();
+            next.radial_pressure_source_rate = spatial_.radial_source();
+            next.balance_error = balance_error(result_.integrals, next.integrals, spatial_.boundary_outflow(),
+                                               spatial_.radial_source(), dt);
             current_ = 1 - current_;
             result_ = next;
+            spatial_residual_ready_ = false;
             assembled_time_step_.reset();
             if (options_.collect_timings)
                 timings_.time_update_seconds += std::chrono::duration<double>(Clock::now() - update_start).count();

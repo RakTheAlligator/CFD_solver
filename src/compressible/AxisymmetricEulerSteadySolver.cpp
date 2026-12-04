@@ -72,13 +72,13 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(const Mesh &mesh, c
                                                              EulerBoundaryConditions conditions,
                                                              EulerLocalSteadyOptions options,
                                                              const std::span<const Index> cell_regions)
-    : engine_(mesh, initial, gas, std::move(conditions),
-              {.cfl = options.cfl, .collect_timings = options.collect_timings}),
-      options_(options), previous_(initial), local_steps_(mesh.cell_count()), region_index_(mesh.cell_count())
+    : spatial_(mesh, gas, std::move(conditions)),
+      states_{ConservativeField{initial}, ConservativeField{mesh.cell_count()}}, options_(options),
+      previous_(initial), local_steps_(mesh.cell_count()), region_index_(mesh.cell_count())
 {
     validate(options_);
     for (Index face = 0; face < mesh.face_count(); ++face)
-        if (mesh.face_adjacencies()[face].is_boundary() && engine_.face_areas_[face] > 0.0)
+        if (mesh.face_adjacencies()[face].is_boundary() && spatial_.face_areas()[face] > 0.0)
             boundary_faces_.push_back(face);
     if (!cell_regions.empty() && cell_regions.size() != mesh.cell_count())
         throw std::invalid_argument("Euler local steady region cardinality must match cells.");
@@ -121,9 +121,10 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(const Mesh &mesh, c
     }
     if (!std::isfinite(volume_) || !(volume_ > 0) || !std::isfinite(flow_scale_) || !(flow_scale_ > 0))
         throw std::invalid_argument("Euler local steady volume/flow scale is invalid.");
-    result_.integrals = engine_.result_.integrals;
-    result_.minimum_density = engine_.result_.minimum_density;
-    result_.minimum_pressure = engine_.result_.minimum_pressure;
+    const auto summary{spatial_.summarize(state())};
+    result_.integrals = summary.integrals;
+    result_.minimum_density = summary.minimum_density;
+    result_.minimum_pressure = summary.minimum_pressure;
 }
 
 bool AxisymmetricEulerSteadySolver::wall_limit()
@@ -148,7 +149,7 @@ void AxisymmetricEulerSteadySolver::fail(const std::runtime_error &error)
 
 const EulerLocalSteadyResult &AxisymmetricEulerSteadySolver::observe()
 {
-    if (observed_ && result_.observation_iteration == result_.iteration)
+    if (monitor_.has_observation() && result_.observation_iteration == result_.iteration)
         return result_;
     (void)wall_limit();
     const auto terminal_status{result_.status};
@@ -165,9 +166,22 @@ const EulerLocalSteadyResult &AxisymmetricEulerSteadySolver::observe()
     return result_;
 }
 
+void AxisymmetricEulerSteadySolver::prepare_spatial_residual()
+{
+    if (!spatial_residual_ready_)
+    {
+        const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
+        spatial_.assemble(state(), options_.collect_timings ? &timings_.boundary_flux_seconds : nullptr);
+        spatial_residual_ready_ = true;
+        if (options_.collect_timings)
+            timings_.assembly_seconds += std::chrono::duration<double>(Clock::now() - start).count();
+    }
+}
+
 void AxisymmetricEulerSteadySolver::observe_current()
 {
-    const auto current{engine_.evaluate_steady_residual()};
+    prepare_spatial_residual();
+    const auto current{spatial_.summarize_residual()};
     result_.absolute_residual = current.absolute_residual;
     for (auto &sums : region_sums_)
         sums.fill(0);
@@ -178,7 +192,7 @@ void AxisymmetricEulerSteadySolver::observe_current()
     result_.maximum_cell_change.fill(0);
     for (Index cell = 0; cell < state().size(); ++cell)
     {
-        const auto r{components(engine_.residual_.state(cell))}, now{components(state().state(cell))},
+        const auto r{components(spatial_.residual().state(cell))}, now{components(state().state(cell))},
             old{components(previous_.state(cell))};
         const long double v{geometry().cell_volumes()[cell]};
         const auto region{region_index_[cell]};
@@ -196,9 +210,8 @@ void AxisymmetricEulerSteadySolver::observe_current()
                          checked(std::abs(static_cast<long double>(now.at(k)) - old.at(k)) / field_scales_.at(k)));
         }
     }
-    bool passed{observed_ && result_.iteration >= options_.minimum_iterations};
-    double worst{};
-    const auto boundary{engine_.boundary_outflow_};
+    bool passed{true};
+    const auto boundary{spatial_.boundary_outflow()};
     const std::array rates{boundary.mass, boundary.momentum_x, boundary.momentum_r, boundary.energy};
     for (Index k = 0; k < 4; ++k)
     {
@@ -212,100 +225,47 @@ void AxisymmetricEulerSteadySolver::observe_current()
                 checked(region_sums_[r].at(k) * reference_time_ / (region_volumes_[r] * q));
             passed = passed && regions_[r].normalized_residual.at(k) <= options_.residual_tolerance;
         }
-        const double residual{result_.maximum_cell_residual.at(k)};
-        if (!observed_)
-            initial_residual_.at(k) = residual;
-        const double initial{initial_residual_.at(k)};
-        result_.residual_reduction.at(k) =
-            checked(static_cast<long double>(residual) / std::max(initial, options_.residual_tolerance));
-        const long double source{k == 2 ? engine_.radial_source_ : 0.0};
+        const long double source{k == 2 ? spatial_.radial_source() : 0.0};
         result_.stationary_balance.at(k) =
             checked(std::abs(static_cast<long double>(rates.at(k)) - source) /
                     (q * options_.reference_velocity * options_.reference_length * options_.reference_length));
-        passed = passed && residual <= options_.residual_tolerance &&
-                 result_.normalized_residual.at(k) <= options_.residual_tolerance &&
-                 (initial <= options_.residual_tolerance ||
-                  result_.residual_reduction.at(k) <= options_.residual_reduction) &&
+        passed = passed && result_.normalized_residual.at(k) <= options_.residual_tolerance &&
                  result_.field_change.at(k) <= options_.field_change_tolerance &&
                  result_.maximum_cell_change.at(k) <= options_.field_change_tolerance &&
                  result_.stationary_balance.at(k) <= options_.balance_tolerance;
-        worst = std::max(worst, residual);
-        window_peaks_.at(k) = std::max(window_peaks_.at(k), residual);
     }
-    const double initial_worst{*std::max_element(initial_residual_.begin(), initial_residual_.end())};
-    if (worst > static_cast<long double>(options_.maximum_residual_growth) *
-                    std::max(initial_worst, options_.residual_tolerance))
-        result_.status = EulerLocalSteadyStatus::Diverged;
     result_.mass_flow_in = current.mass_flow_in;
     result_.mass_flow_out = current.mass_flow_out;
     const long double in{current.mass_flow_in}, out{current.mass_flow_out};
     result_.mass_flow_relative_imbalance = checked(in + out == 0 ? 0 : std::abs(out - in) / (in + out));
     result_.flow_change = checked(std::max(std::abs(in - previous_in_), std::abs(out - previous_out_)) / flow_scale_);
-    passed = passed && result_.flow_change <= options_.flow_change_tolerance;
-    stable_checks_ = passed ? stable_checks_ + 1 : 0;
-    bool stagnated{};
-    if (observed_ && ++window_checks_ >= options_.stagnation_checks)
-    {
-        // A rising envelope can be one phase of a damped acoustic oscillation.
-        // Require sustained lack of progress; keep the reference until a
-        // significant decrease so small improvements can accumulate.
-        bool progress{!have_reference_window_};
-        for (Index k = 0; k < window_peaks_.size(); ++k)
-        {
-            auto &reference{reference_window_peaks_.at(k)};
-            const double peak{window_peaks_.at(k)};
-            if (!have_reference_window_ || reference <= options_.residual_tolerance)
-                reference = peak; // Track an equation which becomes unresolved, without calling growth progress.
-            else if (peak < (1.0 - options_.minimum_residual_progress) * reference)
-            {
-                reference = peak;
-                progress = true;
-            }
-        }
-        if (progress)
-            unproductive_windows_ = 0;
-        else if (unproductive_windows_ < options_.stagnation_windows)
-            ++unproductive_windows_;
-        stagnated = worst > options_.residual_tolerance && unproductive_windows_ >= options_.stagnation_windows;
-        window_peaks_.fill(0);
-        window_checks_ = 0;
-        have_reference_window_ = true;
-    }
-    if (result_.status == EulerLocalSteadyStatus::Running)
-    {
-        if (stable_checks_ >= options_.consecutive_checks)
-            result_.status = EulerLocalSteadyStatus::Converged;
-        else if (result_.iteration >= options_.maximum_iterations)
-            result_.status = EulerLocalSteadyStatus::MaximumIterations;
-        else if (stagnated)
-            result_.status = EulerLocalSteadyStatus::Stagnated;
-    }
+    monitor_.observe(result_, options_, passed && result_.flow_change <= options_.flow_change_tolerance);
     result_.boundary_outflow_rate = boundary;
-    result_.radial_pressure_source_rate = engine_.radial_source_;
+    result_.radial_pressure_source_rate = spatial_.radial_source();
     result_.observation_iteration = result_.iteration;
     previous_in_ = current.mass_flow_in;
     previous_out_ = current.mass_flow_out;
     for (Index cell = 0; cell < state().size(); ++cell)
         previous_.set_state(cell, state().state(cell));
-    observed_ = true;
 }
 
 bool AxisymmetricEulerSteadySolver::candidate_boundaries_compatible(const ConservativeField &candidate,
                                                                     const double alpha)
 {
+    const auto &mesh{spatial_.mesh()};
     for (const Index face : boundary_faces_)
     {
         try
         {
-            engine_.validate_boundary_state(candidate, face);
+            spatial_.validate_boundary_state(mesh, candidate, face);
         }
         catch (const EulerCharacteristicCompatibilityError &error)
         {
             std::ostringstream message;
             message.precision(17);
             message << "Euler local steady incompatible candidate BC: face=" << face
-                    << ", cell=" << engine_.mesh_->face_adjacencies()[face].owner
-                    << ", group=" << engine_.mesh_->face_boundary_ids()[face] << ", alpha=" << alpha << ": "
+                    << ", cell=" << mesh.face_adjacencies()[face].owner
+                    << ", group=" << mesh.face_boundary_ids()[face] << ", alpha=" << alpha << ": "
                     << error.what();
             failure_ = message.str();
             return false;
@@ -318,21 +278,21 @@ void AxisymmetricEulerSteadySolver::update_candidate()
 {
     for (Index cell = 0; cell < state().size(); ++cell)
     {
-        const double volume{geometry().cell_volumes()[cell]}, wave{engine_.wave_sums_[cell]};
+        const double volume{geometry().cell_volumes()[cell]}, wave{spatial_.wave_sums()[cell]};
         if (!std::isfinite(volume) || !(volume > 0) || !std::isfinite(wave) || !(wave > 0))
             throw std::runtime_error("Euler local steady requires positive finite cell volume and spectral sum.");
         local_steps_[cell] = checked(static_cast<long double>(options_.cfl) * volume / wave);
         if (!(local_steps_[cell] > 0))
             throw std::runtime_error("Euler local steady pseudo-step underflows to zero.");
     }
-    auto &candidate{engine_.states_.at(1 - engine_.current_)};
+    auto &candidate{states_.at(1 - current_)};
     double alpha{1.0};
     for (Index attempt = 0; attempt < options_.maximum_step_attempts; ++attempt)
     {
         bool admissible{true};
         for (Index cell = 0; cell < state().size(); ++cell)
         {
-            const auto u{components(state().state(cell))}, r{components(engine_.residual_.state(cell))};
+            const auto u{components(state().state(cell))}, r{components(spatial_.residual().state(cell))};
             const double dt{checked(static_cast<long double>(alpha) * local_steps_[cell])};
             if (!(dt > 0))
                 throw std::runtime_error("Euler local steady effective pseudo-step underflows to zero.");
@@ -341,7 +301,7 @@ void AxisymmetricEulerSteadySolver::update_candidate()
             {
                 const ConservativeState value{checked(u[0] + scale * r[0]), checked(u[1] + scale * r[1]),
                                               checked(u[2] + scale * r[2]), checked(u[3] + scale * r[3])};
-                (void)engine_.gas_.evaluate(value);
+                (void)spatial_.gas().evaluate(value);
                 candidate.set_state(cell, value);
             }
             catch (const std::runtime_error &error)
@@ -357,9 +317,9 @@ void AxisymmetricEulerSteadySolver::update_candidate()
         }
         if (admissible && candidate_boundaries_compatible(candidate, alpha))
         {
-            const auto summary{engine_.summarize(candidate)};
-            engine_.current_ = 1 - engine_.current_;
-            engine_.assembled_time_step_.reset();
+            const auto summary{spatial_.summarize(candidate)};
+            current_ = 1 - current_;
+            spatial_residual_ready_ = false;
             ++result_.iteration;
             result_.step_scale = alpha;
             result_.minimum_local_step = std::numeric_limits<double>::infinity();
@@ -390,17 +350,17 @@ const EulerLocalSteadyResult &AxisymmetricEulerSteadySolver::iterate()
         return result_;
     if (wall_limit())
         return observe();
-    if (!observed_)
+    if (!monitor_.has_observation())
         observe();
     if (result_.status != EulerLocalSteadyStatus::Running)
         return result_;
     try
     {
-        (void)engine_.prepare_assembly();
+        prepare_spatial_residual();
         const auto begin{options_.collect_timings ? Clock::now() : Clock::time_point{}};
         update_candidate();
         if (options_.collect_timings)
-            engine_.timings_.time_update_seconds += std::chrono::duration<double>(Clock::now() - begin).count();
+            timings_.time_update_seconds += std::chrono::duration<double>(Clock::now() - begin).count();
     }
     catch (const std::runtime_error &error)
     {

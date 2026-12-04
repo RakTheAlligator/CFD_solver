@@ -154,8 +154,10 @@ add_library(
     src/compressible/ConservativeField.cpp
     src/compressible/CaloricallyPerfectGas.cpp
     src/compressible/EulerFlux.cpp
+    src/compressible/AxisymmetricEulerSpatialOperator.cpp
     src/compressible/AxisymmetricEulerSolver.cpp
     src/compressible/AxisymmetricEulerSteadySolver.cpp
+    src/compressible/EulerLocalSteadyMonitor.cpp
     src/compressible/EulerSlipWallFlux.cpp
     src/compressible/EulerBoundaryConditions.cpp
     src/compressible/EulerCharacteristicBoundaryFlux.cpp

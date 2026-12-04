@@ -1,3 +1,4 @@
+#include "cfd/compressible/AxisymmetricEulerSolver.hpp"
 #include "cfd/compressible/AxisymmetricEulerSteadySolver.hpp"
 #include "cfd/input/OpenFOAMCaseReader.hpp"
 #include "cfd/io/VtkWriter.hpp"

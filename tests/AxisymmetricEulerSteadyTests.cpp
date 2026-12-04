@@ -1,3 +1,4 @@
+#include "cfd/compressible/AxisymmetricEulerSolver.hpp"
 #include "cfd/compressible/AxisymmetricEulerSteadySolver.hpp"
 #include "cfd/compressible/EulerCharacteristicBoundaryFlux.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
@@ -138,6 +139,47 @@ void test_local_cfl_jacobi_and_internal_conservation()
             "Region labels must be retained.");
     require_near(initial.normalized_residual[0], initial.absolute_residual[0] / std::numbers::pi, tolerance,
                  "Fixed physical normalization.");
+}
+
+void test_cell_permutation_preserves_euler_updates()
+{
+    constexpr cfd::Index cells{3}, nodes_per_cell{4};
+    auto raw{cfd::verification::make_euler_tube(cells, 1)};
+    auto permuted{raw};
+    // Reverse cell storage only, changing which side owns each interior face.
+    for (cfd::Index i = 0; i < cells; ++i)
+        for (cfd::Index j = 0; j < nodes_per_cell; ++j)
+            permuted.cell_nodes[i * nodes_per_cell + j] = raw.cell_nodes[(cells - 1 - i) * nodes_per_cell + j];
+    const auto original{cfd::build_mesh(std::move(raw))};
+    const auto reversed{cfd::build_mesh(std::move(permuted))};
+    cfd::ConservativeField a{cells}, b{cells};
+    for (cfd::Index cell = 0; cell < cells; ++cell)
+    {
+        const auto state{gas.to_conservative({1 + .1 * static_cast<double>(cell), .15, 0, 1})};
+        a.set_state(cell, state);
+        b.set_state(cells - 1 - cell, state);
+    }
+    cfd::AxisymmetricEulerSolver physical_a{original.mesh, a, gas, cfd::verification::euler_tube_conditions()};
+    cfd::AxisymmetricEulerSolver physical_b{reversed.mesh, b, gas, cfd::verification::euler_tube_conditions()};
+    cfd::AxisymmetricEulerSteadySolver steady_a{original.mesh, a, gas, cfd::verification::euler_tube_conditions()};
+    cfd::AxisymmetricEulerSteadySolver steady_b{reversed.mesh, b, gas, cfd::verification::euler_tube_conditions()};
+    for (int i = 0; i < 4; ++i)
+    {
+        require_near(physical_a.step(1).time_step, physical_b.step(1).time_step, tolerance, "Permuted physical CFL.");
+        require(steady_a.iterate().iteration == steady_b.iterate().iteration, "Permuted steady acceptance.");
+        const auto compare = [](const cfd::ConservativeField &first, const cfd::ConservativeField &second) {
+            for (cfd::Index cell = 0; cell < first.size(); ++cell)
+            {
+                const auto u{first.state(cell)}, v{second.state(first.size() - 1 - cell)};
+                require_near(u.density, v.density, tolerance, "Permuted density.");
+                require_near(u.momentum_x, v.momentum_x, tolerance, "Permuted axial momentum.");
+                require_near(u.momentum_r, v.momentum_r, tolerance, "Permuted radial momentum.");
+                require_near(u.total_energy_density, v.total_energy_density, tolerance, "Permuted energy.");
+            }
+        };
+        compare(physical_a.state(), physical_b.state());
+        compare(steady_a.state(), steady_b.state());
+    }
 }
 
 void test_rejection_is_global_and_transactional()
@@ -559,6 +601,7 @@ void test_damped_refined_nozzle_oscillations_are_not_stagnation()
 int main()
 {
     int failures{};
+    failures += cfd::test::run_test("Euler cell permutation", test_cell_permutation_preserves_euler_updates);
     failures += cfd::test::run_test("Local steady uniform TRI/QUAD and radial source",
                                     test_uniform_stationary_tri_quad_axis_source);
     failures += cfd::test::run_test("Local CFL, Jacobi and conservative internal residual",

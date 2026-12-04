@@ -225,6 +225,14 @@ cmake --build build-release --parallel
 
 `tests/` contains focused unit and regression tests. `verification/` contains manually run gradient, diffusion, convection-diffusion, momentum, coupled SIMPLE, and performance studies. Numerical verification compares against mathematical reference solutions; physical or experimental validation is not yet claimed.
 
+The `CFD_solver` case runner advances Cartesian incompressible SIMPLE. The
+transient and local pseudo-time axisymmetric Euler drivers are built with
+`BUILD_VERIFICATION=ON`. Their shared spatial operator works over the validated
+mesh with revolved metrics. The Euler drivers and restart formats are documented
+in [AxisymmetricEuler.md](docs/AxisymmetricEuler.md),
+[AxisymmetricEulerLocalSteady.md](docs/AxisymmetricEulerLocalSteady.md) and
+[AxisymmetricEulerRestart.md](docs/AxisymmetricEulerRestart.md).
+
 ## Repository layout
 
 ```text

@@ -1,14 +1,11 @@
 #pragma once
 
-#include "cfd/compressible/CaloricallyPerfectGas.hpp"
-#include "cfd/compressible/EulerBoundaryConditions.hpp"
-#include "cfd/geometry/AxisymmetricGeometry.hpp"
+#include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
 
 #include <array>
 #include <limits>
 #include <optional>
 #include <span>
-#include <vector>
 
 namespace cfd
 {
@@ -20,24 +17,6 @@ struct AxisymmetricEulerOptions
     Index maximum_steps{1000000};    ///< Total accepted-step limit over the solver lifetime.
     bool collect_timings{false};     ///< Optional wall-clock instrumentation, including per-boundary-face clocks.
     Index maximum_rejected_steps{std::numeric_limits<Index>::max()}; ///< Cumulative safety limit, never exceeded.
-};
-
-struct AxisymmetricEulerTimings
-{
-    double assembly_seconds{};      ///< Source, face fluxes, BCs and CFL; includes explicit residual preparation.
-    double boundary_flux_seconds{}; ///< Subset of assembly_seconds; instrumentation overhead is not subtracted.
-    double time_update_seconds{};   ///< Candidates, admissibility, accepted-state summary and commit.
-};
-
-/// Full-revolution integrals: mass [kg], momenta [kg*m/s], energy [J].
-/// For a boundary rate the respective units are per second.
-struct EulerIntegralQuantities
-{
-    double mass{};
-    double momentum_x{};
-    double momentum_r{};
-    double energy{};
-    bool operator==(const EulerIntegralQuantities &) const = default;
 };
 
 /// Diagnostics of the last accepted step; counters are cumulative.
@@ -65,15 +44,6 @@ struct AxisymmetricEulerRestartState
 {
     ConservativeField conservative;
     AxisymmetricEulerResult diagnostics;
-};
-
-/// Current-state integrated residual L1 sums: [kg/s, N, N, W]. No dt factor.
-/// Boundary rates use exactly the same numerical flux as the update.
-struct EulerResidualEvaluation
-{
-    std::array<double, 4> absolute_residual{};
-    double mass_flow_in{};  ///< Positive inward mass flow over all boundary faces [kg/s].
-    double mass_flow_out{}; ///< Positive outward mass flow over all boundary faces [kg/s].
 };
 
 /// Current-state CFL proposal, before final-time clipping or positivity retries.
@@ -130,7 +100,7 @@ class AxisymmetricEulerSolver
 
     [[nodiscard]] const AxisymmetricGeometry &geometry() const noexcept
     {
-        return geometry_;
+        return spatial_.geometry();
     }
 
     [[nodiscard]] const AxisymmetricEulerTimings &timings() const noexcept
@@ -142,7 +112,7 @@ class AxisymmetricEulerSolver
     /// assembler, never a stale pre-update residual. Does not change state,
     /// time or accepted-step diagnostics. Prepared scratch can serve the next
     /// step; accepting a step invalidates it. No allocation on the valid path.
-    /// Same flux/BC/arithmetic failures as step(), propagated without retry.
+    /// Spatial flux/BC/arithmetic failures propagate without retry. No step is selected.
     [[nodiscard]] EulerResidualEvaluation evaluate_steady_residual();
 
     /// Explicitly requested diagnostic using the same cached assembly as step().
@@ -159,37 +129,22 @@ class AxisymmetricEulerSolver
     /// include all tested invalid candidates. Diagnostics describe accepted steps.
     /// @throws std::invalid_argument If final_time is non-finite or earlier than time.
     /// @throws std::runtime_error For non-representable arithmetic, no positive
-    ///         time advance, exhausted attempts (with cell/state/dt), or step limit.
+    ///         time advance, exhausted attempts (with candidate context), or step limit.
     const AxisymmetricEulerResult &step(double final_time);
 
     /// Repeatedly calls step() up to final_time. No callbacks or hidden output.
     const AxisymmetricEulerResult &advance_to(double final_time);
 
   private:
-    // The explicitly selected steady solver shares this assembler and storage,
-    // never the physical stepping, diagnostics or checkpoint interface.
-    friend class AxisymmetricEulerSteadySolver;
-    double prepare_assembly();
-    double assemble();
-    AxisymmetricEulerResult summarize(const ConservativeField &field) const;
-    void validate_boundary_state(const ConservativeField &field, Index face) const;
+    void prepare_spatial_residual();
+    double prepare_time_step();
 
-    const Mesh *mesh_;
-    AxisymmetricGeometry geometry_;
-    CaloricallyPerfectGas gas_;
-    EulerBoundaryConditions boundary_conditions_;
+    detail::AxisymmetricEulerSpatialOperator spatial_;
     AxisymmetricEulerOptions options_;
     std::array<ConservativeField, 2> states_;
-    ConservativeField residual_;
-    std::vector<double> wave_sums_;
-    std::vector<double> face_areas_;
-    std::vector<double> boundary_group_areas_; ///< Physical areas for group mass-flow inlets, built once.
     Index current_{};
     AxisymmetricEulerResult result_;
-    EulerIntegralQuantities boundary_outflow_;
-    double radial_source_{};
-    double mass_flow_in_{};
-    double mass_flow_out_{};
+    bool spatial_residual_ready_{};
     std::optional<double> assembled_time_step_; ///< Valid only for the current accepted state and steady BCs.
     AxisymmetricEulerTimings timings_;
 };

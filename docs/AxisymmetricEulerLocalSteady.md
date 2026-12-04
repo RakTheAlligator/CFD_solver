@@ -18,12 +18,14 @@ solveur transitoire, sans approximation supplémentaire ni plancher de positivit
 | Historique de reprise | Checkpoints transitoires existants | Non implémenté dans cette V1 |
 | Observation | `EulerSteadyMonitor` du transitoire | Contrôles propres au solveur local |
 
-Le nouveau type possède un noyau `AxisymmetricEulerSolver` privé. Une amitié
-limitée permet de réutiliser son assembleur et ses buffers, sans appeler son
-avancement physique ni exposer ses diagnostics/checkpoints temporels. Aucun enum
-dans les options historiques, aucun changement de comportement par défaut.
-`EulerSteadyMonitor` reste inchangé : sa dépendance au temps physique et sa
-normalisation par le seul volume global ne conviennent pas directement au mode local.
+Les deux solveurs utilisent le même opérateur spatial interne. Celui-ci reçoit
+le champ accepté en lecture seule et remplit ses buffers persistants de résidus,
+de sommes spectrales et de bilans aux frontières. Le solveur transitoire choisit
+ensuite un pas global. Le stationnaire choisit ses pseudo-pas locaux et possède
+son propre champ accepté, son champ candidat et son historique de convergence.
+Un changement d’état accepté invalide les résultats de l’assemblage précédent.
+`EulerSteadyMonitor` reste le moniteur du calcul transitoire et conserve ses
+critères propres au temps physique.
 
 Le `Mesh` doit rester vivant et immobile. Le champ initial est copié profondément
 une fois. Les vues de l'état et des pas locaux sont non propriétaires et peuvent
