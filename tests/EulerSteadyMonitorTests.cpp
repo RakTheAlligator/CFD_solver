@@ -75,6 +75,36 @@ void test_uniform_steady_and_observer_does_not_change_evolution()
             "Optional timing attribution is invalid or enabled by default.");
 }
 
+void test_extra_samples_do_not_shift_confirmations()
+{
+    const auto built{cfd::build_mesh(cfd::verification::make_euler_tube(3, 2))};
+    const cfd::ConservativeField initial{built.mesh.cell_count(), gas.to_conservative({1.0, 0.3, 0.0, 1.0})};
+    cfd::AxisymmetricEulerSolver solver{built.mesh, initial, gas, cfd::verification::euler_tube_conditions()};
+    auto options{short_options()};
+    options.check_interval = 2;
+    options.minimum_steps = 1;
+    cfd::EulerSteadyMonitor monitor{solver, options};
+    static_cast<void>(monitor.observe());
+
+    for (cfd::Index step = 1; step <= 4; ++step)
+    {
+        solver.step(1.0);
+        const auto sampled{monitor.sample()};
+        require(sampled.status == Status::Running && sampled.temporal.accepted_steps == step,
+                "Sample is not a current-state diagnostic.");
+        require(monitor.needs_observation() == (step % 2 == 0), "Sampling shifted the check schedule.");
+        if (monitor.needs_observation())
+        {
+            const auto checked{monitor.observe()};
+            require(checked.status == (step == 4 ? Status::Converged : Status::Running),
+                    "An extra sample counted as a convergence confirmation.");
+            require(checked.field_change == sampled.field_change &&
+                        checked.mass_flow_change == sampled.mass_flow_change,
+                    "Sampling changed the reference used to compute changes.");
+        }
+    }
+}
+
 void test_local_residual_balanced_transient_and_tiny_dt()
 {
     const auto built{cfd::build_mesh(cfd::verification::make_euler_tube(2, 1))};
@@ -202,6 +232,8 @@ int main()
     int failures{};
     failures += cfd::test::run_test("uniform steady and non-mutating observer",
                                     test_uniform_steady_and_observer_does_not_change_evolution);
+    failures += cfd::test::run_test("export sampling preserves convergence cadence",
+                                    test_extra_samples_do_not_shift_confirmations);
     failures += cfd::test::run_test("local transient residual and tiny time step",
                                     test_local_residual_balanced_transient_and_tiny_dt);
     failures += cfd::test::run_test("physical residual scaling", test_normalization_under_physical_rescaling);

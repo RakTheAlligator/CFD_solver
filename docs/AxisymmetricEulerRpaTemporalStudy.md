@@ -164,7 +164,15 @@ connectivité pendant les observations.
 bornes rho/p, min/max T, Mach max global/Engine, débits, résidu max et temps mural.
 Pour le palier 2, la masse Engine est aussi accumulée pendant le même parcours
 cellulaire et écrite dans `engine_mass`, sans nouvelle traversée du maillage.
-`convergence.csv` conserve les quatre résidus, variations et critères existants.
+`convergence.csv` conserve les quatre résidus, variations et critères lors des
+contrôles du moniteur. Une échéance de sortie peut tronquer le pas physique
+pour atteindre l'instant demandé. Si elle tombe entre deux contrôles, elle
+échantillonne les diagnostics sans modifier le champ de référence, la cadence
+ni le compteur de confirmations. Les seuils restent identiques. Une campagne
+peut désormais atteindre le statut CONVERGED à un autre pas, car les exports
+hors cadence ne comptent plus comme confirmations. La reprise conserve
+l'historique effectivement enregistré, y compris pour un checkpoint antérieur
+à ce changement.
 `steps.csv` conserve à chaque pas accepté les intégrales, flux et défauts de
 bilan. `boundary_groups.csv` ajoute min/max des pressions des traces à ses
 régimes, Mach normaux et débits courants. Ces derniers ne sont pas les flux

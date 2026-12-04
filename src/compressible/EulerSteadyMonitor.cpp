@@ -142,13 +142,10 @@ bool EulerSteadyMonitor::needs_observation() const noexcept
            current.accepted_steps >= options_.maximum_steps || current.time >= options_.maximum_time;
 }
 
-EulerSteadyObservation EulerSteadyMonitor::observe()
+EulerSteadyObservation EulerSteadyMonitor::sample() const
 {
     EulerSteadyObservation observation;
     observation.temporal = solver_->diagnostics();
-    const auto &temporal{observation.temporal};
-    if (observed_ && (temporal.accepted_steps <= previous_step_ || !(temporal.time > previous_time_)))
-        throw std::invalid_argument("Euler steady observations require a new accepted step and increasing time.");
     observation.current = solver_->evaluate_steady_residual();
     std::array<long double, 4> changes{};
     for (Index cell = 0; cell < previous_.size(); ++cell)
@@ -161,7 +158,6 @@ EulerSteadyObservation EulerSteadyMonitor::observe()
         changes[3] +=
             volume * std::abs(static_cast<long double>(current.total_energy_density) - old.total_energy_density);
     }
-    bool passed{observed_ && temporal.accepted_steps >= options_.minimum_steps};
     for (Index component = 0; component < changes.size(); ++component)
     {
         observation.normalized_residual.at(component) =
@@ -169,14 +165,25 @@ EulerSteadyObservation EulerSteadyMonitor::observe()
                                (volume_ * field_scales_.at(component)));
         observation.field_change.at(component) =
             checked_diagnostic(changes.at(component) / (volume_ * field_scales_.at(component)));
-        passed = passed && observation.normalized_residual.at(component) <= options_.residual_tolerance &&
-                 observation.field_change.at(component) <= options_.field_change_tolerance;
     }
     const long double in{observation.current.mass_flow_in}, out{observation.current.mass_flow_out};
     observation.mass_flow_relative_imbalance =
         checked_diagnostic(in + out == 0.0L ? 0.0L : std::abs(out - in) / (in + out));
     observation.mass_flow_change =
         checked_diagnostic(std::max(std::abs(in - previous_in_), std::abs(out - previous_out_)) / mass_flow_scale_);
+    return observation;
+}
+
+EulerSteadyObservation EulerSteadyMonitor::observe()
+{
+    const auto &temporal{solver_->diagnostics()};
+    if (observed_ && (temporal.accepted_steps <= previous_step_ || !(temporal.time > previous_time_)))
+        throw std::invalid_argument("Euler steady observations require a new accepted step and increasing time.");
+    auto observation{sample()};
+    bool passed{observed_ && temporal.accepted_steps >= options_.minimum_steps};
+    for (Index component = 0; component < observation.field_change.size(); ++component)
+        passed = passed && observation.normalized_residual.at(component) <= options_.residual_tolerance &&
+                 observation.field_change.at(component) <= options_.field_change_tolerance;
     passed = passed && observation.mass_flow_relative_imbalance <= options_.mass_flow_imbalance_tolerance &&
              observation.mass_flow_change <= options_.mass_flow_change_tolerance;
     if (passed)

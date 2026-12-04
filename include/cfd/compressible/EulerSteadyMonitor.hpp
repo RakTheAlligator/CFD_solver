@@ -79,6 +79,10 @@ class EulerSteadyMonitor
 
     /// True initially, at scheduled accepted-step checks, and at either limit.
     [[nodiscard]] bool needs_observation() const noexcept;
+    /// Samples current diagnostics relative to the last check without updating history
+    /// or applying stopping criteria. The reported status is Running.
+    [[nodiscard]] EulerSteadyObservation sample() const;
+
     /// Observes current state; may be called earlier than the schedule, but
     /// never twice at the same accepted step/time. Convergence has priority
     /// when a limit and all convergence conditions are met simultaneously.

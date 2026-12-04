@@ -518,11 +518,8 @@ int run(const Options &o)
         last_checkpoint = identity;
     };
     std::string status{"STEP_LIMIT"}, phase{"initial diagnostics"}, failure;
-    const auto observe = [&](const double wall_seconds, const bool refresh = true) {
+    const auto write_diagnostics = [&](const cfd::EulerSteadyObservation &sampled, const double wall_seconds) {
         const auto begin{Clock::now()};
-        if (refresh)
-            observation = monitor.observe();
-        convergence.write(observation);
         double tmin{std::numeric_limits<double>::infinity()}, tmax{}, mmax{}, engine_mmax{};
         long double engine_mass{};
         for (cfd::Index cell = 0; cell < mesh.cell_count(); ++cell)
@@ -540,11 +537,11 @@ int run(const Options &o)
             }
         }
         const auto &d{solver.diagnostics()};
-        const double residual_max{*std::ranges::max_element(observation.normalized_residual)};
+        const double residual_max{*std::ranges::max_element(sampled.normalized_residual)};
         cells << d.accepted_steps << ',' << d.time << ',' << tmin << ',' << mmax << ',' << tmax << ',' << engine_mmax
               << ',' << d.time / acoustic_time << ',' << d.time_step << ',' << d.cfl << ',' << d.rejected_steps << ','
               << d.minimum_pressure << ',' << d.maximum_pressure << ',' << d.minimum_density << ',' << d.maximum_density
-              << ',' << observation.current.mass_flow_in << ',' << observation.current.mass_flow_out << ','
+              << ',' << sampled.current.mass_flow_in << ',' << sampled.current.mass_flow_out << ','
               << residual_max << ',' << wall_seconds << ',' << static_cast<double>(engine_mass) << '\n';
         cells.flush();
         if (!cells)
@@ -574,6 +571,11 @@ int run(const Options &o)
                   << std::flush;
         monitoring_seconds += elapsed(begin);
     };
+    const auto observe = [&](const double wall_seconds) {
+        observation = monitor.observe();
+        convergence.write(observation);
+        write_diagnostics(observation, wall_seconds);
+    };
     save(); // Preserve the admissible initial state even if BC preflight fails.
     const auto loop_start{Clock::now()};
     try
@@ -585,7 +587,10 @@ int run(const Options &o)
             (void)solver.evaluate_steady_residual(); // Preflight without inventing a monitor observation.
             if (restart_state->monitor.observed &&
                 observation.temporal.accepted_steps == segment_initial.accepted_steps)
-                observe(elapsed(loop_start), false);
+            {
+                convergence.write(observation);
+                write_diagnostics(observation, elapsed(loop_start));
+            }
         }
         if (restart_state != nullptr && observation.status == cfd::EulerSteadyStatus::Converged)
             status = "CONVERGED";
@@ -625,8 +630,10 @@ int run(const Options &o)
                 throw std::runtime_error("Cannot write accepted-step history.");
             phase = "current-state diagnostics";
             const bool physical_export_due{physical_schedule != nullptr && physical_schedule->due(d.time)};
-            if (monitor.needs_observation() || physical_export_due)
+            if (monitor.needs_observation())
                 observe(elapsed(loop_start));
+            else if (physical_export_due)
+                write_diagnostics(monitor.sample(), elapsed(loop_start));
             phase = "accepted-state export";
             if (physical_export_due || (physical_schedule == nullptr && d.accepted_steps % o.save_every == 0))
             {
@@ -655,7 +662,7 @@ int run(const Options &o)
         phase = "final accepted-state diagnostics";
         if (status != "SEGMENT_STOP" && status != "WALL_LIMIT" &&
             solver.diagnostics().accepted_steps > observation.temporal.accepted_steps)
-            observe(elapsed(loop_start));
+            write_diagnostics(monitor.sample(), elapsed(loop_start));
         if (status != "WALL_LIMIT" && status != "REJECT_LIMIT" &&
             observation.status == cfd::EulerSteadyStatus::Converged)
             status = "CONVERGED";
