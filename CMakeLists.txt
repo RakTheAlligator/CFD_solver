@@ -180,6 +180,7 @@ add_executable(
     src/app/BoundaryBasedInitialization.cpp
     src/app/IncompressibleCaseInitialization.cpp
     src/app/LiveConvergenceLauncher.cpp
+    src/app/SimpleRunOutput.cpp
 )
 
 target_include_directories(
@@ -341,6 +342,10 @@ endif()
 include(CTest)
 
 if(BUILD_TESTING)
+    add_test(NAME simple_run_output COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/SimpleRunOutputTests.py"
+        $<TARGET_FILE:CFD_solver> "${PROJECT_SOURCE_DIR}/cases/poiseuille")
+    set_tests_properties(simple_run_output PROPERTIES TIMEOUT 90 LABELS "io;integration")
     add_test(NAME euler_rpa_output COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/EulerRpaOutputTests.py")
     add_test(NAME rpa_mesh_topology_report COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/tests/RpaMeshTopologyReportTests.py")

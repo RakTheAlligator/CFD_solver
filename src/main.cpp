@@ -1,5 +1,6 @@
 #include "app/IncompressibleCaseInitialization.hpp"
 #include "app/LiveConvergenceLauncher.hpp"
+#include "app/SimpleRunOutput.hpp"
 
 #include "cfd/field/CellScalarField.hpp"
 #include "cfd/field/CellVelocityField.hpp"
@@ -194,10 +195,9 @@ int main(const int argc, char *argv[])
             .momentum_linear_solver = {.relative_tolerance = 1.0e-6, .maximum_iterations = 5000},
             .pressure_correction_linear_solver = {.relative_tolerance = 1.0e-3, .maximum_iterations = 5000},
         };
-        const std::filesystem::path output_directory{case_directory / "results"};
-        std::filesystem::remove_all(output_directory / "initialization");
-        std::filesystem::remove(output_directory / "solution.vtu");
-        std::filesystem::remove(output_directory / "convergence.csv");
+        const auto results_directory{case_directory / "results"};
+        const auto output_directory{cfd::app::create_simple_run_directory(results_directory)};
+        std::cout << "Run output directory: " << output_directory.string() << std::endl;
         const cfd::app::GridSequencingResult initialization{cfd::app::initialize_with_grid_sequencing(
             mesh, mesh_input, control_input.initialization, u_input, v_input, pressure_input, density,
             dynamic_viscosity, cfd::ScalarConvectionScheme::LinearUpwind, simple_options, velocity, pressure,
@@ -253,7 +253,6 @@ int main(const int argc, char *argv[])
 
         const std::filesystem::path convergence_output_file{output_directory / "convergence.csv"};
         const std::filesystem::path solution_output_file{output_directory / "solution.vtu"};
-        std::filesystem::create_directories(output_directory);
         if (control_input.live_convergence)
         {
             cfd::app::launch_live_convergence_plotter(convergence_output_file);
@@ -266,6 +265,7 @@ int main(const int argc, char *argv[])
             u_boundary_conditions, v_boundary_conditions, pressure_boundary_conditions,
             pressure_correction_boundary_conditions, velocity, pressure, mass_flux,
             [&convergence_writer](const cfd::SimpleIterationInfo &info) { convergence_writer.write(info); })};
+        convergence_writer.finish();
         if (!simple_result.converged)
         {
             throw std::runtime_error("SIMPLE did not converge within " + std::to_string(simple_result.iteration_count) +
@@ -284,6 +284,8 @@ int main(const int argc, char *argv[])
         };
         cfd::write_vtu(mesh, solution_output_file,
                        cfd::VtkCellData{.scalars = scalar_data, .component_vectors = vector_data});
+
+        cfd::app::publish_simple_run(results_directory, output_directory);
 
         std::cout << "\n[Summary]\n"
                   << "  Mesh              : " << mesh.node_count() << " nodes | " << mesh.cell_count() << " cells | "

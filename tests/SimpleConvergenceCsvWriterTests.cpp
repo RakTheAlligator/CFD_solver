@@ -149,6 +149,7 @@ void test_writes_and_flushes_stable_csv_rows()
         second_info.iteration = 10;
         second_info.rhie_chow_flux_relative_residual = 0.0;
         writer.write(second_info);
+        writer.finish();
         const auto final_lines{lines(read_text_file(file_path))};
         require(final_lines.size() == 5 && final_lines[3].starts_with("9,0.0625,0.25,0.5,0.0625,,") &&
                     final_lines[4].starts_with("10,0.0625,0.25,0.5,0.0625,0,"),

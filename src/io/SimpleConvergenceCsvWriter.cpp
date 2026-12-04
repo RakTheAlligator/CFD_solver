@@ -66,4 +66,11 @@ void SimpleConvergenceCsvWriter::write(const SimpleIterationInfo &info)
     }
 }
 
+void SimpleConvergenceCsvWriter::finish()
+{
+    output_.close();
+    if (!output_)
+        throw std::runtime_error("Unable to close SIMPLE convergence CSV file.");
+}
+
 } // namespace cfd

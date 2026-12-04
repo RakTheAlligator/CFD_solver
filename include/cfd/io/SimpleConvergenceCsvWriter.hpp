@@ -36,6 +36,9 @@ class SimpleConvergenceCsvWriter
     /// @throws std::runtime_error If the row cannot be written or flushed.
     void write(const SimpleIterationInfo &info);
 
+    /// Closes the stream and reports any final I/O failure to the publisher.
+    void finish();
+
   private:
     std::ofstream output_;
 };

@@ -154,18 +154,18 @@ When enabled, the executable launches `tools/live_convergence.py` as a detached 
 
 ```bash
 python3 tools/live_convergence.py \
-    cases/poiseuille/results/convergence.csv \
+    cases/poiseuille/results/latest/convergence.csv \
     --diagnostics
 ```
 
 ## Outputs
 
-Before initialization, a run removes only previous `results/initialization/`, `results/solution.vtu`, and `results/convergence.csv`. Other files in `results/` are preserved; filesystem errors abort the run.
+Each SIMPLE invocation uses a separate directory under `results/runs/`. It prints that path before initialization and the automatic plotter follows that run directly. After successful convergence and export, the runner atomically updates the `results/latest` symbolic link. A failed run leaves its partial diagnostics in its own directory and does not change `latest`. Concurrent invocations have distinct directories; the last successful publication wins. Files from the previous layout remain at their original paths. Existing scripts should use `results/latest/` for the latest successful run or the printed run path to follow a particular execution.
 
 After successful coarseMesh initialization and a converged final solve:
 
 ```text
-cases/poiseuille/results/
+cases/poiseuille/results/latest/
 ├── initialization/
 │   ├── level_0.vtu
 │   └── level_1.vtu
@@ -186,7 +186,7 @@ Each auxiliary VTU is written immediately after that level converges, before tra
 `solution.vtu` contains cell-centered pressure `p`, velocity `U`, and cell mass imbalance, together with the writer's intrinsic cell metadata. Open it directly in ParaView:
 
 ```bash
-paraview cases/poiseuille/results/solution.vtu
+paraview cases/poiseuille/results/latest/solution.vtu
 ```
 
 Use `Surface With Edges` to inspect the mesh and choose `U`, `p`, or `mass_imbalance` from the coloring menu.
