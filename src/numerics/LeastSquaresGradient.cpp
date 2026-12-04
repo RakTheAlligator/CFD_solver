@@ -168,10 +168,13 @@ void compute_least_squares_gradient(const Mesh &mesh, ConstCellScalarView field,
             throw_singular_stencil(cell_id, m00, m01, m11, determinant, trace);
         }
 
-        gradient_values[cell_id] = {
+        const Vector2 reconstructed{
             (rhs_x * m11 - rhs_y * m01) / determinant,
             (m00 * rhs_y - m01 * rhs_x) / determinant,
         };
+        if (!std::isfinite(reconstructed.x) || !std::isfinite(reconstructed.y))
+            throw std::runtime_error("Nonfinite least-squares gradient in cell " + std::to_string(cell_id) + ".");
+        gradient_values[cell_id] = reconstructed;
     }
 }
 
