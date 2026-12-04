@@ -115,6 +115,7 @@ LinearSolveResult EigenBiCGSTABSolver::solve(const std::span<const double> rhs, 
     {
         throw std::logic_error("Eigen BiCGSTAB solve requires a prepared matrix.");
     }
+    static_cast<void>(pattern_->mesh_.get());
     if (rhs.size() != matrix_size_ || solution.size() != matrix_size_)
     {
         throw std::invalid_argument("Eigen BiCGSTAB vectors must match the prepared matrix size.");

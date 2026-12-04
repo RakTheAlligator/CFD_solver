@@ -116,6 +116,7 @@ LinearSolveResult EigenConjugateGradientSolver::solve(const std::span<const doub
     {
         throw std::logic_error("Eigen conjugate-gradient solve requires a prepared matrix.");
     }
+    static_cast<void>(pattern_->mesh_.get());
     if (rhs.size() != matrix_size_ || solution.size() != matrix_size_)
     {
         throw std::invalid_argument("Eigen conjugate-gradient vectors must match the prepared matrix size.");

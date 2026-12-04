@@ -188,10 +188,11 @@ class SourceCellSearch
 
 } // namespace
 
-CellFieldTransfer::CellFieldTransfer(const Mesh &source_mesh, const Mesh &target_mesh)
-    : source_mesh_(&source_mesh), target_mesh_(&target_mesh), source_centers_(source_mesh.cell_centers().data()),
-      target_centers_(target_mesh.cell_centers().data()), source_cell_count_(source_mesh.cell_count())
+CellFieldTransfer::CellFieldTransfer(BorrowedMesh source, BorrowedMesh target)
+    : source_mesh_(source), target_mesh_(target)
 {
+    const auto &source_mesh{source_mesh_.get()};
+    const auto &target_mesh{target_mesh_.get()};
     if (source_mesh.cell_count() == 0 || target_mesh.cell_count() == 0)
     {
         throw std::invalid_argument("Cell field transfer requires nonempty source and target meshes.");
@@ -214,13 +215,10 @@ CellFieldTransfer::CellFieldTransfer(const Mesh &source_mesh, const Mesh &target
 
 void CellFieldTransfer::validate_fields(ConstCellScalarView source, ConstCellScalarView target) const
 {
-    if (source_mesh_->cell_count() != source_cell_count_ || target_mesh_->cell_count() != entries_.size() ||
-        source_mesh_->cell_centers().data() != source_centers_ ||
-        target_mesh_->cell_centers().data() != target_centers_)
-    {
-        throw std::invalid_argument("Cell field transfer requires the original unchanged source and target meshes.");
-    }
-    if (source.size() != source_cell_count_ || target.size() != entries_.size())
+    // Validate both borrows before touching any caller output.
+    const auto source_cell_count{source_mesh_.get().cell_count()};
+    static_cast<void>(target_mesh_.get());
+    if (source.size() != source_cell_count || target.size() != entries_.size())
     {
         throw std::invalid_argument("Cell field transfer fields must match source and target cell counts.");
     }
@@ -254,8 +252,8 @@ void CellFieldTransfer::apply_linear_reconstruction(ConstCellScalarView source,
                                                     CellScalarView target) const
 {
     validate_fields(source, target);
-    if (source_gradient_workspace.size() != source_cell_count_ ||
-        source_boundary_conditions.size() != source_mesh_->boundary_groups().size())
+    if (source_gradient_workspace.size() != source_mesh_.get().cell_count() ||
+        source_boundary_conditions.size() != source_mesh_.get().boundary_groups().size())
     {
         throw std::invalid_argument("Cell field transfer WLS workspace and boundary data must match the source mesh.");
     }
@@ -269,7 +267,7 @@ void CellFieldTransfer::apply_linear_reconstruction(ConstCellScalarView source,
             throw std::runtime_error("Cell field transfer source values must be finite for WLS.");
         }
     }
-    compute_least_squares_gradient(*source_mesh_, source, source_boundary_conditions, source_gradient_workspace);
+    compute_least_squares_gradient(source_mesh_.get(), source, source_boundary_conditions, source_gradient_workspace);
     const auto gradients{source_gradient_workspace.values()};
     const auto reconstructed_value = [&](const Entry &entry) {
         const Vector2 &gradient{gradients[entry.source_cell]};

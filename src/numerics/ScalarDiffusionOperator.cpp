@@ -52,9 +52,10 @@ void validate_rhs_size(const Mesh &mesh, const std::span<double> rhs)
 
 } // namespace
 
-ScalarDiffusionOperator::ScalarDiffusionOperator(const Mesh &mesh, const double diffusivity)
-    : mesh_(&mesh), diffusivity_(diffusivity)
+ScalarDiffusionOperator::ScalarDiffusionOperator(BorrowedMesh mesh_ref, const double diffusivity)
+    : mesh_(mesh_ref), diffusivity_(diffusivity)
 {
+    const Mesh &mesh{mesh_ref.get()};
     if (!std::isfinite(diffusivity_) || !(diffusivity_ > 0.0))
     {
         throw std::invalid_argument("Scalar diffusion diffusivity must be finite and strictly positive.");
@@ -132,7 +133,7 @@ void ScalarDiffusionOperator::compute_flux_balance(ConstCellScalarView field,
                                                    const ScalarBoundaryConditions &boundary_conditions,
                                                    const CellVectorField &gradient, CellScalarView flux_balance) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     const Index cell_count{mesh.cell_count()};
 
     if (field.size() != cell_count)
@@ -212,7 +213,7 @@ void ScalarDiffusionOperator::compute_flux_balance(ConstCellScalarView field,
 void ScalarDiffusionOperator::add_matrix_contributions(const ScalarBoundaryConditions &boundary_conditions,
                                                        ScalarLinearSystem &system) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     validate_boundary_condition_count(mesh, boundary_conditions);
     if (&system.mesh() != &mesh || system.cell_count() != mesh.cell_count() ||
         system.face_count() != mesh.face_count())
@@ -249,7 +250,7 @@ void ScalarDiffusionOperator::add_matrix_contributions(const ScalarBoundaryCondi
 void ScalarDiffusionOperator::add_boundary_rhs(const ScalarBoundaryConditions &boundary_conditions,
                                                const std::span<double> rhs) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     validate_boundary_condition_count(mesh, boundary_conditions);
     validate_rhs_size(mesh, rhs);
 
@@ -281,7 +282,7 @@ void ScalarDiffusionOperator::add_boundary_rhs(const ScalarBoundaryConditions &b
 void ScalarDiffusionOperator::add_non_orthogonal_rhs(const ScalarBoundaryConditions &boundary_conditions,
                                                      const CellVectorField &gradient, const std::span<double> rhs) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     validate_boundary_condition_count(mesh, boundary_conditions);
     if (gradient.size() != mesh.cell_count())
     {

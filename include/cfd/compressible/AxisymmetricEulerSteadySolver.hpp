@@ -103,7 +103,7 @@ class AxisymmetricEulerSteadySolver
     /// Invalid options/labels throw invalid_argument; initial geometry/gas errors
     /// propagate as in the transient constructor. Iteration failures are reported
     /// as NumericalFailure with the last accepted state and failure_message().
-    AxisymmetricEulerSteadySolver(const Mesh &mesh, const ConservativeField &initial, CaloricallyPerfectGas gas,
+    AxisymmetricEulerSteadySolver(BorrowedMesh mesh, const ConservativeField &initial, CaloricallyPerfectGas gas,
                                   EulerBoundaryConditions conditions, EulerLocalSteadyOptions options = {},
                                   std::span<const Index> cell_regions = {});
     AxisymmetricEulerSteadySolver(const AxisymmetricEulerSteadySolver &) = delete;

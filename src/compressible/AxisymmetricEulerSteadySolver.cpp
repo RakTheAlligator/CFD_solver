@@ -67,15 +67,16 @@ const char *to_string(const EulerLocalSteadyStatus status) noexcept
     return "UNKNOWN";
 }
 
-AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(const Mesh &mesh, const ConservativeField &initial,
+AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(BorrowedMesh mesh_ref, const ConservativeField &initial,
                                                              CaloricallyPerfectGas gas,
                                                              EulerBoundaryConditions conditions,
                                                              EulerLocalSteadyOptions options,
                                                              const std::span<const Index> cell_regions)
-    : spatial_(mesh, gas, std::move(conditions)),
-      states_{ConservativeField{initial}, ConservativeField{mesh.cell_count()}}, options_(options),
-      previous_(initial), local_steps_(mesh.cell_count()), region_index_(mesh.cell_count())
+    : spatial_(mesh_ref, gas, std::move(conditions)),
+      states_{ConservativeField{initial}, ConservativeField{mesh_ref.get().cell_count()}}, options_(options),
+      previous_(initial), local_steps_(mesh_ref.get().cell_count()), region_index_(mesh_ref.get().cell_count())
 {
+    const Mesh &mesh{mesh_ref.get()};
     validate(options_);
     for (Index face = 0; face < mesh.face_count(); ++face)
         if (mesh.face_adjacencies()[face].is_boundary() && spatial_.face_areas()[face] > 0.0)
@@ -151,6 +152,7 @@ const EulerLocalSteadyResult &AxisymmetricEulerSteadySolver::observe()
 {
     if (monitor_.has_observation() && result_.observation_iteration == result_.iteration)
         return result_;
+    static_cast<void>(spatial_.mesh());
     (void)wall_limit();
     const auto terminal_status{result_.status};
     try
@@ -168,6 +170,7 @@ const EulerLocalSteadyResult &AxisymmetricEulerSteadySolver::observe()
 
 void AxisymmetricEulerSteadySolver::prepare_spatial_residual()
 {
+    static_cast<void>(spatial_.mesh());
     if (!spatial_residual_ready_)
     {
         const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
@@ -348,6 +351,7 @@ const EulerLocalSteadyResult &AxisymmetricEulerSteadySolver::iterate()
 {
     if (result_.status != EulerLocalSteadyStatus::Running)
         return result_;
+    static_cast<void>(spatial_.mesh());
     if (wall_limit())
         return observe();
     if (!monitor_.has_observation())

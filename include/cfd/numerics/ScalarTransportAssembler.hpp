@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 #include "cfd/field/CellScalarView.hpp"
 
 #include "cfd/numerics/ScalarConvectionOperator.hpp"
@@ -34,7 +36,7 @@ class ScalarTransportAssembler
     /// @throws std::invalid_argument If the diffusion coefficient is non-finite
     ///         or non-positive, or the scheme/limiter combination is unsupported.
     /// @throws std::runtime_error If face geometry is unusable by an operator.
-    ScalarTransportAssembler(const Mesh &mesh, double diffusion_coefficient,
+    ScalarTransportAssembler(BorrowedMesh mesh, double diffusion_coefficient,
                              ScalarConvectionScheme scheme = ScalarConvectionScheme::FirstOrderUpwind,
                              ScalarConvectionLimiter limiter = ScalarConvectionLimiter::None);
 
@@ -64,7 +66,7 @@ class ScalarTransportAssembler
                       ScalarLinearSystem &system);
 
   private:
-    const Mesh *mesh_;
+    BorrowedMesh mesh_;
     ScalarDiffusionOperator diffusion_;
     ScalarConvectionOperator convection_;
     std::vector<double> limiter_workspace_;

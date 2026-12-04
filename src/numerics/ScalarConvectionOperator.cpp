@@ -141,14 +141,14 @@ double linear_upwind_correction(const Point2 &upwind_center, const Point2 &face_
 }
 } // namespace
 
-ScalarConvectionOperator::ScalarConvectionOperator(const Mesh &mesh) noexcept
-    : mesh_(&mesh), scheme_(ScalarConvectionScheme::FirstOrderUpwind), limiter_(ScalarConvectionLimiter::None)
+ScalarConvectionOperator::ScalarConvectionOperator(BorrowedMesh mesh_ref) noexcept
+    : mesh_(mesh_ref), scheme_(ScalarConvectionScheme::FirstOrderUpwind), limiter_(ScalarConvectionLimiter::None)
 {
 }
 
-ScalarConvectionOperator::ScalarConvectionOperator(const Mesh &mesh, const ScalarConvectionScheme scheme,
+ScalarConvectionOperator::ScalarConvectionOperator(BorrowedMesh mesh_ref, const ScalarConvectionScheme scheme,
                                                    const ScalarConvectionLimiter limiter)
-    : mesh_(&mesh), scheme_(scheme), limiter_(limiter)
+    : mesh_(mesh_ref), scheme_(scheme), limiter_(limiter)
 {
     switch (scheme_)
     {
@@ -183,6 +183,7 @@ ScalarConvectionOperator::ScalarConvectionOperator(const Mesh &mesh, const Scala
         return;
     }
 
+    const Mesh &mesh{mesh_ref.get()};
     internal_face_interpolation_weights_.resize(mesh.face_count());
     const auto face_adjacencies{mesh.face_adjacencies()};
     const auto cell_centers{mesh.cell_centers()};
@@ -211,7 +212,7 @@ ScalarConvectionOperator::ScalarConvectionOperator(const Mesh &mesh, const Scala
 HybridConvectionFaceCounts ScalarConvectionOperator::classify_hybrid_faces(
     const FaceFluxField &face_flux, const std::span<const double> face_diffusion_conductances) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     if (scheme_ != ScalarConvectionScheme::Hybrid)
     {
         throw std::invalid_argument("Hybrid face classification requires a Hybrid convection operator.");
@@ -258,7 +259,7 @@ void ScalarConvectionOperator::compute_flux_balance(ConstCellScalarView field,
                                                     const FaceFluxField &face_flux, CellScalarView flux_balance,
                                                     const std::span<const double> face_diffusion_conductances) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     const Index cell_count{mesh.cell_count()};
 
     if (scheme_ == ScalarConvectionScheme::LinearUpwind)
@@ -430,7 +431,7 @@ void ScalarConvectionOperator::compute_barth_jespersen_limiter(ConstCellScalarVi
                                                                const CellVectorField &gradient,
                                                                const std::span<double> limiter_coefficients) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     const auto cell_offsets{mesh.cell_node_offsets()};
     const auto cell_faces{mesh.cell_faces()};
     const auto face_adjacencies{mesh.face_adjacencies()};
@@ -505,7 +506,7 @@ void ScalarConvectionOperator::compute_flux_balance(ConstCellScalarView field,
                                                     const FaceFluxField &face_flux, const CellVectorField &gradient,
                                                     CellScalarView flux_balance) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     if (scheme_ != ScalarConvectionScheme::LinearUpwind)
     {
         throw std::invalid_argument("Gradient-aware convection flux balance requires a LinearUpwind operator.");
@@ -603,7 +604,7 @@ void ScalarConvectionOperator::compute_flux_balance(ConstCellScalarView field,
                                                     const std::span<double> limiter_workspace,
                                                     CellScalarView flux_balance) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     if (scheme_ != ScalarConvectionScheme::LinearUpwind)
     {
         throw std::invalid_argument("Gradient-aware convection flux balance requires a LinearUpwind operator.");
@@ -711,7 +712,7 @@ void ScalarConvectionOperator::add_matrix_contributions(const ScalarBoundaryCond
                                                         const FaceFluxField &face_flux, ScalarLinearSystem &system,
                                                         const std::span<const double> face_diffusion_conductances) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     validate_boundary_condition_count(mesh, boundary_conditions);
     validate_face_flux_count(mesh, face_flux);
     validate_hybrid_conductance_count(mesh, scheme_, face_diffusion_conductances);
@@ -837,7 +838,7 @@ void ScalarConvectionOperator::add_boundary_rhs(const ScalarBoundaryConditions &
                                                 const FaceFluxField &face_flux, const std::span<double> rhs,
                                                 const std::span<const double> face_diffusion_conductances) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     validate_boundary_condition_count(mesh, boundary_conditions);
     validate_face_flux_count(mesh, face_flux);
     validate_rhs_size(mesh, rhs);
@@ -948,7 +949,7 @@ void ScalarConvectionOperator::add_deferred_correction_rhs(const CellVectorField
                                                            const FaceFluxField &face_flux,
                                                            const std::span<double> rhs) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     if (scheme_ != ScalarConvectionScheme::LinearUpwind)
     {
         return;
@@ -973,7 +974,7 @@ void ScalarConvectionOperator::add_linear_upwind_deferred_correction(const CellV
                                                                      const std::span<const double> limiter_coefficients,
                                                                      const std::span<double> rhs) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     const auto face_adjacencies{mesh.face_adjacencies()};
     const auto cell_centers{mesh.cell_centers()};
     const auto face_centers{mesh.face_centers()};
@@ -1013,7 +1014,7 @@ void ScalarConvectionOperator::add_deferred_correction_rhs(
     ConstCellScalarView field, const ScalarBoundaryConditions &boundary_conditions, const CellVectorField &gradient,
     const FaceFluxField &face_flux, const std::span<double> limiter_workspace, const std::span<double> rhs) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     if (scheme_ != ScalarConvectionScheme::LinearUpwind)
     {
         return;

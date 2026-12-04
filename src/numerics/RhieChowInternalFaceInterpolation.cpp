@@ -54,9 +54,10 @@ double dot(const Vector2 &first, const Vector2 &second) noexcept
 
 } // namespace
 
-RhieChowInternalFaceInterpolation::RhieChowInternalFaceInterpolation(const Mesh &mesh, const double density)
-    : mesh_(&mesh), density_(density)
+RhieChowInternalFaceInterpolation::RhieChowInternalFaceInterpolation(BorrowedMesh mesh_ref, const double density)
+    : mesh_(mesh_ref), density_(density)
 {
+    const Mesh &mesh{mesh_ref.get()};
     if (!std::isfinite(density_) || !(density_ > 0.0))
     {
         throw std::invalid_argument("Rhie-Chow density must be finite and strictly positive.");
@@ -109,7 +110,7 @@ void RhieChowInternalFaceInterpolation::update_internal_faces(
     const FaceFluxField &previous_mass_flux, const double momentum_relaxation_factor, FaceFluxField &mass_flux,
     FacePressureResponseField &face_pressure_response) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     const Index cell_count{mesh.cell_count()};
     const Index face_count{mesh.face_count()};
 

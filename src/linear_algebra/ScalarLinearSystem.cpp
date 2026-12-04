@@ -10,9 +10,9 @@
 namespace cfd
 {
 
-ScalarLinearSystem::ScalarLinearSystem(const Mesh &mesh)
-    : mesh_(&mesh), diagonal_(mesh.cell_count()), owner_neighbor_coefficients_(mesh.face_count()),
-      neighbor_owner_coefficients_(mesh.face_count()), rhs_(mesh.cell_count())
+ScalarLinearSystem::ScalarLinearSystem(BorrowedMesh mesh_ref)
+    : mesh_(mesh_ref), diagonal_(mesh_ref.get().cell_count()), owner_neighbor_coefficients_(mesh_ref.get().face_count()),
+      neighbor_owner_coefficients_(mesh_ref.get().face_count()), rhs_(mesh_ref.get().cell_count())
 {
 }
 
@@ -26,9 +26,9 @@ Index ScalarLinearSystem::face_count() const noexcept
     return owner_neighbor_coefficients_.size();
 }
 
-const Mesh &ScalarLinearSystem::mesh() const noexcept
+const Mesh &ScalarLinearSystem::mesh() const
 {
-    return *mesh_;
+    return mesh_.get();
 }
 
 std::span<double> ScalarLinearSystem::diagonal() noexcept
@@ -91,7 +91,7 @@ void ScalarLinearSystem::clear() noexcept
 
 void ScalarLinearSystem::apply_matrix(const std::span<const double> input, const std::span<double> output) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     if (input.size() != cell_count())
     {
         throw std::invalid_argument("Scalar linear system input size must match its cell count.");

@@ -43,8 +43,8 @@ void validate_positive_finite_response(const double response, const Index face_i
 
 } // namespace
 
-IncompressiblePressureVelocityCorrection::IncompressiblePressureVelocityCorrection(const Mesh &mesh) noexcept
-    : mesh_(&mesh)
+IncompressiblePressureVelocityCorrection::IncompressiblePressureVelocityCorrection(BorrowedMesh mesh_ref) noexcept
+    : mesh_(mesh_ref)
 {
 }
 
@@ -52,7 +52,7 @@ void IncompressiblePressureVelocityCorrection::correct_face_mass_flux(
     const CellScalarField &pressure_correction, const PressureCorrectionBoundaryConditions &boundary_conditions,
     const FacePressureResponseField &face_pressure_response, FaceFluxField &mass_flux) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     const Index cell_count{mesh.cell_count()};
     const Index face_count{mesh.face_count()};
     if (pressure_correction.size() != cell_count)
@@ -171,7 +171,7 @@ void IncompressiblePressureVelocityCorrection::correct_pressure(const CellScalar
                                                                 const double pressure_relaxation_factor,
                                                                 CellScalarField &pressure) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     const Index cell_count{mesh.cell_count()};
     if (pressure_correction.size() != cell_count || pressure.size() != cell_count)
     {
@@ -219,7 +219,7 @@ void IncompressiblePressureVelocityCorrection::correct_velocity(const CellVector
                                                                 const CellMomentumPressureResponse &momentum_response,
                                                                 CellVelocityField &velocity) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     const Index cell_count{mesh.cell_count()};
     if (pressure_correction_gradient.size() != cell_count)
     {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 #include "cfd/field/CellScalarView.hpp"
 
 #include "cfd/mesh/Types.hpp"
@@ -77,14 +79,14 @@ class ScalarConvectionOperator
     /// Constructs the historical FirstOrderUpwind operator for a fixed Mesh.
     ///
     /// This overload performs no allocation or geometry preprocessing.
-    explicit ScalarConvectionOperator(const Mesh &mesh) noexcept;
+    explicit ScalarConvectionOperator(BorrowedMesh mesh) noexcept;
 
     /// Constructs an operator with an explicitly selected interpolation scheme.
     ///
     /// @throws std::invalid_argument If the scheme/limiter combination is unsupported.
     /// @throws std::runtime_error If Linear or Hybrid interpolation encounters
     ///         unusable internal-face geometry.
-    ScalarConvectionOperator(const Mesh &mesh, ScalarConvectionScheme scheme,
+    ScalarConvectionOperator(BorrowedMesh mesh, ScalarConvectionScheme scheme,
                              ScalarConvectionLimiter limiter = ScalarConvectionLimiter::None);
 
     ScalarConvectionOperator(const ScalarConvectionOperator &) = delete;
@@ -211,7 +213,7 @@ class ScalarConvectionOperator
                                                std::span<const double> limiter_coefficients,
                                                std::span<double> rhs) const;
 
-    const Mesh *mesh_;
+    BorrowedMesh mesh_;
     ScalarConvectionScheme scheme_;
     ScalarConvectionLimiter limiter_;
     std::vector<double> internal_face_interpolation_weights_;

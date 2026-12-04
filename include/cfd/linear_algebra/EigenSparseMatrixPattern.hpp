@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 #include "cfd/mesh/Types.hpp"
 
 #include <Eigen/SparseCore>
@@ -28,7 +30,7 @@ class EigenSparseMatrixPattern
 
     /// Builds the pattern once from validated Mesh topology.
     /// @throws std::invalid_argument If dimensions or entries exceed Eigen's index ranges.
-    explicit EigenSparseMatrixPattern(const Mesh &mesh);
+    explicit EigenSparseMatrixPattern(BorrowedMesh mesh);
 
     EigenSparseMatrixPattern(const EigenSparseMatrixPattern &) = delete;
     EigenSparseMatrixPattern &operator=(const EigenSparseMatrixPattern &) = delete;
@@ -58,8 +60,7 @@ class EigenSparseMatrixPattern
     void initialize_matrix(SparseMatrix &matrix) const;
     void update_values(const ScalarLinearSystem &system, SparseMatrix &matrix) const noexcept;
 
-    const Mesh *mesh_;
-    const FaceAdjacency *face_adjacencies_;
+    BorrowedMesh mesh_;
     Index cell_count_;
     Index face_count_;
     std::vector<StorageIndex> column_offsets_;

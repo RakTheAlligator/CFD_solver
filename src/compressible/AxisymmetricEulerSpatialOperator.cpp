@@ -107,12 +107,13 @@ void add_flux(ConservativeField &residual, const Index cell, const EulerFlux &fl
 
 } // namespace
 
-AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(const Mesh &mesh, CaloricallyPerfectGas gas,
+AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(BorrowedMesh mesh_ref, CaloricallyPerfectGas gas,
                                                                    EulerBoundaryConditions conditions)
-    : mesh_(&mesh), geometry_(mesh), gas_(gas), boundary_conditions_(std::move(conditions)),
-      residual_(mesh.cell_count()), wave_sums_(mesh.cell_count()),
-      face_areas_(mesh.face_count()), boundary_group_areas_(mesh.boundary_groups().size())
+    : mesh_(mesh_ref), geometry_(mesh_ref), gas_(gas), boundary_conditions_(std::move(conditions)),
+      residual_(mesh_ref.get().cell_count()), wave_sums_(mesh_ref.get().cell_count()),
+      face_areas_(mesh_ref.get().face_count()), boundary_group_areas_(mesh_ref.get().boundary_groups().size())
 {
+    const Mesh &mesh{mesh_ref.get()};
     validate_boundary_geometry(mesh, boundary_conditions_);
     for (Index face = 0; face < mesh.face_count(); ++face)
     {
@@ -150,7 +151,7 @@ void AxisymmetricEulerSpatialOperator::validate_boundary_state(const Mesh &mesh,
 
 EulerFieldSummary AxisymmetricEulerSpatialOperator::summarize(const ConservativeField &field) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     if (field.size() != mesh.cell_count())
         throw std::invalid_argument("Euler field cardinality must match Mesh cells.");
     EulerFieldSummary summary;
@@ -177,7 +178,7 @@ EulerFieldSummary AxisymmetricEulerSpatialOperator::summarize(const Conservative
 
 void AxisymmetricEulerSpatialOperator::assemble(const ConservativeField &field, double *boundary_seconds)
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     if (field.size() != mesh.cell_count())
         throw std::invalid_argument("Euler field cardinality must match Mesh cells.");
     std::fill(wave_sums_.begin(), wave_sums_.end(), 0.0);

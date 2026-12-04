@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 #include "cfd/field/CellScalarView.hpp"
 
 #include "cfd/math/Point2.hpp"
@@ -39,7 +41,7 @@ class CellFieldTransfer
     /// Builds a fixed geometric mapping; the spatial search storage is then released.
     /// @throws std::invalid_argument If either mesh has no cells.
     /// @throws std::runtime_error If a target center is not covered by the source mesh.
-    CellFieldTransfer(const Mesh &source_mesh, const Mesh &target_mesh);
+    CellFieldTransfer(BorrowedMesh source_mesh, BorrowedMesh target_mesh);
 
     CellFieldTransfer(const CellFieldTransfer &) = delete;
     CellFieldTransfer &operator=(const CellFieldTransfer &) = delete;
@@ -78,11 +80,8 @@ class CellFieldTransfer
 
     void validate_fields(ConstCellScalarView source, ConstCellScalarView target) const;
 
-    const Mesh *source_mesh_;
-    const Mesh *target_mesh_;
-    const Point2 *source_centers_;
-    const Point2 *target_centers_;
-    Index source_cell_count_;
+    BorrowedMesh source_mesh_;
+    BorrowedMesh target_mesh_;
     std::vector<Entry> entries_;
 };
 

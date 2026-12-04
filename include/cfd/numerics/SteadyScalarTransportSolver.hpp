@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 #include "cfd/field/CellScalarField.hpp"
 #include "cfd/field/CellVectorField.hpp"
 #include "cfd/linear_algebra/EigenBiCGSTABSolver.hpp"
@@ -44,7 +46,7 @@ class SteadyScalarTransportSolver
     /// @throws std::invalid_argument If options, coefficient or scheme/limiter
     ///         selection are invalid.
     /// @throws std::runtime_error If composed operators reject face geometry.
-    SteadyScalarTransportSolver(const Mesh &mesh, double diffusion_coefficient,
+    SteadyScalarTransportSolver(BorrowedMesh mesh, double diffusion_coefficient,
                                 ScalarConvectionScheme scheme = ScalarConvectionScheme::FirstOrderUpwind,
                                 ScalarConvectionLimiter limiter = ScalarConvectionLimiter::None,
                                 SteadyScalarTransportOptions options = {});
@@ -75,7 +77,7 @@ class SteadyScalarTransportSolver
                                       const ScalarBoundaryConditions &boundary_conditions, CellScalarField &field);
 
   private:
-    const Mesh *mesh_;
+    BorrowedMesh mesh_;
     SteadyScalarTransportOptions options_;
     ScalarTransportAssembler assembler_;
     ScalarLinearSystem system_;

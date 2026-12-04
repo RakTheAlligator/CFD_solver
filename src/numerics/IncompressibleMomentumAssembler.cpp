@@ -73,13 +73,13 @@ void apply_equation_relaxation(ConstCellScalarView previous_field, const double 
 
 } // namespace
 
-IncompressibleMomentumAssembler::IncompressibleMomentumAssembler(const Mesh &mesh, const double dynamic_viscosity,
+IncompressibleMomentumAssembler::IncompressibleMomentumAssembler(BorrowedMesh mesh_ref, const double dynamic_viscosity,
                                                                  const ScalarConvectionScheme convection_scheme,
                                                                  const ScalarConvectionLimiter convection_limiter)
-    : mesh_(&mesh), diffusion_(mesh, dynamic_viscosity),
-      convection_(mesh, convection_scheme, convection_limiter),
+    : mesh_(mesh_ref), diffusion_(mesh_ref, dynamic_viscosity),
+      convection_(mesh_ref, convection_scheme, convection_limiter),
       linear_upwind_limiter_workspace_(
-          convection_limiter == ScalarConvectionLimiter::BarthJespersen ? mesh.cell_count() : 0)
+          convection_limiter == ScalarConvectionLimiter::BarthJespersen ? mesh_ref.get().cell_count() : 0)
 {
 }
 
@@ -91,7 +91,7 @@ void IncompressibleMomentumAssembler::assemble(const CellVelocityField &previous
                                                const FaceFluxField &mass_flux, const double relaxation_factor,
                                                ScalarLinearSystem &u_system, ScalarLinearSystem &v_system)
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     validate_cell_field_cardinalities(mesh, previous_velocity, u_gradient, v_gradient, pressure_gradient);
     if (mass_flux.size() != mesh.face_count())
     {

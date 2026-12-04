@@ -109,10 +109,11 @@ struct RpaSectionSample
 class RpaFaceSection
 {
   public:
-    RpaFaceSection(const Mesh &mesh, const AxisymmetricGeometry &geometry, const std::span<const double> regions,
+    RpaFaceSection(BorrowedMesh mesh_ref, const AxisymmetricGeometry &geometry, const std::span<const double> regions,
                    const double x, const double radius)
-        : mesh_(&mesh)
+        : mesh_(mesh_ref)
     {
+        const Mesh &mesh{mesh_.get()};
         if (&geometry.mesh() != &mesh || regions.size() != mesh.cell_count() || !std::isfinite(x) ||
             !std::isfinite(radius) || !(radius > 0))
             throw std::invalid_argument("Invalid RPA face-section geometry/cardinality.");
@@ -162,7 +163,7 @@ class RpaFaceSection
                                           const CaloricallyPerfectGas &gas,
                                           const EulerBoundaryConditions &conditions) const
     {
-        if (&mesh != mesh_ || field.size() != mesh.cell_count() || conditions.size() != mesh.boundary_groups().size())
+        if (!mesh_.matches(mesh) || field.size() != mesh.cell_count() || conditions.size() != mesh.boundary_groups().size())
             throw std::invalid_argument("RPA section requires its original Mesh and matching field/BC cardinalities.");
         RpaSectionSample result;
         for (const auto &entry : faces_)
@@ -211,7 +212,7 @@ class RpaFaceSection
         double area;
     };
 
-    const Mesh *mesh_; ///< Non-owning; the original Mesh must outlive this diagnostic.
+    BorrowedMesh mesh_;
     std::vector<Entry> faces_;
 };
 } // namespace cfd::verification

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 #include "cfd/mesh/Types.hpp"
 
 #include <span>
@@ -17,14 +19,15 @@ class Mesh;
 /// unused. Matrix-vector products obtain owner/neighbor addressing directly
 /// from the referenced Mesh.
 ///
-/// @note The Mesh is not owned and must outlive this system.
+/// @note The Mesh is borrowed. Operations using its topology reject a moved,
+///       replaced or destroyed Mesh.
 /// @note Spans returned by this class do not own their data and must not outlive
 ///       the ScalarLinearSystem storage from which they were obtained.
 class ScalarLinearSystem
 {
   public:
     /// Constructs a zero-initialized system matching a fixed Mesh.
-    explicit ScalarLinearSystem(const Mesh &mesh);
+    explicit ScalarLinearSystem(BorrowedMesh mesh);
 
     ScalarLinearSystem(const ScalarLinearSystem &) = delete;
     ScalarLinearSystem &operator=(const ScalarLinearSystem &) = delete;
@@ -41,7 +44,7 @@ class ScalarLinearSystem
     Index face_count() const noexcept;
 
     [[nodiscard]]
-    const Mesh &mesh() const noexcept;
+    const Mesh &mesh() const;
 
     [[nodiscard]]
     std::span<double> diagonal() noexcept;
@@ -87,7 +90,7 @@ class ScalarLinearSystem
     void apply_matrix(std::span<const double> input, std::span<double> output) const;
 
   private:
-    const Mesh *mesh_;
+    BorrowedMesh mesh_;
     std::vector<double> diagonal_;
     std::vector<double> owner_neighbor_coefficients_;
     std::vector<double> neighbor_owner_coefficients_;

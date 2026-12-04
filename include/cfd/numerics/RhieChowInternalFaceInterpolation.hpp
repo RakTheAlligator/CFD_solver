@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 #include <vector>
 
 namespace cfd
@@ -30,7 +32,7 @@ class RhieChowInternalFaceInterpolation
     /// @throws std::invalid_argument If `density` is not finite and strictly
     ///         positive.
     /// @throws std::runtime_error If an internal face has unusable geometry.
-    RhieChowInternalFaceInterpolation(const Mesh &mesh, double density);
+    RhieChowInternalFaceInterpolation(BorrowedMesh mesh, double density);
 
     RhieChowInternalFaceInterpolation(const RhieChowInternalFaceInterpolation &) = delete;
     RhieChowInternalFaceInterpolation &operator=(const RhieChowInternalFaceInterpolation &) = delete;
@@ -76,7 +78,7 @@ class RhieChowInternalFaceInterpolation
         double inverse_area_dot_displacement{};
     };
 
-    const Mesh *mesh_;
+    BorrowedMesh mesh_;
     double density_;
     std::vector<InternalFaceGeometry> internal_face_geometry_;
 };

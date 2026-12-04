@@ -37,18 +37,18 @@ void validate_inputs(const Mesh &mesh, const ScalarBoundaryConditions &boundary_
 
 } // namespace
 
-ScalarTransportAssembler::ScalarTransportAssembler(const Mesh &mesh, const double diffusion_coefficient,
+ScalarTransportAssembler::ScalarTransportAssembler(BorrowedMesh mesh_ref, const double diffusion_coefficient,
                                                    const ScalarConvectionScheme scheme,
                                                    const ScalarConvectionLimiter limiter)
-    : mesh_(&mesh), diffusion_(mesh, diffusion_coefficient), convection_(mesh, scheme, limiter),
-      limiter_workspace_(limiter == ScalarConvectionLimiter::BarthJespersen ? mesh.cell_count() : 0)
+    : mesh_(mesh_ref), diffusion_(mesh_ref, diffusion_coefficient), convection_(mesh_ref, scheme, limiter),
+      limiter_workspace_(limiter == ScalarConvectionLimiter::BarthJespersen ? mesh_ref.get().cell_count() : 0)
 {
 }
 
 void ScalarTransportAssembler::assemble_matrix(const ScalarBoundaryConditions &boundary_conditions,
                                                const FaceFluxField &face_flux, ScalarLinearSystem &system) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     validate_inputs(mesh, boundary_conditions, face_flux, system);
     system.clear_matrix();
     diffusion_.add_matrix_contributions(boundary_conditions, system);
@@ -60,7 +60,7 @@ void ScalarTransportAssembler::assemble_rhs(ConstCellScalarView previous_field, 
                                             const ScalarBoundaryConditions &boundary_conditions,
                                             const FaceFluxField &face_flux, ScalarLinearSystem &system)
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     validate_inputs(mesh, boundary_conditions, face_flux, system);
     if (previous_field.size() != mesh.cell_count() || gradient.size() != mesh.cell_count())
     {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 #include "cfd/math/Vector2.hpp"
 
 #include <span>
@@ -34,7 +36,7 @@ class AxisymmetricGeometry
     ///         negative, a volume or source coefficient is not finite positive,
     ///         a face metric is invalid, or a cell integral identity fails.
     ///         Zero face area is allowed only when both endpoints lie on r=0.
-    explicit AxisymmetricGeometry(const Mesh &mesh);
+    explicit AxisymmetricGeometry(BorrowedMesh mesh);
 
     AxisymmetricGeometry(const AxisymmetricGeometry &) = delete;
     AxisymmetricGeometry &operator=(const AxisymmetricGeometry &) = delete;
@@ -43,9 +45,9 @@ class AxisymmetricGeometry
     ~AxisymmetricGeometry() = default;
 
     [[nodiscard]]
-    const Mesh &mesh() const noexcept
+    const Mesh &mesh() const
     {
-        return *mesh_;
+        return mesh_.get();
     }
 
     /// Full-revolution cell volumes in cubic metres, finite and positive.
@@ -73,7 +75,7 @@ class AxisymmetricGeometry
     }
 
   private:
-    const Mesh *mesh_;
+    BorrowedMesh mesh_;
     std::vector<double> cell_volumes_;
     std::vector<Vector2> face_area_vectors_;
     std::vector<double> cell_radial_source_coefficients_;

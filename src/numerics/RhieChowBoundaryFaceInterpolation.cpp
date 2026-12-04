@@ -52,8 +52,8 @@ double dot(const Vector2 &first, const Vector2 &second) noexcept
 
 } // namespace
 
-RhieChowBoundaryFaceInterpolation::RhieChowBoundaryFaceInterpolation(const Mesh &mesh, const double density)
-    : mesh_(&mesh), density_(density)
+RhieChowBoundaryFaceInterpolation::RhieChowBoundaryFaceInterpolation(BorrowedMesh mesh_ref, const double density)
+    : mesh_(mesh_ref), density_(density)
 {
     if (!std::isfinite(density_) || !(density_ > 0.0))
     {
@@ -80,7 +80,7 @@ void RhieChowBoundaryFaceInterpolation::update_fixed_pressure_boundaries(
     const FaceFluxField &previous_mass_flux, const double momentum_relaxation_factor, FaceFluxField &mass_flux,
     FacePressureResponseField &face_pressure_response) const
 {
-    const Mesh &mesh{*mesh_};
+    const Mesh &mesh{mesh_.get()};
     const Index cell_count{mesh.cell_count()};
     const Index face_count{mesh.face_count()};
     const Index boundary_count{mesh.boundary_groups().size()};

@@ -349,12 +349,12 @@ void test_rejects_replaced_source_and_target_meshes()
     auto replacement_source{cfd::build_mesh(make_grid(source_coordinates, source_coordinates))};
     source.mesh = std::move(replacement_source.mesh);
     require_throws_with_message<std::invalid_argument>([&] { first.apply_piecewise_constant(input, output); },
-                                                       "unchanged", "Replaced source mesh reused a stale mapping.");
+                                                       "borrowed Mesh", "Replaced source mesh reused a stale mapping.");
     const cfd::CellFieldTransfer second{source.mesh, target.mesh};
     auto replacement_target{cfd::build_mesh(make_grid(target_x, target_y))};
     target.mesh = std::move(replacement_target.mesh);
     require_throws_with_message<std::invalid_argument>([&] { second.apply_piecewise_constant(input, output); },
-                                                       "unchanged", "Replaced target mesh reused a stale mapping.");
+                                                       "borrowed Mesh", "Replaced target mesh reused a stale mapping.");
 }
 
 } // namespace

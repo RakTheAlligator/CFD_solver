@@ -65,10 +65,11 @@ void validate_cell_identities(const Mesh &mesh, const std::span<const Vector2> f
 
 } // namespace
 
-AxisymmetricGeometry::AxisymmetricGeometry(const Mesh &mesh)
-    : mesh_(&mesh), cell_volumes_(mesh.cell_count()), face_area_vectors_(mesh.face_count()),
-      cell_radial_source_coefficients_(mesh.cell_count())
+AxisymmetricGeometry::AxisymmetricGeometry(BorrowedMesh mesh_ref)
+    : mesh_(mesh_ref), cell_volumes_(mesh_ref.get().cell_count()), face_area_vectors_(mesh_ref.get().face_count()),
+      cell_radial_source_coefficients_(mesh_ref.get().cell_count())
 {
+    const Mesh &mesh{mesh_ref.get()};
     constexpr double two_pi{2.0 * std::numbers::pi};
     for (Index node = 0; node < mesh.node_count(); ++node)
     {

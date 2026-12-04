@@ -76,11 +76,11 @@ bool candidate_boundaries_compatible(const detail::AxisymmetricEulerSpatialOpera
 
 } // namespace
 
-AxisymmetricEulerSolver::AxisymmetricEulerSolver(const Mesh &mesh, const ConservativeField &initial_state,
+AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const ConservativeField &initial_state,
                                                  CaloricallyPerfectGas gas, EulerBoundaryConditions boundary_conditions,
                                                  AxisymmetricEulerOptions options)
-    : spatial_(mesh, gas, std::move(boundary_conditions)), options_(options),
-      states_{ConservativeField{initial_state}, ConservativeField{mesh.cell_count()}}
+    : spatial_(mesh_ref, gas, std::move(boundary_conditions)), options_(options),
+      states_{ConservativeField{initial_state}, ConservativeField{mesh_ref.get().cell_count()}}
 {
     validate_options(options_);
     const auto summary{spatial_.summarize(state())};
@@ -97,10 +97,10 @@ AxisymmetricEulerRestartState AxisymmetricEulerSolver::restart_state() const
     return {ConservativeField{state()}, result_};
 }
 
-AxisymmetricEulerSolver::AxisymmetricEulerSolver(const Mesh &mesh, const AxisymmetricEulerRestartState &restart,
+AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const AxisymmetricEulerRestartState &restart,
                                                  CaloricallyPerfectGas gas, EulerBoundaryConditions conditions,
                                                  AxisymmetricEulerOptions options)
-    : AxisymmetricEulerSolver(mesh, restart.conservative, gas, std::move(conditions), options)
+    : AxisymmetricEulerSolver(mesh_ref, restart.conservative, gas, std::move(conditions), options)
 {
     const auto &d{restart.diagnostics};
     for (const double value :
@@ -124,6 +124,7 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(const Mesh &mesh, const Axisymm
 
 void AxisymmetricEulerSolver::prepare_spatial_residual()
 {
+    static_cast<void>(spatial_.mesh());
     if (!spatial_residual_ready_)
     {
         const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};

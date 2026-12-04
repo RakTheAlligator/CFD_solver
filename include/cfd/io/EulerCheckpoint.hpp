@@ -13,7 +13,7 @@ namespace cfd
 /// physical model, CFL, retry policy and convergence criteria must match exactly.
 struct EulerCheckpointConfiguration
 {
-    std::reference_wrapper<const Mesh> mesh;
+    BorrowedMesh mesh;
     CaloricallyPerfectGas gas;
     std::reference_wrapper<const EulerBoundaryConditions> boundaries;
     AxisymmetricEulerOptions solver;

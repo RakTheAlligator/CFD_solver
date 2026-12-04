@@ -29,10 +29,10 @@ void require_finite(const std::span<const double> values, const char *message)
 
 } // namespace
 
-EigenSparseMatrixPattern::EigenSparseMatrixPattern(const Mesh &mesh)
-    : mesh_(&mesh), face_adjacencies_(mesh.face_adjacencies().data()), cell_count_(mesh.cell_count()),
-      face_count_(mesh.face_count())
+EigenSparseMatrixPattern::EigenSparseMatrixPattern(BorrowedMesh mesh_ref)
+    : mesh_(mesh_ref), cell_count_(mesh_ref.get().cell_count()), face_count_(mesh_ref.get().face_count())
 {
+    const Mesh &mesh{mesh_ref.get()};
     if (!std::in_range<Eigen::Index>(cell_count_))
     {
         throw std::invalid_argument("Scalar linear system cardinality exceeds the Eigen index range.");
@@ -102,10 +102,7 @@ EigenSparseMatrixPattern::EigenSparseMatrixPattern(const Mesh &mesh)
 
 bool EigenSparseMatrixPattern::matches(const Mesh &mesh) const noexcept
 {
-    // Mesh exposes read-only topology. Also detect replacement/move of its storage
-    // without hashing the connectivity on every preparation.
-    return &mesh == mesh_ && mesh.cell_count() == cell_count_ && mesh.face_count() == face_count_ &&
-           mesh.face_adjacencies().data() == face_adjacencies_;
+    return mesh_.matches(mesh);
 }
 
 void EigenSparseMatrixPattern::validate_system(const ScalarLinearSystem &system) const

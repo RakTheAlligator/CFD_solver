@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 #include "cfd/compressible/EulerBoundaryConditions.hpp"
 #include "cfd/compressible/EulerDiagnostics.hpp"
 #include "cfd/geometry/AxisymmetricGeometry.hpp"
@@ -24,7 +26,7 @@ struct EulerFieldSummary
 class AxisymmetricEulerSpatialOperator
 {
   public:
-    AxisymmetricEulerSpatialOperator(const Mesh &mesh, CaloricallyPerfectGas gas, EulerBoundaryConditions conditions);
+    AxisymmetricEulerSpatialOperator(BorrowedMesh mesh, CaloricallyPerfectGas gas, EulerBoundaryConditions conditions);
 
     void assemble(const ConservativeField &field, double *boundary_seconds = nullptr);
     [[nodiscard]] EulerFieldSummary summarize(const ConservativeField &field) const;
@@ -40,7 +42,7 @@ class AxisymmetricEulerSpatialOperator
 
     [[nodiscard]] const Mesh &mesh() const
     {
-        return *mesh_;
+        return mesh_.get();
     }
 
     [[nodiscard]] const AxisymmetricGeometry &geometry() const noexcept
@@ -79,7 +81,7 @@ class AxisymmetricEulerSpatialOperator
     }
 
   private:
-    const Mesh *mesh_;
+    BorrowedMesh mesh_;
     AxisymmetricGeometry geometry_;
     CaloricallyPerfectGas gas_;
     EulerBoundaryConditions boundary_conditions_;

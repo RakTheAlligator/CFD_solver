@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 #include "cfd/field/CellScalarView.hpp"
 
 #include "cfd/math/Vector2.hpp"
@@ -44,7 +46,7 @@ class ScalarDiffusionOperator
     /// @throws std::runtime_error If the mesh geometry is numerically
     ///         degenerate or an internal-face supporting line does not
     ///         intersect the owner-neighbor segment.
-    ScalarDiffusionOperator(const Mesh &mesh, double diffusivity);
+    ScalarDiffusionOperator(BorrowedMesh mesh, double diffusivity);
 
     ScalarDiffusionOperator(const ScalarDiffusionOperator &) = delete;
     ScalarDiffusionOperator &operator=(const ScalarDiffusionOperator &) = delete;
@@ -114,7 +116,7 @@ class ScalarDiffusionOperator
         double neighbor_gradient_weight{};
     };
 
-    const Mesh *mesh_;
+    BorrowedMesh mesh_;
     double diffusivity_;
     std::vector<double> face_primary_coefficients_;
     std::vector<FaceData> face_data_;

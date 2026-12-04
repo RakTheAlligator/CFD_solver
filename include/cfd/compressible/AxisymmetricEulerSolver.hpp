@@ -70,13 +70,13 @@ class AxisymmetricEulerSolver
   public:
     /// @throws std::invalid_argument For invalid options, cardinality or BC geometry.
     /// @throws std::runtime_error For invalid geometry or inadmissible initial gas states.
-    AxisymmetricEulerSolver(const Mesh &mesh, const ConservativeField &initial_state, CaloricallyPerfectGas gas,
+    AxisymmetricEulerSolver(BorrowedMesh mesh, const ConservativeField &initial_state, CaloricallyPerfectGas gas,
                             EulerBoundaryConditions boundary_conditions, AxisymmetricEulerOptions options = {});
 
     /// Restores a validated accepted state; scratch is recomputed, timing counters restart at zero.
     /// Mesh/EOS/BC compatibility across files belongs to the checkpoint reader.
     /// @throws std::invalid_argument For inconsistent times, counters or diagnostics.
-    AxisymmetricEulerSolver(const Mesh &mesh, const AxisymmetricEulerRestartState &restart, CaloricallyPerfectGas gas,
+    AxisymmetricEulerSolver(BorrowedMesh mesh, const AxisymmetricEulerRestartState &restart, CaloricallyPerfectGas gas,
                             EulerBoundaryConditions boundary_conditions, AxisymmetricEulerOptions options = {});
 
     /// Deep copy of conservative storage, only when explicitly requested (e.g. checkpoint).

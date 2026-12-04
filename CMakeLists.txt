@@ -83,6 +83,7 @@ add_library(
     src/linear_algebra/EigenSparseMatrixPattern.cpp
     src/linear_algebra/ScalarLinearSystem.cpp
 
+    src/mesh/BorrowedMesh.cpp
     src/mesh/MeshBuilder.cpp
     src/mesh/MeshStatistics.cpp
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 namespace cfd
 {
 
@@ -30,7 +32,7 @@ class RhieChowBoundaryFaceInterpolation
     ///
     /// @throws std::invalid_argument If `density` is not finite and strictly
     ///         positive.
-    RhieChowBoundaryFaceInterpolation(const Mesh &mesh, double density);
+    RhieChowBoundaryFaceInterpolation(BorrowedMesh mesh, double density);
 
     RhieChowBoundaryFaceInterpolation(const RhieChowBoundaryFaceInterpolation &) = delete;
     RhieChowBoundaryFaceInterpolation &operator=(const RhieChowBoundaryFaceInterpolation &) = delete;
@@ -86,7 +88,7 @@ class RhieChowBoundaryFaceInterpolation
         FacePressureResponseField &face_pressure_response) const;
 
   private:
-    const Mesh *mesh_;
+    BorrowedMesh mesh_;
     double density_;
 };
 
