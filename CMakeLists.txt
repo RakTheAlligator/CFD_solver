@@ -347,9 +347,10 @@ if(BUILD_TESTING)
         $<TARGET_FILE:CFD_solver> "${PROJECT_SOURCE_DIR}/cases/poiseuille")
     set_tests_properties(simple_run_output PROPERTIES TIMEOUT 90 LABELS "io;integration")
     add_test(NAME euler_rpa_output COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/EulerRpaOutputTests.py")
+    set_tests_properties(euler_rpa_output PROPERTIES LABELS "io;python")
     add_test(NAME rpa_mesh_topology_report COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/tests/RpaMeshTopologyReportTests.py")
-    set_tests_properties(rpa_mesh_topology_report PROPERTIES TIMEOUT 30)
+    set_tests_properties(rpa_mesh_topology_report PROPERTIES TIMEOUT 30 LABELS "io;python")
     function(cfd_add_test target_name test_name source_file)
         add_executable(
             ${target_name}
@@ -407,6 +408,8 @@ if(BUILD_TESTING)
         cfd_boundary_based_initialization_tests
         PRIVATE ${PROJECT_SOURCE_DIR}/src
     )
+
+    set_tests_properties(incompressible_case_initialization PROPERTIES LABELS "integration")
 
     cfd_add_test(
         cfd_conservative_field_tests
@@ -657,19 +660,20 @@ if(BUILD_TESTING)
             --write-fixtures "${PROJECT_BINARY_DIR}/rpa-test-fixtures"
             COMMAND_ERROR_IS_FATAL ANY)
         cfd_add_test(cfd_rpa_nozzle_tests rpa_nozzle tests/RpaNozzleTests.cpp)
-        set_tests_properties(rpa_nozzle PROPERTIES LABELS "rpa;fast")
+        set_tests_properties(rpa_nozzle PROPERTIES LABELS "rpa;cad;integration")
         add_test(NAME rpa_nozzle_integration COMMAND cfd_rpa_nozzle_tests --integration)
-        set_tests_properties(rpa_nozzle_integration PROPERTIES LABELS "rpa;integration")
+        set_tests_properties(rpa_nozzle_integration PROPERTIES LABELS "rpa;cad;integration")
         option(BUILD_RPA_PARAMETRIC_TESTS "Enable the extended RPA Gmsh parameter matrix in CTest" OFF)
         if(BUILD_RPA_PARAMETRIC_TESTS)
             add_test(NAME rpa_nozzle_parametric COMMAND cfd_rpa_nozzle_tests --parametric)
-            set_tests_properties(rpa_nozzle_parametric PROPERTIES LABELS "rpa;parametric")
+            set_tests_properties(rpa_nozzle_parametric PROPERTIES LABELS "rpa;cad;parametric")
         endif()
         target_include_directories(cfd_rpa_nozzle_tests PRIVATE src/meshing)
         target_compile_definitions(cfd_rpa_nozzle_tests PRIVATE
             CFD_RPA_REFERENCE_DXF="${PROJECT_SOURCE_DIR}/cases/rpaNozzle/constant/geometry/engine.dxf"
             CFD_RPA_TEST_FIXTURES="${PROJECT_BINARY_DIR}/rpa-test-fixtures")
         add_test(NAME rpa_dxf_import COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/RpaDxfImportTests.py")
+        set_tests_properties(rpa_dxf_import PROPERTIES LABELS "rpa;cad")
     else()
         message(WARNING "ezdxf is unavailable in ${Python3_EXECUTABLE}: RPA CAD tests are not enabled. See tools/requirements-cad.txt.")
     endif()

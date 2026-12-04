@@ -100,7 +100,7 @@ In the tested Cartesian Poiseuille grids (64/256/1024 cells), the analytically z
 
 This full check is performed only when the three existing criteria pass. Existing field/system workspace is reused without field-sized allocations. The optional result/callback diagnostics are absent on iterations where no check occurred, rather than retaining a stale residual. Their gradient, assembly and matrix-product costs enter the existing corresponding timing counters. The check does not solve a new system or change relaxation, Rhie-Chow or correction formulas. An inner linear-solver failure remains an error regardless of the absolute allowance.
 
-Eigen separately reports its own estimated relative residual and iteration count for each BiCGSTAB or conjugate-gradient solve. The Eigen values describe the internal iterative linear solve and are not interchangeable with the external momentum residuals.
+The linear wrappers report the Eigen iteration count and explicitly recompute `||b - Ax||₂ / ||b||₂` against the prepared sparse matrix. A nonzero RHS requires both Eigen success and an explicit residual within the requested tolerance. These diagnostics describe the linear solve. The external momentum checks above use the corrected fields and the unrelaxed equations.
 
 ## Continuity and convergence
 

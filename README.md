@@ -180,7 +180,7 @@ Each auxiliary VTU is written immediately after that level converges, before tra
 - provisional and corrected continuity;
 - external x/y momentum-equation residuals;
 - velocity change and the Rhie–Chow flux fixed-point residual (empty when unavailable);
-- Eigen residual estimates and iteration counts for all three linear solves;
+- explicit relative residuals against the prepared Eigen matrices and iteration counts for all three linear solves;
 - maximum pressure correction.
 
 `solution.vtu` contains cell-centered pressure `p`, velocity `U`, and cell mass imbalance, together with the writer's intrinsic cell metadata. Open it directly in ParaView:
@@ -206,7 +206,7 @@ The `Linear` convection scheme is geometry-aware but does not make a boundedness
 
 ## Tests and numerical verification
 
-Run the fast correctness and regression suite with:
+Run the correctness and regression suite with:
 
 ```bash
 ctest --test-dir build --output-on-failure
@@ -225,6 +225,12 @@ cmake --build build-release --parallel
 
 `tests/` contains focused unit and regression tests. `verification/` contains manually run gradient, diffusion, convection-diffusion, momentum, coupled SIMPLE, and performance studies. Numerical verification compares against mathematical reference solutions; physical or experimental validation is not yet claimed.
 
+The default CTest suite includes CAD and initialization integration tests. Use
+`ctest --test-dir build -L integration` to select those tests or
+`ctest --test-dir build -LE integration` for a shorter loop. The `cad` label
+also includes the DXF parser test. The extended RPA parameter matrix is enabled
+separately with `BUILD_RPA_PARAMETRIC_TESTS`.
+
 The `CFD_solver` case runner advances Cartesian incompressible SIMPLE. The
 transient and local pseudo-time axisymmetric Euler drivers are built with
 `BUILD_VERIFICATION=ON`. Their shared spatial operator works over the validated
@@ -238,7 +244,7 @@ in [AxisymmetricEuler.md](docs/AxisymmetricEuler.md),
 ```text
 include/cfd/        Public fields, mesh, I/O, linear algebra, and numerics
 src/                Implementations and the main case runner
-tests/              Fast CTest targets
+tests/              CTest unit, integration, and regression tests
 verification/       Manual numerical-verification and performance drivers
 tools/              Live convergence plotter
 cases/              Supplied Poiseuille and backward-facing-step cases
