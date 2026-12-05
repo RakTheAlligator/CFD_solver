@@ -20,140 +20,56 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build_type:
-          - Debug
-          - Release
+        include:
+          - build_type: Debug
+            quality_command: test-debug
+          - build_type: Release
+            quality_command: test-release
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install dependencies
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes \
-            cmake \
-            g++ \
-            libeigen3-dev \
-            libgmsh-dev \
-            python3-venv
+          sudo apt-get install --yes g++ libeigen3-dev libgmsh-dev unzip wget
 
-      - name: Install CAD dependencies in an isolated Python environment
-        run: |
-          python3 -m venv "${RUNNER_TEMP}/cad-venv"
-          "${RUNNER_TEMP}/cad-venv/bin/python" -m pip install -r tools/requirements-cad.txt
-          echo "CAD_PYTHON=${RUNNER_TEMP}/cad-venv/bin/python" >> "$GITHUB_ENV"
+      - name: Install pinned build and test tools
+        run: bash tools/install-quality-tools.sh build
 
-      - name: Configure
-        run: |
-          cmake \
-            -S . \
-            -B build \
-            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
-            -DBUILD_TESTING=ON \
-            -DPython3_EXECUTABLE="$CAD_PYTHON"
-
-      - name: Require RPA test registration
-        run: |
-          "$CAD_PYTHON" - <<'PY'
-          import json
-          import subprocess
-          import sys
-
-          listing = subprocess.check_output(
-              ["ctest", "--test-dir", "build", "--show-only=json-v1"], text=True)
-          required = {"rpa_nozzle", "rpa_nozzle_integration", "rpa_dxf_import"}
-          enabled = {
-              test["name"] for test in json.loads(listing)["tests"]
-              if not any(p["name"] == "DISABLED" and p["value"]
-                         for p in test.get("properties", []))
-          }
-          missing = required - enabled
-          if missing:
-              sys.exit("Required RPA tests missing or disabled: " + ", ".join(sorted(missing)))
-          print("Required RPA tests registered and enabled: " + ", ".join(sorted(required)))
-          PY
-
-      - name: Build
-        run: |
-          cmake --build build --parallel
-
-      - name: Run tests
-        run: |
-          ctest \
-            --test-dir build \
-            --no-tests=error \
-            --output-on-failure
+      - name: Build and test with GCC
+        run: bash tools/quality.sh ${{ matrix.quality_command }}
 
   sanitizers:
-    name: Address and undefined behavior sanitizers
+    name: ${{ matrix.job_name }}
     runs-on: ubuntu-24.04
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - job_name: Address and undefined behavior sanitizers
+            install_profile: build
+            quality_command: sanitize-gcc
+          - job_name: Address and undefined behavior sanitizers (Clang)
+            install_profile: all
+            quality_command: sanitize
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install dependencies
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes \
-            cmake \
-            g++ \
-            libeigen3-dev \
-            libgmsh-dev \
-            python3-venv
+          sudo apt-get install --yes g++ libeigen3-dev libgmsh-dev unzip wget zstd
 
-      - name: Install CAD dependencies in an isolated Python environment
-        run: |
-          python3 -m venv "${RUNNER_TEMP}/cad-venv"
-          "${RUNNER_TEMP}/cad-venv/bin/python" -m pip install -r tools/requirements-cad.txt
-          echo "CAD_PYTHON=${RUNNER_TEMP}/cad-venv/bin/python" >> "$GITHUB_ENV"
+      - name: Install pinned quality tools
+        run: bash tools/install-quality-tools.sh ${{ matrix.install_profile }}
 
-      - name: Configure
-        run: |
-          cmake \
-            -S . \
-            -B build-sanitizers \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DBUILD_TESTING=ON \
-            -DPython3_EXECUTABLE="$CAD_PYTHON" \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
-            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
-
-      - name: Require RPA test registration
-        run: |
-          "$CAD_PYTHON" - <<'PY'
-          import json
-          import subprocess
-          import sys
-
-          listing = subprocess.check_output(
-              ["ctest", "--test-dir", "build-sanitizers", "--show-only=json-v1"], text=True)
-          required = {"rpa_nozzle", "rpa_nozzle_integration", "rpa_dxf_import"}
-          enabled = {
-              test["name"] for test in json.loads(listing)["tests"]
-              if not any(p["name"] == "DISABLED" and p["value"]
-                         for p in test.get("properties", []))
-          }
-          missing = required - enabled
-          if missing:
-              sys.exit("Required RPA tests missing or disabled: " + ", ".join(sorted(missing)))
-          print("Required RPA tests registered and enabled: " + ", ".join(sorted(required)))
-          PY
-
-      - name: Build
-        run: |
-          cmake --build build-sanitizers --parallel
-
-      - name: Run sanitizer tests
-        env:
-          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: |
-          ctest \
-            --test-dir build-sanitizers \
-            --no-tests=error \
-            --output-on-failure
+      - name: Build and test with sanitizers
+        run: bash tools/quality.sh ${{ matrix.quality_command }}
 
   code-quality:
     name: Code quality
@@ -161,72 +77,21 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install dependencies
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes \
-            clang-format \
-            clang-tidy \
-            cmake \
-            g++ \
-            libeigen3-dev \
-            libgmsh-dev \
-            python3-venv
+          sudo apt-get install --yes g++ libeigen3-dev libgmsh-dev unzip wget zstd
 
-      - name: Install CAD dependencies in an isolated Python environment
-        run: |
-          python3 -m venv "${RUNNER_TEMP}/cad-venv"
-          "${RUNNER_TEMP}/cad-venv/bin/python" -m pip install -r tools/requirements-cad.txt
-          echo "CAD_PYTHON=${RUNNER_TEMP}/cad-venv/bin/python" >> "$GITHUB_ENV"
+      - name: Install pinned quality tools
+        run: bash tools/install-quality-tools.sh
 
       - name: Check formatting
-        run: |
-          find include src tests verification \
-            -type f \
-            \( -name "*.hpp" -o -name "*.cpp" \) \
-            -print0 \
-            | xargs -0 clang-format --dry-run --Werror
+        run: bash tools/check-format.sh
 
-      - name: Configure for clang-tidy
-        run: |
-          cmake \
-            -S . \
-            -B build \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DBUILD_TESTING=ON \
-            -DBUILD_VERIFICATION=ON \
-            -DPython3_EXECUTABLE="$CAD_PYTHON"
-
-      - name: Require RPA test registration
-        run: |
-          "$CAD_PYTHON" - <<'PY'
-          import json
-          import subprocess
-          import sys
-
-          listing = subprocess.check_output(
-              ["ctest", "--test-dir", "build", "--show-only=json-v1"], text=True)
-          required = {"rpa_nozzle", "rpa_nozzle_integration", "rpa_dxf_import"}
-          enabled = {
-              test["name"] for test in json.loads(listing)["tests"]
-              if not any(p["name"] == "DISABLED" and p["value"]
-                         for p in test.get("properties", []))
-          }
-          missing = required - enabled
-          if missing:
-              sys.exit("Required RPA tests missing or disabled: " + ", ".join(sorted(missing)))
-          print("Required RPA tests registered and enabled: " + ", ".join(sorted(required)))
-          PY
+      - name: Check Python syntax
+        run: bash tools/quality.sh python
 
       - name: Run clang-tidy
-        run: |
-          find src tests verification \
-            -type f \
-            -name "*.cpp" \
-            -print0 \
-            | xargs -0 -n1 clang-tidy \
-                -p build \
-                --header-filter="^${GITHUB_WORKSPACE}/(include|src|tests|verification)/" \
-                --warnings-as-errors="*"
+        run: bash tools/quality.sh tidy

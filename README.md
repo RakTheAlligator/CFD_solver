@@ -239,6 +239,19 @@ in [AxisymmetricEuler.md](docs/AxisymmetricEuler.md),
 [AxisymmetricEulerLocalSteady.md](docs/AxisymmetricEulerLocalSteady.md) and
 [AxisymmetricEulerRestart.md](docs/AxisymmetricEulerRestart.md).
 
+## Reproducible quality checks
+
+The local checks and GitHub Actions use the same versioned tools and commands.
+The installer supports Ubuntu 24.04 and 26.04 on x86-64.
+
+```bash
+bash tools/install-quality-tools.sh
+bash tools/check-format.sh
+```
+
+See [Quality tooling](docs/QualityTooling.md) for the other checks, clangd setup,
+and release update instructions.
+
 ## Repository layout
 
 ```text
