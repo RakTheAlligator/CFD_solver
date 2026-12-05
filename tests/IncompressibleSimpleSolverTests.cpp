@@ -944,10 +944,12 @@ void test_rhie_chow_residual_is_measured_before_flux_relaxation()
     const OneIterationFluxResult relaxed_flux{
         run_one_iteration_with_flux_relaxation(mesh, 0.3, initial_mass_flux, momentum_relaxation_factor)};
 
-    require(unrelaxed_flux.solve_result.rhie_chow_flux_relative_residual.value_or(0.0) > 0.0,
-            "The momentum-relaxed fixture produced a zero Rhie-Chow fixed-point residual.");
-    require_near(unrelaxed_flux.solve_result.rhie_chow_flux_relative_residual.value(),
-                 relaxed_flux.solve_result.rhie_chow_flux_relative_residual.value(), test_tolerance,
+    const auto unrelaxed{unrelaxed_flux.solve_result.rhie_chow_flux_relative_residual};
+    const auto relaxed{relaxed_flux.solve_result.rhie_chow_flux_relative_residual};
+    if (!unrelaxed || !relaxed)
+        cfd::test::fail("Both solves must report a Rhie-Chow fixed-point residual.");
+    require(*unrelaxed > 0.0, "The momentum-relaxed fixture produced a zero Rhie-Chow fixed-point residual.");
+    require_near(*unrelaxed, *relaxed, test_tolerance,
                  "Rhie-Chow flux relaxation changed the pre-relaxation fixed-point residual.");
 }
 

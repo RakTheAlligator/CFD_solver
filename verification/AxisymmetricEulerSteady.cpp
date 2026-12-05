@@ -119,7 +119,7 @@ Problem make_problem(const std::string_view name, const fs::path &rpa_case, cons
             {0, .25, 1},      {1, 1, 1},          1,   std::sqrt(1.4),        1};
 }
 
-double real(const char *token)
+double real(const std::string_view token)
 {
     std::size_t end{};
     const std::string value{token};
@@ -129,12 +129,13 @@ double real(const char *token)
     return result;
 }
 
-cfd::Index count(const char *token)
+cfd::Index count(const std::string_view token)
 {
-    const std::string_view value{token};
     cfd::Index result{};
-    const auto parsed{std::from_chars(value.data(), value.data() + value.size(), result)};
-    if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || result == 0)
+    const auto begin{token.data()};
+    const auto end{begin + token.size()};
+    const auto parsed{std::from_chars(begin, end, result)};
+    if (parsed.ec != std::errc{} || parsed.ptr != end || result == 0)
         throw std::invalid_argument("Expected a positive iteration count.");
     return result;
 }
@@ -417,11 +418,11 @@ int main(int argc, char **argv)
         else if (fs::exists(output) && (!fs::is_directory(output) || !fs::is_empty(output)))
             throw std::invalid_argument("Output directory must be empty; existing results are never overwritten.");
         cfd::EulerLocalSteadyOptions options;
-        options.cfl = real(args[4].data());
-        options.maximum_iterations = count(args[5].data());
+        options.cfl = real(args[4]);
+        options.maximum_iterations = count(args[5]);
         options.minimum_iterations = std::min<cfd::Index>(20, options.maximum_iterations);
-        options.check_interval = count(args[6].data());
-        options.maximum_wall_seconds = real(args[7].data());
+        options.check_interval = count(args[6]);
+        options.maximum_wall_seconds = real(args[7]);
         if (options.maximum_iterations > 100000 || options.maximum_wall_seconds > 120)
             throw std::invalid_argument("Verification guard: at most 100000 iterations and 120 s per invocation.");
         const auto problem{make_problem(name, input, initialization, parsed.ambient_pressure)};

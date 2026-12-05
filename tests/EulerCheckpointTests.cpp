@@ -187,7 +187,8 @@ void test_continuous_and_checkpointed_are_identical()
                                            "Truncation/version/trailing content.");
     }
     auto corrupt{bytes};
-    corrupt.at(corrupt.size() / 2) ^= 1;
+    char &byte{corrupt.at(corrupt.size() / 2)};
+    byte = static_cast<char>(static_cast<unsigned char>(byte) ^ 1U);
     const auto corrupt_path{directory.path / "bitflip.chk"};
     {
         std::ofstream stream{corrupt_path};

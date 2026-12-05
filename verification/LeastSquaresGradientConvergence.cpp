@@ -750,6 +750,11 @@ void print_optional_correlation(const std::optional<double> correlation)
 
 void print_quadrilateral_diagnostics(const std::vector<LevelResult> &results)
 {
+    const auto diagnostics_for = [](const LevelResult &result) -> const QuadLevelDiagnostics & {
+        if (!result.quad_diagnostics)
+            throw std::runtime_error("Missing quadrilateral diagnostics.");
+        return *result.quad_diagnostics;
+    };
     std::cout << "\nQuadrilateral error categories\n\n"
               << std::left << std::setw(12) << "target_h" << std::setw(14) << "category" << std::setw(12) << "cells"
               << std::setw(18) << "RMS_error" << std::setw(18) << "Linf_error" << '\n'
@@ -757,12 +762,7 @@ void print_quadrilateral_diagnostics(const std::vector<LevelResult> &results)
 
     for (const LevelResult &result : results)
     {
-        if (!result.quad_diagnostics.has_value())
-        {
-            throw std::runtime_error("Missing quadrilateral diagnostics.");
-        }
-
-        const QuadLevelDiagnostics &diagnostics{*result.quad_diagnostics};
+        const auto &diagnostics{diagnostics_for(result)};
         const std::array categories{
             std::pair{"all", ErrorStatistics{.cell_count = result.cell_count,
                                              .area_weighted_rms_error = result.l2_error,
@@ -790,7 +790,7 @@ void print_quadrilateral_diagnostics(const std::vector<LevelResult> &results)
 
     for (const LevelResult &result : results)
     {
-        const QuadLevelDiagnostics &diagnostics{*result.quad_diagnostics};
+        const auto &diagnostics{diagnostics_for(result)};
         std::cout << std::fixed << std::setprecision(3) << std::setw(12) << result.target_mesh_size << std::setw(12)
                   << diagnostics.eligible_cells.cell_count << std::scientific << std::setprecision(6) << std::setw(16)
                   << diagnostics.mean_angular_defect << std::setw(16) << diagnostics.maximum_angular_defect
@@ -810,7 +810,7 @@ void print_quadrilateral_diagnostics(const std::vector<LevelResult> &results)
 
     for (const LevelResult &result : results)
     {
-        const QuadLevelDiagnostics &diagnostics{*result.quad_diagnostics};
+        const auto &diagnostics{diagnostics_for(result)};
         for (std::size_t quartile_index = 0; quartile_index < diagnostics.distance_imbalance_quartiles.size();
              ++quartile_index)
         {
