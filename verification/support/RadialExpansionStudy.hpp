@@ -2,6 +2,7 @@
 
 #include "EulerTube.hpp"
 #include "RadialExpansionExact.hpp"
+#include "VolumeErrorNorms.hpp"
 #include "cfd/compressible/AxisymmetricEulerSolver.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
 
@@ -66,53 +67,25 @@ inline EulerBoundaryConditions radial_conditions()
     return {4, {Type::Axis, Type::Transmissive, Type::Transmissive, Type::Transmissive}};
 }
 
-struct RadialErrorNorms
-{
-    double l1{};
-    double rms{};
-    double linf{};
-};
+using RadialErrorNorms = VolumeErrorNorms;
 
 /// Verification-only volume norms of rho, rho*ur and rhoE. No production API.
-struct RadialErrorAccumulator
+class RadialErrorAccumulator
 {
-    long double volume{};
-    std::array<long double, 3> absolute{}, squared{};
-    std::array<double, 3> maximum{};
-
+  public:
     void add(const double weight, const ConservativeState &numerical, const ConservativeState &reference)
     {
-        const std::array errors{numerical.density - reference.density, numerical.momentum_r - reference.momentum_r,
-                                numerical.total_energy_density - reference.total_energy_density};
-        if (!std::isfinite(weight) || !(weight > 0.0))
-            throw std::runtime_error("Radial error norms require finite positive volumes.");
-        volume += weight;
-        for (Index component = 0; component < errors.size(); ++component)
-        {
-            const double error{errors.at(component)};
-            if (!std::isfinite(error))
-                throw std::runtime_error("Radial error norm encountered a non-finite error.");
-            absolute.at(component) += weight * std::abs(static_cast<long double>(error));
-            squared.at(component) += weight * static_cast<long double>(error) * error;
-            maximum.at(component) = std::max(maximum.at(component), std::abs(error));
-        }
+        errors_.add(weight, {numerical.density - reference.density, numerical.momentum_r - reference.momentum_r,
+                             numerical.total_energy_density - reference.total_energy_density});
     }
 
     [[nodiscard]] std::array<RadialErrorNorms, 3> finish() const
     {
-        if (!std::isfinite(volume) || !(volume > 0.0L))
-            throw std::runtime_error("Radial error norm has an invalid total volume.");
-        std::array<RadialErrorNorms, 3> result{};
-        for (Index component = 0; component < result.size(); ++component)
-        {
-            result.at(component) = {static_cast<double>(absolute.at(component) / volume),
-                                    static_cast<double>(std::sqrt(squared.at(component) / volume)),
-                                    maximum.at(component)};
-            if (!std::isfinite(result.at(component).l1) || !std::isfinite(result.at(component).rms))
-                throw std::runtime_error("Radial error norm is not representable.");
-        }
-        return result;
+        return errors_.finish();
     }
+
+  private:
+    VolumeErrorAccumulator<3> errors_;
 };
 
 inline std::array<RadialErrorNorms, 3> radial_errors(const RadialGrid &grid, const ConservativeField &state,
