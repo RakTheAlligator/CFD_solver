@@ -1,3 +1,4 @@
+#include "RpaCurveNodeOrder.hpp"
 #include "RpaMeshDiscretization.hpp"
 #include "cfd/geometry/AxisymmetricGeometry.hpp"
 #include "cfd/input/OpenFOAMCaseReader.hpp"
@@ -1132,6 +1133,8 @@ void validate_parametric_plan(const cfd::input::MeshInput &input, const cfd::Rpa
         const auto &layers{inner ? options.inner_wall_layers : options.outer_wall_layers};
         if (!layers.active())
             continue;
+        if (!layers.first_cell_height || !layers.thickness)
+            cfd::test::fail("Expected both first height and thickness in the wall-layer fixture.");
         const auto &grid{inner ? plan.engine : plan.band};
         const cfd::Index wall{inner ? grid.radial_cells : 0};
         const cfd::Index first{inner ? wall - 1 : 1}, last{inner ? wall - layers.layer_count : layers.layer_count};
@@ -1140,6 +1143,19 @@ void validate_parametric_plan(const cfd::input::MeshInput &input, const cfd::Rpa
         require_near(std::abs(grid.at(0, last).y - grid.at(0, wall).y), *layers.thickness, 1e-12,
                      "Prescribed total normal thickness changed.");
     }
+}
+
+void test_curve_node_parameters()
+{
+    std::array<cfd::Index, 3> order{};
+    const std::array parameters{.75, .25, .50};
+    cfd::detail::order_rpa_curve_nodes(parameters, order);
+    require(order == std::array<cfd::Index, 3>{1, 2, 0}, "Curve nodes did not follow parametric order.");
+    require_throws<std::runtime_error>([&] { cfd::detail::order_rpa_curve_nodes({}, order); },
+                                       "Missing curve parameters were accepted.");
+    const std::array invalid{.75, std::numeric_limits<double>::quiet_NaN(), .50};
+    require_throws<std::runtime_error>([&] { cfd::detail::order_rpa_curve_nodes(invalid, order); },
+                                       "A non-finite curve parameter was accepted.");
 }
 
 void test_default_outlet_generation()
@@ -1424,6 +1440,7 @@ try
                                     test_multiblock_controls_and_rejections);
     failures += cfd::test::run_test("RPA DXF geometry/factors/layout", test_geometry_and_layout);
     failures += cfd::test::run_test("RPA pure radial/axial/quality/scale", test_discretization_and_scale);
+    failures += cfd::test::run_test("RPA Gmsh curve node parameters", test_curve_node_parameters);
     failures += cfd::test::run_test("RPA TRANSITION minimum outlet factor", test_transition_minimum_outlet_factor);
     failures += cfd::test::run_test("RPA arithmetic mean/chord diagnostic/FARFIELD invariance",
                                     test_mean_height_columns_and_chord_diagnostics);

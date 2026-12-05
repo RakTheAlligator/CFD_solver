@@ -1,5 +1,6 @@
 #include "cfd/meshing/GmshMesher.hpp"
 #include "BackwardFacingStepLayout.hpp"
+#include "RpaCurveNodeOrder.hpp"
 #include "RpaMeshDiscretization.hpp"
 
 #include <algorithm>
@@ -881,9 +882,10 @@ class RpaGmshBuilder
                 if (tags.size() != group.tags.size())
                     throw std::runtime_error("RPA Gmsh boundary node count differs from the prescribed grid.");
                 std::vector<Index> order(tags.size());
-                std::iota(order.begin(), order.end(), 0);
                 if (group.dimension == 1)
-                    std::ranges::sort(order, [&](Index a, Index b) { return parameters[a] < parameters[b]; });
+                    detail::order_rpa_curve_nodes(parameters, order);
+                else
+                    std::iota(order.begin(), order.end(), Index{0});
                 for (Index i = 0; i < order.size(); ++i)
                 {
                     const auto tag{tags[order[i]]};
@@ -1164,7 +1166,9 @@ ModelTags create_rpa_nozzle(const RpaNozzleDomain &domain, const detail::RpaMesh
         gmsh::model::setPhysicalName(2, fluid, "fluid");
         return result;
     }
-    const auto &pb{whole_bottom.value()}, &pt{whole_top.value()};
+    if (!whole_bottom || !whole_top)
+        throw std::logic_error("A plume extending to the outlet requires single-block CAD edges.");
+    const auto &pb{*whole_bottom}, &pt{*whole_top};
     const auto f00{b.point(f.at(0, 0))}, f01{b.point(f.at(0, f.radial_cells))},
         f11{b.point(f.at(f.x.size() - 1, f.radial_cells))};
     const auto fb{b.edge(f, true, 0, f00, p11)}, ft{b.edge(f, true, f.radial_cells, f01, f11)},
