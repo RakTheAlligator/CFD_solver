@@ -716,8 +716,7 @@ void ScalarConvectionOperator::add_matrix_contributions(const ScalarBoundaryCond
     validate_boundary_condition_count(mesh, boundary_conditions);
     validate_face_flux_count(mesh, face_flux);
     validate_hybrid_conductance_count(mesh, scheme_, face_diffusion_conductances);
-    if (&system.mesh() != &mesh || system.cell_count() != mesh.cell_count() ||
-        system.face_count() != mesh.face_count())
+    if (&system.mesh() != &mesh || system.cell_count() != mesh.cell_count() || system.face_count() != mesh.face_count())
     {
         throw std::invalid_argument("Scalar convection system must reference the operator Mesh.");
     }

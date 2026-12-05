@@ -215,8 +215,7 @@ void ScalarDiffusionOperator::add_matrix_contributions(const ScalarBoundaryCondi
 {
     const Mesh &mesh{mesh_.get()};
     validate_boundary_condition_count(mesh, boundary_conditions);
-    if (&system.mesh() != &mesh || system.cell_count() != mesh.cell_count() ||
-        system.face_count() != mesh.face_count())
+    if (&system.mesh() != &mesh || system.cell_count() != mesh.cell_count() || system.face_count() != mesh.face_count())
     {
         throw std::invalid_argument("Scalar diffusion system must reference the operator Mesh.");
     }

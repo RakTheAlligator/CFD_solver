@@ -539,8 +539,8 @@ int run(const Options &o)
         cells << d.accepted_steps << ',' << d.time << ',' << tmin << ',' << mmax << ',' << tmax << ',' << engine_mmax
               << ',' << d.time / acoustic_time << ',' << d.time_step << ',' << d.cfl << ',' << d.rejected_steps << ','
               << d.minimum_pressure << ',' << d.maximum_pressure << ',' << d.minimum_density << ',' << d.maximum_density
-              << ',' << sampled.current.mass_flow_in << ',' << sampled.current.mass_flow_out << ','
-              << residual_max << ',' << wall_seconds << ',' << static_cast<double>(engine_mass) << '\n';
+              << ',' << sampled.current.mass_flow_in << ',' << sampled.current.mass_flow_out << ',' << residual_max
+              << ',' << wall_seconds << ',' << static_cast<double>(engine_mass) << '\n';
         cells.flush();
         if (!cells)
             throw std::runtime_error("Cannot write cell diagnostics.");

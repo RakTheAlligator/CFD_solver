@@ -63,10 +63,10 @@ inline EulerBoundaryConditions boundary_wave_conditions(const EulerBoundaryWaveP
         parameters.pressure * std::pow(ratio, parameters.gamma / (parameters.gamma - 1.0)), temperature * ratio,
         {1.0, 0.0})};
     const auto outlet{
-        farfield_outlet ? EulerBoundaryCondition::farfield(
-                              {parameters.density,
-                               parameters.mach * std::sqrt(parameters.gamma * parameters.pressure / parameters.density),
-                               0.0, parameters.pressure})
+        farfield_outlet       ? EulerBoundaryCondition::farfield(
+                                    {parameters.density,
+                                     parameters.mach * std::sqrt(parameters.gamma * parameters.pressure / parameters.density),
+                                     0.0, parameters.pressure})
         : transmissive_outlet ? EulerBoundaryCondition{EulerBoundaryConditionType::Transmissive}
                               : EulerBoundaryCondition::pressure_outlet(parameters.pressure)};
     return {4, {EulerBoundaryConditionType::Axis, EulerBoundaryConditionType::SlipWall, inlet, outlet}};

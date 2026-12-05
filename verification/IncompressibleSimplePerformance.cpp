@@ -12,8 +12,6 @@
 #include "cfd/numerics/IncompressibleSimpleSolver.hpp"
 #include "cfd/numerics/ScalarConvectionOperator.hpp"
 
-#include <optional>
-#include <limits>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -21,6 +19,8 @@
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
+#include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>

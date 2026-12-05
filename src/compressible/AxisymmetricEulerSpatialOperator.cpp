@@ -139,14 +139,14 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(BorrowedMesh 
 }
 
 void AxisymmetricEulerSpatialOperator::validate_boundary_state(const Mesh &mesh, const ConservativeField &field,
-                                                            const Index face) const
+                                                               const Index face) const
 {
     const auto area{mesh.face_area_vectors()[face]};
     const double length{mesh.face_lengths()[face]};
     const Vector2 normal{area.x / length, area.y / length};
     const auto group{mesh.face_boundary_ids()[face]};
-    (void)boundary_flux(field.state(mesh.face_adjacencies()[face].owner), normal,
-                        boundary_conditions_.condition(group), gas_, boundary_group_areas_[group]);
+    (void)boundary_flux(field.state(mesh.face_adjacencies()[face].owner), normal, boundary_conditions_.condition(group),
+                        gas_, boundary_group_areas_[group]);
 }
 
 EulerFieldSummary AxisymmetricEulerSpatialOperator::summarize(const ConservativeField &field) const

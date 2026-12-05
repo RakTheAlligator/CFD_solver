@@ -11,7 +11,8 @@ namespace cfd
 {
 
 ScalarLinearSystem::ScalarLinearSystem(BorrowedMesh mesh_ref)
-    : mesh_(mesh_ref), diagonal_(mesh_ref.get().cell_count()), owner_neighbor_coefficients_(mesh_ref.get().face_count()),
+    : mesh_(mesh_ref), diagonal_(mesh_ref.get().cell_count()),
+      owner_neighbor_coefficients_(mesh_ref.get().face_count()),
       neighbor_owner_coefficients_(mesh_ref.get().face_count()), rhs_(mesh_ref.get().cell_count())
 {
 }

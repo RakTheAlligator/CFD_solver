@@ -267,9 +267,8 @@ bool AxisymmetricEulerSteadySolver::candidate_boundaries_compatible(const Conser
             std::ostringstream message;
             message.precision(17);
             message << "Euler local steady incompatible candidate BC: face=" << face
-                    << ", cell=" << mesh.face_adjacencies()[face].owner
-                    << ", group=" << mesh.face_boundary_ids()[face] << ", alpha=" << alpha << ": "
-                    << error.what();
+                    << ", cell=" << mesh.face_adjacencies()[face].owner << ", group=" << mesh.face_boundary_ids()[face]
+                    << ", alpha=" << alpha << ": " << error.what();
             failure_ = message.str();
             return false;
         }

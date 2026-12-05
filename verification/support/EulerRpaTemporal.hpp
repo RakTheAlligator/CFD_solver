@@ -163,7 +163,8 @@ class RpaFaceSection
                                           const CaloricallyPerfectGas &gas,
                                           const EulerBoundaryConditions &conditions) const
     {
-        if (!mesh_.matches(mesh) || field.size() != mesh.cell_count() || conditions.size() != mesh.boundary_groups().size())
+        if (!mesh_.matches(mesh) || field.size() != mesh.cell_count() ||
+            conditions.size() != mesh.boundary_groups().size())
             throw std::invalid_argument("RPA section requires its original Mesh and matching field/BC cardinalities.");
         RpaSectionSample result;
         for (const auto &entry : faces_)
