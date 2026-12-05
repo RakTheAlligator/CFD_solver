@@ -439,8 +439,9 @@ int main()
             print_error_row(level, previous, "p", level.pressure, previous != nullptr ? &previous->pressure : nullptr);
             std::cout << "  SIMPLE=" << (level.simple.converged ? "yes" : "no")
                       << " iterations=" << level.simple.iteration_count << std::scientific << std::setprecision(3)
-                      << " r_U=" << level.simple.velocity_relative_change
-                      << " r_RC=" << level.simple.rhie_chow_flux_relative_residual
+                      << " r_U=" << level.simple.velocity_relative_change << " r_RC="
+                      << level.simple.rhie_chow_flux_relative_residual.value_or(
+                             std::numeric_limits<double>::quiet_NaN())
                       << " continuity*=" << level.simple.provisional_continuity_relative_residual
                       << " continuity=" << level.simple.continuity_relative_residual
                       << " boundary_flux_error=" << level.boundary_flux_relative_error

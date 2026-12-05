@@ -1,4 +1,5 @@
 build/
+/.quality-tools/
 /results/
 /output/
 .vscode/

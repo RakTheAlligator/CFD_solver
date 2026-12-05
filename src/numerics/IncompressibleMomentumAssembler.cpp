@@ -22,7 +22,7 @@ void validate_cell_field_cardinalities(const Mesh &mesh, const CellVelocityField
                                        const CellVectorField &pressure_gradient)
 {
     const Index cell_count{mesh.cell_count()};
-    if (previous_velocity.u().size() != cell_count || previous_velocity.v().size() != cell_count)
+    if (previous_velocity.size() != cell_count)
     {
         throw std::invalid_argument("Previous velocity cardinality must match the momentum Mesh cell count.");
     }
@@ -50,7 +50,7 @@ void validate_output_system(const Mesh &mesh, const ScalarLinearSystem &system)
     }
 }
 
-void apply_equation_relaxation(const CellScalarField &previous_field, const double relaxation_factor,
+void apply_equation_relaxation(ConstCellScalarView previous_field, const double relaxation_factor,
                                ScalarLinearSystem &system) noexcept
 {
     if (relaxation_factor == 1.0)
@@ -73,12 +73,13 @@ void apply_equation_relaxation(const CellScalarField &previous_field, const doub
 
 } // namespace
 
-IncompressibleMomentumAssembler::IncompressibleMomentumAssembler(const Mesh &mesh, const double dynamic_viscosity,
+IncompressibleMomentumAssembler::IncompressibleMomentumAssembler(BorrowedMesh mesh_ref, const double dynamic_viscosity,
                                                                  const ScalarConvectionScheme convection_scheme,
                                                                  const ScalarConvectionLimiter convection_limiter)
-    : mesh_(&mesh), diffusion_(mesh, dynamic_viscosity), convection_(mesh, convection_scheme, convection_limiter),
-      linear_upwind_limiter_workspace_(convection_limiter == ScalarConvectionLimiter::BarthJespersen ? mesh.cell_count()
-                                                                                                     : 0)
+    : mesh_(mesh_ref), diffusion_(mesh_ref, dynamic_viscosity),
+      convection_(mesh_ref, convection_scheme, convection_limiter),
+      linear_upwind_limiter_workspace_(
+          convection_limiter == ScalarConvectionLimiter::BarthJespersen ? mesh_ref.get().cell_count() : 0)
 {
 }
 
@@ -90,12 +91,13 @@ void IncompressibleMomentumAssembler::assemble(const CellVelocityField &previous
                                                const FaceFluxField &mass_flux, const double relaxation_factor,
                                                ScalarLinearSystem &u_system, ScalarLinearSystem &v_system)
 {
-    validate_cell_field_cardinalities(*mesh_, previous_velocity, u_gradient, v_gradient, pressure_gradient);
-    if (mass_flux.size() != mesh_->face_count())
+    const Mesh &mesh{mesh_.get()};
+    validate_cell_field_cardinalities(mesh, previous_velocity, u_gradient, v_gradient, pressure_gradient);
+    if (mass_flux.size() != mesh.face_count())
     {
         throw std::invalid_argument("Momentum mass-flux cardinality must match the Mesh face count.");
     }
-    validate_boundary_condition_cardinalities(*mesh_, u_boundary_conditions, v_boundary_conditions);
+    validate_boundary_condition_cardinalities(mesh, u_boundary_conditions, v_boundary_conditions);
     if (!std::isfinite(relaxation_factor) || !(relaxation_factor > 0.0) || relaxation_factor > 1.0)
     {
         throw std::invalid_argument("Momentum relaxation factor must be finite and in (0, 1].");
@@ -104,8 +106,8 @@ void IncompressibleMomentumAssembler::assemble(const CellVelocityField &previous
     {
         throw std::invalid_argument("Momentum component output systems must be distinct objects.");
     }
-    validate_output_system(*mesh_, u_system);
-    validate_output_system(*mesh_, v_system);
+    validate_output_system(mesh, u_system);
+    validate_output_system(mesh, v_system);
 
     u_system.clear();
     v_system.clear();
@@ -128,11 +130,11 @@ void IncompressibleMomentumAssembler::assemble(const CellVelocityField &previous
                                             linear_upwind_limiter_workspace_, v_system.rhs());
     diffusion_.add_non_orthogonal_rhs(v_boundary_conditions, v_gradient, v_system.rhs());
 
-    const auto cell_areas{mesh_->cell_areas()};
+    const auto cell_areas{mesh.cell_areas()};
     const auto pressure_gradients{pressure_gradient.values()};
     auto u_rhs{u_system.rhs()};
     auto v_rhs{v_system.rhs()};
-    for (Index cell_id = 0; cell_id < mesh_->cell_count(); ++cell_id)
+    for (Index cell_id = 0; cell_id < mesh.cell_count(); ++cell_id)
     {
         u_rhs[cell_id] -= cell_areas[cell_id] * pressure_gradients[cell_id].x;
         v_rhs[cell_id] -= cell_areas[cell_id] * pressure_gradients[cell_id].y;

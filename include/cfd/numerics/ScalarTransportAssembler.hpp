@@ -1,5 +1,9 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
+#include "cfd/field/CellScalarView.hpp"
+
 #include "cfd/numerics/ScalarConvectionOperator.hpp"
 #include "cfd/numerics/ScalarDiffusionOperator.hpp"
 
@@ -8,7 +12,6 @@
 namespace cfd
 {
 
-class CellScalarField;
 class CellVectorField;
 class FaceFluxField;
 class Mesh;
@@ -33,7 +36,7 @@ class ScalarTransportAssembler
     /// @throws std::invalid_argument If the diffusion coefficient is non-finite
     ///         or non-positive, or the scheme/limiter combination is unsupported.
     /// @throws std::runtime_error If face geometry is unusable by an operator.
-    ScalarTransportAssembler(const Mesh &mesh, double diffusion_coefficient,
+    ScalarTransportAssembler(BorrowedMesh mesh, double diffusion_coefficient,
                              ScalarConvectionScheme scheme = ScalarConvectionScheme::FirstOrderUpwind,
                              ScalarConvectionLimiter limiter = ScalarConvectionLimiter::None);
 
@@ -56,14 +59,14 @@ class ScalarTransportAssembler
     /// Hybrid borrows the composed diffusion operator's conductances; the limiter
     /// changes only the convective reconstruction, not the diffusion gradient.
     /// @throws std::invalid_argument If cardinalities or Mesh identity differ,
-    ///         or field, gradient or face flux values are non-finite. Inputs are
+    ///         the previous field overlaps RHS, or a numerical input is non-finite. Inputs are
     ///         validated before clearing.
-    void assemble_rhs(const CellScalarField &previous_field, const CellVectorField &gradient,
+    void assemble_rhs(ConstCellScalarView previous_field, const CellVectorField &gradient,
                       const ScalarBoundaryConditions &boundary_conditions, const FaceFluxField &face_flux,
                       ScalarLinearSystem &system);
 
   private:
-    const Mesh *mesh_;
+    BorrowedMesh mesh_;
     ScalarDiffusionOperator diffusion_;
     ScalarConvectionOperator convection_;
     std::vector<double> limiter_workspace_;

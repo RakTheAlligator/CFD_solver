@@ -1,6 +1,6 @@
 #include "cfd/numerics/LeastSquaresGradient.hpp"
 
-#include "cfd/field/CellScalarField.hpp"
+#include "SpansOverlap.hpp"
 #include "cfd/field/CellVectorField.hpp"
 #include "cfd/field/ScalarBoundaryConditions.hpp"
 #include "cfd/math/Point2.hpp"
@@ -41,7 +41,7 @@ void throw_singular_stencil(const Index cell_id, const double m00, const double 
 
 } // namespace
 
-void compute_least_squares_gradient(const Mesh &mesh, const CellScalarField &field,
+void compute_least_squares_gradient(const Mesh &mesh, ConstCellScalarView field,
                                     const ScalarBoundaryConditions &boundary_conditions, CellVectorField &gradient)
 {
     const Index cell_count{mesh.cell_count()};
@@ -60,6 +60,9 @@ void compute_least_squares_gradient(const Mesh &mesh, const CellScalarField &fie
     {
         throw std::invalid_argument("Scalar boundary-condition count must match the mesh boundary-group count.");
     }
+
+    if (detail::spans_overlap(field.values(), gradient.values()))
+        throw std::invalid_argument("Least-squares field and gradient must not overlap.");
 
     // Cell-to-face connectivity shares these offsets by the current 2D Mesh invariant.
     const auto cell_offsets{mesh.cell_node_offsets()};
@@ -165,10 +168,13 @@ void compute_least_squares_gradient(const Mesh &mesh, const CellScalarField &fie
             throw_singular_stencil(cell_id, m00, m01, m11, determinant, trace);
         }
 
-        gradient_values[cell_id] = {
+        const Vector2 reconstructed{
             (rhs_x * m11 - rhs_y * m01) / determinant,
             (m00 * rhs_y - m01 * rhs_x) / determinant,
         };
+        if (!std::isfinite(reconstructed.x) || !std::isfinite(reconstructed.y))
+            throw std::runtime_error("Nonfinite least-squares gradient in cell " + std::to_string(cell_id) + ".");
+        gradient_values[cell_id] = reconstructed;
     }
 }
 

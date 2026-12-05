@@ -973,8 +973,8 @@ void test_backward_facing_step_respects_actual_maximum_growth_rate()
         measure_downstream_step_transition(restrictive_mesh, geometry, tolerance)};
     const StepTransitionMeasurements permissive_transition{
         measure_downstream_step_transition(permissive_mesh, geometry, tolerance)};
-    const auto require_transition_bulk_join = [tolerance](const StepTransitionMeasurements &measurements,
-                                                          const double maximum_growth_rate) {
+    const auto require_transition_bulk_join = [](const StepTransitionMeasurements &measurements,
+                                                 const double maximum_growth_rate) {
         const double ratio{std::max(measurements.transition_end_spacing / measurements.bulk_spacing,
                                     measurements.bulk_spacing / measurements.transition_end_spacing)};
         require(ratio <= maximum_growth_rate + tolerance,

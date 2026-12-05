@@ -2,6 +2,7 @@
 
 #include "cfd/math/Point2.hpp"
 #include "cfd/math/Vector2.hpp"
+#include "cfd/mesh/BorrowedMesh.hpp"
 #include "cfd/mesh/Boundary.hpp"
 #include "cfd/mesh/Cell.hpp"
 #include "cfd/mesh/Face.hpp"
@@ -190,6 +191,9 @@ class Mesh
 
   private:
     Mesh() = default;
+
+    BorrowedMesh::Identity identity_;
+    friend class BorrowedMesh;
 
     // Imported topology.
     std::vector<Node> nodes_;

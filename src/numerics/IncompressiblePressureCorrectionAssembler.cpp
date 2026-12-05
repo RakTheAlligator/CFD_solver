@@ -219,8 +219,8 @@ void add_boundary_pressure_response_unchecked(const Mesh &mesh,
 
 } // namespace
 
-IncompressiblePressureCorrectionAssembler::IncompressiblePressureCorrectionAssembler(const Mesh &mesh) noexcept
-    : mesh_(&mesh)
+IncompressiblePressureCorrectionAssembler::IncompressiblePressureCorrectionAssembler(BorrowedMesh mesh_ref) noexcept
+    : mesh_(mesh_ref)
 {
 }
 
@@ -228,49 +228,53 @@ void IncompressiblePressureCorrectionAssembler::assemble(
     const FaceFluxField &provisional_mass_flux, const PressureCorrectionBoundaryConditions &boundary_conditions,
     const FacePressureResponseField &face_pressure_response, ScalarLinearSystem &system) const
 {
-    validate_flux_cardinality(*mesh_, provisional_mass_flux);
-    validate_response_cardinality(*mesh_, face_pressure_response);
-    validate_boundary_condition_cardinality(*mesh_, boundary_conditions);
-    validate_system(*mesh_, system);
-    validate_internal_face_values(*mesh_, provisional_mass_flux, face_pressure_response);
-    validate_boundary_flux_values(*mesh_, provisional_mass_flux);
-    validate_boundary_response_values(*mesh_, boundary_conditions, face_pressure_response);
+    const Mesh &mesh{mesh_.get()};
+    validate_flux_cardinality(mesh, provisional_mass_flux);
+    validate_response_cardinality(mesh, face_pressure_response);
+    validate_boundary_condition_cardinality(mesh, boundary_conditions);
+    validate_system(mesh, system);
+    validate_internal_face_values(mesh, provisional_mass_flux, face_pressure_response);
+    validate_boundary_flux_values(mesh, provisional_mass_flux);
+    validate_boundary_response_values(mesh, boundary_conditions, face_pressure_response);
 
     system.clear();
-    add_internal_face_contributions_unchecked(*mesh_, provisional_mass_flux, face_pressure_response, system);
-    add_boundary_provisional_flux_rhs_unchecked(*mesh_, provisional_mass_flux, system);
-    add_boundary_pressure_response_unchecked(*mesh_, boundary_conditions, face_pressure_response, system);
+    add_internal_face_contributions_unchecked(mesh, provisional_mass_flux, face_pressure_response, system);
+    add_boundary_provisional_flux_rhs_unchecked(mesh, provisional_mass_flux, system);
+    add_boundary_pressure_response_unchecked(mesh, boundary_conditions, face_pressure_response, system);
 }
 
 void IncompressiblePressureCorrectionAssembler::add_internal_face_contributions(
     const FaceFluxField &provisional_mass_flux, const FacePressureResponseField &face_pressure_response,
     ScalarLinearSystem &system) const
 {
-    validate_flux_cardinality(*mesh_, provisional_mass_flux);
-    validate_response_cardinality(*mesh_, face_pressure_response);
-    validate_system(*mesh_, system);
-    validate_internal_face_values(*mesh_, provisional_mass_flux, face_pressure_response);
-    add_internal_face_contributions_unchecked(*mesh_, provisional_mass_flux, face_pressure_response, system);
+    const Mesh &mesh{mesh_.get()};
+    validate_flux_cardinality(mesh, provisional_mass_flux);
+    validate_response_cardinality(mesh, face_pressure_response);
+    validate_system(mesh, system);
+    validate_internal_face_values(mesh, provisional_mass_flux, face_pressure_response);
+    add_internal_face_contributions_unchecked(mesh, provisional_mass_flux, face_pressure_response, system);
 }
 
 void IncompressiblePressureCorrectionAssembler::add_boundary_provisional_flux_rhs(
     const FaceFluxField &provisional_mass_flux, ScalarLinearSystem &system) const
 {
-    validate_flux_cardinality(*mesh_, provisional_mass_flux);
-    validate_system(*mesh_, system);
-    validate_boundary_flux_values(*mesh_, provisional_mass_flux);
-    add_boundary_provisional_flux_rhs_unchecked(*mesh_, provisional_mass_flux, system);
+    const Mesh &mesh{mesh_.get()};
+    validate_flux_cardinality(mesh, provisional_mass_flux);
+    validate_system(mesh, system);
+    validate_boundary_flux_values(mesh, provisional_mass_flux);
+    add_boundary_provisional_flux_rhs_unchecked(mesh, provisional_mass_flux, system);
 }
 
 void IncompressiblePressureCorrectionAssembler::add_boundary_pressure_response(
     const PressureCorrectionBoundaryConditions &boundary_conditions,
     const FacePressureResponseField &face_pressure_response, ScalarLinearSystem &system) const
 {
-    validate_boundary_condition_cardinality(*mesh_, boundary_conditions);
-    validate_response_cardinality(*mesh_, face_pressure_response);
-    validate_system(*mesh_, system);
-    validate_boundary_response_values(*mesh_, boundary_conditions, face_pressure_response);
-    add_boundary_pressure_response_unchecked(*mesh_, boundary_conditions, face_pressure_response, system);
+    const Mesh &mesh{mesh_.get()};
+    validate_boundary_condition_cardinality(mesh, boundary_conditions);
+    validate_response_cardinality(mesh, face_pressure_response);
+    validate_system(mesh, system);
+    validate_boundary_response_values(mesh, boundary_conditions, face_pressure_response);
+    add_boundary_pressure_response_unchecked(mesh, boundary_conditions, face_pressure_response, system);
 }
 
 } // namespace cfd

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "cfd/mesh/Types.hpp"
+#include "cfd/field/CellScalarView.hpp"
 
 #include <span>
 #include <vector>
@@ -26,7 +26,12 @@ class CellScalarField
     CellScalarField(const CellScalarField &) = default;
     CellScalarField &operator=(const CellScalarField &) = delete;
 
-    CellScalarField(CellScalarField &&) noexcept = default;
+    /// Transfers storage and leaves the source empty.
+    CellScalarField(CellScalarField &&other) noexcept
+    {
+        values_.swap(other.values_);
+    }
+
     CellScalarField &operator=(CellScalarField &&) noexcept = delete;
 
     ~CellScalarField() = default;
@@ -69,6 +74,20 @@ class CellScalarField
     {
         return values_;
     }
+
+    /// Implicit borrow so that scalar operators accept owning lvalues and component views.
+    [[nodiscard]] operator CellScalarView() & noexcept
+    {
+        return CellScalarView{values_};
+    }
+
+    [[nodiscard]] operator ConstCellScalarView() const & noexcept
+    {
+        return ConstCellScalarView{values_};
+    }
+
+    operator CellScalarView() && = delete;
+    operator ConstCellScalarView() const && = delete;
 
   private:
     std::vector<double> values_;

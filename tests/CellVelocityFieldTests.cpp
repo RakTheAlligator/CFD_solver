@@ -16,12 +16,12 @@ static_assert(!std::is_copy_assignable_v<cfd::CellVelocityField>);
 static_assert(std::is_nothrow_move_constructible_v<cfd::CellVelocityField>);
 static_assert(!std::is_move_assignable_v<cfd::CellVelocityField>);
 
-static_assert(std::is_same_v<decltype(std::declval<cfd::CellVelocityField &>().u()), cfd::CellScalarField &>);
-static_assert(
-    std::is_same_v<decltype(std::declval<const cfd::CellVelocityField &>().u()), const cfd::CellScalarField &>);
-static_assert(std::is_same_v<decltype(std::declval<cfd::CellVelocityField &>().v()), cfd::CellScalarField &>);
-static_assert(
-    std::is_same_v<decltype(std::declval<const cfd::CellVelocityField &>().v()), const cfd::CellScalarField &>);
+static_assert(std::is_same_v<decltype(std::declval<cfd::CellVelocityField &>().u()), cfd::CellScalarView>);
+static_assert(std::is_same_v<decltype(std::declval<const cfd::CellVelocityField &>().u()), cfd::ConstCellScalarView>);
+static_assert(std::is_same_v<decltype(std::declval<cfd::CellVelocityField &>().v()), cfd::CellScalarView>);
+static_assert(std::is_same_v<decltype(std::declval<const cfd::CellVelocityField &>().v()), cfd::ConstCellScalarView>);
+static_assert(!std::is_constructible_v<cfd::CellScalarField, decltype(std::declval<cfd::CellVelocityField &>().v())>);
+static_assert(!std::is_convertible_v<cfd::ConstCellScalarView, cfd::CellScalarView>);
 
 void test_zero_initialization()
 {
@@ -102,6 +102,22 @@ void test_copy_construction_is_deep()
     require(original.v()[2] == -3.0, "Modifying a copied v-component changed the original velocity field.");
 }
 
+void test_whole_field_move()
+{
+    cfd::CellVelocityField source{3};
+    source.u()[0] = 2;
+    source.v()[0] = -3;
+    const auto *const u{source.u().values().data()};
+    const auto *const v{source.v().values().data()};
+    const cfd::CellVelocityField destination{std::move(source)};
+    require(destination.u().values().data() == u && destination.v().values().data() == v,
+            "Whole-field move did not transfer both allocations.");
+    require(destination.u()[0] == 2 && destination.v()[0] == -3, "Whole-field move changed values.");
+    // Deliberately exercise the documented empty moved-from state.
+    // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    require(source.u().size() == 0 && source.v().size() == 0, "Whole-field move broke source cardinality.");
+}
+
 } // namespace
 
 int main()
@@ -117,5 +133,6 @@ int main()
         cfd::test::run_test("cell velocity field component cardinalities", test_component_cardinalities_agree);
     failure_count += cfd::test::run_test("cell velocity field copy construction", test_copy_construction_is_deep);
 
+    failure_count += cfd::test::run_test("whole-field move preserves the component invariant", test_whole_field_move);
     return cfd::test::finish_tests(failure_count, "cell velocity field");
 }

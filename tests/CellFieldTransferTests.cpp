@@ -97,7 +97,7 @@ double affine_value(const cfd::Point2 &point, const cfd::Vector2 gradient, const
     return gradient.x * point.x + gradient.y * point.y + offset;
 }
 
-void fill_affine(const cfd::Mesh &mesh, cfd::CellScalarField &field, const cfd::Vector2 gradient, const double offset)
+void fill_affine(const cfd::Mesh &mesh, cfd::CellScalarView field, const cfd::Vector2 gradient, const double offset)
 {
     for (cfd::Index cell = 0; cell < mesh.cell_count(); ++cell)
     {
@@ -121,7 +121,7 @@ cfd::ScalarBoundaryConditions affine_boundary_data(const cfd::Mesh &mesh, const 
     return {mesh.boundary_groups().size(), std::move(conditions)};
 }
 
-void require_affine(const cfd::Mesh &mesh, const cfd::CellScalarField &field, const cfd::Vector2 gradient,
+void require_affine(const cfd::Mesh &mesh, cfd::ConstCellScalarView field, const cfd::Vector2 gradient,
                     const double offset)
 {
     for (cfd::Index cell = 0; cell < mesh.cell_count(); ++cell)
@@ -349,12 +349,12 @@ void test_rejects_replaced_source_and_target_meshes()
     auto replacement_source{cfd::build_mesh(make_grid(source_coordinates, source_coordinates))};
     source.mesh = std::move(replacement_source.mesh);
     require_throws_with_message<std::invalid_argument>([&] { first.apply_piecewise_constant(input, output); },
-                                                       "unchanged", "Replaced source mesh reused a stale mapping.");
+                                                       "borrowed Mesh", "Replaced source mesh reused a stale mapping.");
     const cfd::CellFieldTransfer second{source.mesh, target.mesh};
     auto replacement_target{cfd::build_mesh(make_grid(target_x, target_y))};
     target.mesh = std::move(replacement_target.mesh);
     require_throws_with_message<std::invalid_argument>([&] { second.apply_piecewise_constant(input, output); },
-                                                       "unchanged", "Replaced target mesh reused a stale mapping.");
+                                                       "borrowed Mesh", "Replaced target mesh reused a stale mapping.");
 }
 
 } // namespace

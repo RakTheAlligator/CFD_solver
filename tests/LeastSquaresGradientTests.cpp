@@ -11,6 +11,8 @@
 #include "support/MeshFixtures.hpp"
 #include "support/TestUtils.hpp"
 
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -120,6 +122,19 @@ cfd::RawMeshData make_two_by_one_rectangle_raw_mesh()
     };
 
     return raw_mesh;
+}
+
+void test_rejects_overflow_in_finite_scalar_difference()
+{
+    const auto built{cfd::build_mesh(make_four_boundary_quadrilateral_raw_mesh())};
+    const double largest{std::numeric_limits<double>::max()};
+    const cfd::CellScalarField field{1, largest};
+    cfd::CellVectorField gradient{1};
+    const cfd::ScalarBoundaryConditions conditions{
+        4, std::vector<cfd::ScalarBoundaryCondition>(4, {cfd::ScalarBoundaryConditionType::Dirichlet, -largest})};
+    require_throws<std::runtime_error>(
+        [&] { cfd::compute_least_squares_gradient(built.mesh, field, conditions, gradient); },
+        "WLS returned a nonfinite gradient after overflow in finite data.");
 }
 
 [[nodiscard]]
@@ -242,6 +257,35 @@ void test_linear_exactness_on_skewed_triangles()
     }
 }
 
+void test_affine_on_sheared_tri_quad_interface()
+{
+    constexpr double shear{.25};
+    cfd::RawMeshData raw;
+    raw.nodes = {{0, 0}, {1, 0}, {2, 0}, {shear, 1}, {1 + shear, 1}, {2 + shear, 1}};
+    raw.cell_types = {cfd::CellType::Quadrilateral, cfd::CellType::Triangle, cfd::CellType::Triangle};
+    raw.cell_node_offsets = {0, 4, 7, 10};
+    raw.cell_nodes = {0, 1, 4, 3, 1, 2, 5, 1, 5, 4};
+    raw.boundary_groups = {{0, "left"}, {1, "right"}, {2, "bottom"}, {3, "top"}};
+    raw.boundary_edges = {{{0, 3}, 0}, {{2, 5}, 1}, {{0, 1}, 2}, {{1, 2}, 2}, {{3, 4}, 3}, {{4, 5}, 3}};
+    const auto built{cfd::build_mesh(std::move(raw))};
+    const auto &mesh{built.mesh};
+    cfd::CellScalarField field{mesh.cell_count()};
+    for (cfd::Index cell = 0; cell < mesh.cell_count(); ++cell)
+        field[cell] = linear_value(mesh.cell_centers()[cell]);
+
+    using Type = cfd::ScalarBoundaryConditionType;
+    const double right{(2 - 3 * shear) / std::hypot(1.0, shear)};
+    const cfd::ScalarBoundaryConditions bc{
+        4, {{Type::Neumann, -right}, {Type::Neumann, right}, {Type::Neumann, -3}, {Type::Neumann, 3}}};
+    cfd::CellVectorField gradient{mesh.cell_count()};
+    cfd::compute_least_squares_gradient(mesh, field, bc, gradient);
+    for (const auto value : gradient.values())
+    {
+        require_near(value.x, 2, test_tolerance, "Affine x-gradient across the TRI/QUAD interface.");
+        require_near(value.y, 3, test_tolerance, "Affine y-gradient across the TRI/QUAD interface.");
+    }
+}
+
 void test_inverse_distance_weighting_on_triangle()
 {
     cfd::MeshBuildResult build_result{cfd::build_mesh(make_inverse_distance_weighting_triangle_raw_mesh())};
@@ -318,6 +362,14 @@ void test_rejects_cardinality_mismatches()
             cfd::compute_least_squares_gradient(mesh, field, wrong_boundary_conditions, gradient);
         },
         "Least-squares gradient accepted boundary conditions with incorrect cardinality.");
+
+    gradient[0] = {2.0, 3.0};
+    const cfd::ConstCellScalarView aliased{std::span<const double>{&gradient[0].x, 1}};
+    require_throws<std::invalid_argument>(
+        [&] { cfd::compute_least_squares_gradient(mesh, aliased, boundary_conditions, gradient); },
+        "Least-squares gradient accepted a scalar view of its gradient workspace.");
+    cfd::test::require(gradient[0].x == 2.0 && gradient[0].y == 3.0,
+                       "Rejected gradient reconstruction changed its output.");
 }
 
 } // namespace
@@ -325,6 +377,7 @@ void test_rejects_cardinality_mismatches()
 int main()
 {
     int failure_count{};
+    failure_count += cfd::test::run_test("reject WLS overflow", test_rejects_overflow_in_finite_scalar_difference);
 
     failure_count +=
         cfd::test::run_test("least-squares gradient of a constant field", test_constant_field_on_quadrilateral);
@@ -339,5 +392,7 @@ int main()
     failure_count +=
         cfd::test::run_test("least-squares gradient cardinality validation", test_rejects_cardinality_mismatches);
 
+    failure_count += cfd::test::run_test("affine gradient on a sheared TRI/QUAD interface",
+                                         test_affine_on_sheared_tri_quad_interface);
     return cfd::test::finish_tests(failure_count, "least-squares gradient");
 }

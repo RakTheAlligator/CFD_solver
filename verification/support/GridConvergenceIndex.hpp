@@ -52,9 +52,10 @@ inline std::optional<GridConvergenceIndexResult> compute_grid_convergence_index(
 
     const double epsilon21{medium_value - fine_value};
     const double epsilon32{coarse_value - medium_value};
-    const double solution_scale{std::max({1.0, std::abs(fine_value), std::abs(medium_value), std::abs(coarse_value)})};
-    const double difference_tolerance{128.0 * std::numeric_limits<double>::epsilon() * solution_scale};
-    if (std::abs(epsilon21) <= difference_tolerance || std::abs(epsilon32) <= difference_tolerance)
+    const double solution_scale{std::max({std::abs(fine_value), std::abs(medium_value), std::abs(coarse_value)})};
+    constexpr double relative_difference_tolerance{128.0 * std::numeric_limits<double>::epsilon()};
+    if (solution_scale == 0.0 || std::abs(epsilon21) / solution_scale <= relative_difference_tolerance ||
+        std::abs(epsilon32) / solution_scale <= relative_difference_tolerance)
     {
         return std::nullopt;
     }

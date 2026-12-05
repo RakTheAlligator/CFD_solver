@@ -1,6 +1,6 @@
 #include "cfd/numerics/ScalarDiffusionOperator.hpp"
 
-#include "cfd/field/CellScalarField.hpp"
+#include "SpansOverlap.hpp"
 #include "cfd/field/CellVectorField.hpp"
 #include "cfd/field/ScalarBoundaryConditions.hpp"
 #include "cfd/linear_algebra/ScalarLinearSystem.hpp"
@@ -52,23 +52,24 @@ void validate_rhs_size(const Mesh &mesh, const std::span<double> rhs)
 
 } // namespace
 
-ScalarDiffusionOperator::ScalarDiffusionOperator(const Mesh &mesh, const double diffusivity)
-    : mesh_(&mesh), diffusivity_(diffusivity)
+ScalarDiffusionOperator::ScalarDiffusionOperator(BorrowedMesh mesh_ref, const double diffusivity)
+    : mesh_(mesh_ref), diffusivity_(diffusivity)
 {
+    const Mesh &mesh{mesh_ref.get()};
     if (!std::isfinite(diffusivity_) || !(diffusivity_ > 0.0))
     {
         throw std::invalid_argument("Scalar diffusion diffusivity must be finite and strictly positive.");
     }
 
-    const Index face_count{mesh_->face_count()};
+    const Index face_count{mesh.face_count()};
     face_primary_coefficients_.resize(face_count);
     face_data_.resize(face_count);
 
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto cell_centers{mesh_->cell_centers()};
-    const auto face_centers{mesh_->face_centers()};
-    const auto face_lengths{mesh_->face_lengths()};
-    const auto face_area_vectors{mesh_->face_area_vectors()};
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto cell_centers{mesh.cell_centers()};
+    const auto face_centers{mesh.face_centers()};
+    const auto face_lengths{mesh.face_lengths()};
+    const auto face_area_vectors{mesh.face_area_vectors()};
 
     for (Index face_id = 0; face_id < face_count; ++face_id)
     {
@@ -128,11 +129,12 @@ ScalarDiffusionOperator::ScalarDiffusionOperator(const Mesh &mesh, const double 
     }
 }
 
-void ScalarDiffusionOperator::compute_flux_balance(const CellScalarField &field,
+void ScalarDiffusionOperator::compute_flux_balance(ConstCellScalarView field,
                                                    const ScalarBoundaryConditions &boundary_conditions,
-                                                   const CellVectorField &gradient, CellScalarField &flux_balance) const
+                                                   const CellVectorField &gradient, CellScalarView flux_balance) const
 {
-    const Index cell_count{mesh_->cell_count()};
+    const Mesh &mesh{mesh_.get()};
+    const Index cell_count{mesh.cell_count()};
 
     if (field.size() != cell_count)
     {
@@ -146,25 +148,26 @@ void ScalarDiffusionOperator::compute_flux_balance(const CellScalarField &field,
     {
         throw std::invalid_argument("Scalar diffusion output size must match the mesh cell count.");
     }
-    if (boundary_conditions.size() != mesh_->boundary_groups().size())
+    if (boundary_conditions.size() != mesh.boundary_groups().size())
     {
         throw std::invalid_argument("Scalar diffusion boundary-condition count must match the mesh boundary count.");
     }
-    if (&field == &flux_balance)
+    if (detail::spans_overlap(field.values(), flux_balance.values()) ||
+        detail::spans_overlap(flux_balance.values(), gradient.values()))
     {
-        throw std::invalid_argument("Scalar diffusion output must not alias the input scalar field.");
+        throw std::invalid_argument("Scalar diffusion output must not overlap the scalar field or gradient.");
     }
 
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto face_boundary_ids{mesh_->face_boundary_ids()};
-    const auto face_lengths{mesh_->face_lengths()};
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto face_boundary_ids{mesh.face_boundary_ids()};
+    const auto face_lengths{mesh.face_lengths()};
     const auto field_values{field.values()};
     const auto gradient_values{gradient.values()};
     auto balance_values{flux_balance.values()};
 
     std::fill(balance_values.begin(), balance_values.end(), 0.0);
 
-    for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+    for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
     {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};
         const Index owner_id{adjacency.owner};
@@ -210,9 +213,9 @@ void ScalarDiffusionOperator::compute_flux_balance(const CellScalarField &field,
 void ScalarDiffusionOperator::add_matrix_contributions(const ScalarBoundaryConditions &boundary_conditions,
                                                        ScalarLinearSystem &system) const
 {
-    validate_boundary_condition_count(*mesh_, boundary_conditions);
-    if (&system.mesh() != mesh_ || system.cell_count() != mesh_->cell_count() ||
-        system.face_count() != mesh_->face_count())
+    const Mesh &mesh{mesh_.get()};
+    validate_boundary_condition_count(mesh, boundary_conditions);
+    if (&system.mesh() != &mesh || system.cell_count() != mesh.cell_count() || system.face_count() != mesh.face_count())
     {
         throw std::invalid_argument("Scalar diffusion system must reference the operator Mesh.");
     }
@@ -220,10 +223,10 @@ void ScalarDiffusionOperator::add_matrix_contributions(const ScalarBoundaryCondi
     auto diagonal{system.diagonal()};
     auto owner_neighbor_coefficients{system.owner_neighbor_coefficients()};
     auto neighbor_owner_coefficients{system.neighbor_owner_coefficients()};
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto face_boundary_ids{mesh_->face_boundary_ids()};
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto face_boundary_ids{mesh.face_boundary_ids()};
 
-    for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+    for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
     {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};
         const double coefficient{face_primary_coefficients_[face_id]};
@@ -246,13 +249,14 @@ void ScalarDiffusionOperator::add_matrix_contributions(const ScalarBoundaryCondi
 void ScalarDiffusionOperator::add_boundary_rhs(const ScalarBoundaryConditions &boundary_conditions,
                                                const std::span<double> rhs) const
 {
-    validate_boundary_condition_count(*mesh_, boundary_conditions);
-    validate_rhs_size(*mesh_, rhs);
+    const Mesh &mesh{mesh_.get()};
+    validate_boundary_condition_count(mesh, boundary_conditions);
+    validate_rhs_size(mesh, rhs);
 
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto face_boundary_ids{mesh_->face_boundary_ids()};
-    const auto face_lengths{mesh_->face_lengths()};
-    for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto face_boundary_ids{mesh.face_boundary_ids()};
+    const auto face_lengths{mesh.face_lengths()};
+    for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
     {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};
         if (!adjacency.is_boundary())
@@ -277,17 +281,20 @@ void ScalarDiffusionOperator::add_boundary_rhs(const ScalarBoundaryConditions &b
 void ScalarDiffusionOperator::add_non_orthogonal_rhs(const ScalarBoundaryConditions &boundary_conditions,
                                                      const CellVectorField &gradient, const std::span<double> rhs) const
 {
-    validate_boundary_condition_count(*mesh_, boundary_conditions);
-    if (gradient.size() != mesh_->cell_count())
+    const Mesh &mesh{mesh_.get()};
+    validate_boundary_condition_count(mesh, boundary_conditions);
+    if (gradient.size() != mesh.cell_count())
     {
         throw std::invalid_argument("Scalar diffusion gradient size must match the mesh cell count.");
     }
-    validate_rhs_size(*mesh_, rhs);
+    validate_rhs_size(mesh, rhs);
+    if (detail::spans_overlap(rhs, gradient.values()))
+        throw std::invalid_argument("Scalar diffusion RHS must not overlap the gradient.");
 
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto face_boundary_ids{mesh_->face_boundary_ids()};
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto face_boundary_ids{mesh.face_boundary_ids()};
     const auto gradients{gradient.values()};
-    for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+    for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
     {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};
         const FaceData &data{face_data_[face_id]};

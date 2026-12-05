@@ -158,7 +158,7 @@ void validate_field_cardinalities(const Mesh &mesh, const CellVelocityField &vel
                                   const FaceFluxField &mass_flux)
 {
     const Index cell_count{mesh.cell_count()};
-    if (velocity.size() != cell_count || velocity.u().size() != cell_count || velocity.v().size() != cell_count)
+    if (velocity.size() != cell_count)
     {
         throw std::invalid_argument("SIMPLE velocity cardinality must match the Mesh cell count.");
     }
@@ -479,38 +479,40 @@ std::pair<MomentumResidual, MomentumResidual> physical_momentum_residuals(
 
 } // namespace
 
-IncompressibleSimpleSolver::IncompressibleSimpleSolver(const Mesh &mesh, const double density,
+IncompressibleSimpleSolver::IncompressibleSimpleSolver(BorrowedMesh mesh_ref, const double density,
                                                        const double dynamic_viscosity,
                                                        const ScalarConvectionScheme convection_scheme,
                                                        IncompressibleSimpleOptions options)
-    : IncompressibleSimpleSolver(mesh, density, dynamic_viscosity, convection_scheme, ScalarConvectionLimiter::None,
+    : IncompressibleSimpleSolver(mesh_ref, density, dynamic_viscosity, convection_scheme, ScalarConvectionLimiter::None,
                                  options)
 {
 }
 
-IncompressibleSimpleSolver::IncompressibleSimpleSolver(const Mesh &mesh, const double density,
+IncompressibleSimpleSolver::IncompressibleSimpleSolver(BorrowedMesh mesh_ref, const double density,
                                                        const double dynamic_viscosity,
                                                        const ScalarConvectionScheme convection_scheme,
                                                        const ScalarConvectionLimiter convection_limiter,
                                                        IncompressibleSimpleOptions options)
-    : mesh_(&mesh), density_(validate_positive_physical_coefficient(density, "SIMPLE density")),
-      options_(validate_options(options)), boundary_face_ids_(collect_boundary_face_ids(mesh)),
-      matrix_pattern_(std::make_shared<EigenSparseMatrixPattern>(mesh)),
+    : mesh_(mesh_ref), density_(validate_positive_physical_coefficient(density, "SIMPLE density")),
+      options_(validate_options(options)), boundary_face_ids_(collect_boundary_face_ids(mesh_ref.get())),
+      matrix_pattern_(std::make_shared<EigenSparseMatrixPattern>(mesh_ref)),
       u_momentum_solver_(matrix_pattern_, options_.momentum_linear_solver),
       v_momentum_solver_(matrix_pattern_, options_.momentum_linear_solver),
       pressure_correction_solver_(matrix_pattern_, options_.pressure_correction_linear_solver),
-      momentum_assembler_(mesh, validate_positive_physical_coefficient(dynamic_viscosity, "SIMPLE dynamic viscosity"),
+      momentum_assembler_(mesh_ref,
+                          validate_positive_physical_coefficient(dynamic_viscosity, "SIMPLE dynamic viscosity"),
                           convection_scheme, convection_limiter),
-      internal_face_interpolation_(mesh, density_), boundary_face_interpolation_(mesh, density_),
-      pressure_correction_assembler_(mesh), pressure_velocity_corrector_(mesh), previous_velocity_(mesh.cell_count()),
-      previous_mass_flux_(mesh.face_count()), u_gradient_(mesh.cell_count()), v_gradient_(mesh.cell_count()),
-      pressure_gradient_(mesh.cell_count()), pressure_correction_gradient_(mesh.cell_count()),
-      momentum_response_(mesh.cell_count()), face_pressure_response_(mesh.face_count()),
-      pressure_correction_(mesh.cell_count()), mass_imbalance_(mesh.cell_count()),
-      momentum_matrix_product_workspace_(mesh.cell_count()), u_momentum_system_(mesh), v_momentum_system_(mesh),
-      pressure_correction_system_(mesh)
+      internal_face_interpolation_(mesh_ref, density_), boundary_face_interpolation_(mesh_ref, density_),
+      pressure_correction_assembler_(mesh_ref), pressure_velocity_corrector_(mesh_ref),
+      previous_velocity_(mesh_ref.get().cell_count()), previous_mass_flux_(mesh_ref.get().face_count()),
+      u_gradient_(mesh_ref.get().cell_count()), v_gradient_(mesh_ref.get().cell_count()),
+      pressure_gradient_(mesh_ref.get().cell_count()), pressure_correction_gradient_(mesh_ref.get().cell_count()),
+      momentum_response_(mesh_ref.get().cell_count()), face_pressure_response_(mesh_ref.get().face_count()),
+      pressure_correction_(mesh_ref.get().cell_count()), mass_imbalance_(mesh_ref.get().cell_count()),
+      momentum_matrix_product_workspace_(mesh_ref.get().cell_count()), u_momentum_system_(mesh_ref),
+      v_momentum_system_(mesh_ref), pressure_correction_system_(mesh_ref)
 {
-    require_connected_cell_domain(mesh);
+    require_connected_cell_domain(mesh_ref.get());
 }
 
 IncompressibleSimpleResult IncompressibleSimpleSolver::solve(
@@ -519,16 +521,17 @@ IncompressibleSimpleResult IncompressibleSimpleSolver::solve(
     const PressureCorrectionBoundaryConditions &pressure_correction_boundary_conditions, CellVelocityField &velocity,
     CellScalarField &pressure, FaceFluxField &mass_flux, const SimpleIterationCallback &iteration_callback)
 {
+    const Mesh &mesh{mesh_.get()};
     const SimpleClock::time_point solve_start{SimpleClock::now()};
     SimpleTimingBreakdown timings;
 
-    validate_field_cardinalities(*mesh_, velocity, pressure, mass_flux);
-    validate_boundary_cardinalities(*mesh_, u_boundary_conditions, v_boundary_conditions, pressure_boundary_conditions,
+    validate_field_cardinalities(mesh, velocity, pressure, mass_flux);
+    validate_boundary_cardinalities(mesh, u_boundary_conditions, v_boundary_conditions, pressure_boundary_conditions,
                                     pressure_correction_boundary_conditions);
     validate_initial_values(velocity, pressure, mass_flux);
     const bool has_fixed_pressure{
         validate_pressure_boundary_semantics(pressure_boundary_conditions, pressure_correction_boundary_conditions)};
-    validate_velocity_boundary_compatibility(*mesh_, boundary_face_ids_, density_, u_boundary_conditions,
+    validate_velocity_boundary_compatibility(mesh, boundary_face_ids_, density_, u_boundary_conditions,
                                              v_boundary_conditions, pressure_correction_boundary_conditions, mass_flux);
     const ScalarBoundaryConditions pressure_correction_gradient_boundary_conditions{
         make_pressure_correction_gradient_boundary_conditions(pressure_correction_boundary_conditions)};
@@ -545,12 +548,12 @@ IncompressibleSimpleResult IncompressibleSimpleSolver::solve(
         std::copy(velocity.v().values().begin(), velocity.v().values().end(), previous_velocity_.v().values().begin());
 
         const SimpleClock::time_point velocity_gradient_start{SimpleClock::now()};
-        compute_least_squares_gradient(*mesh_, previous_velocity_.u(), u_boundary_conditions, u_gradient_);
-        compute_least_squares_gradient(*mesh_, previous_velocity_.v(), v_boundary_conditions, v_gradient_);
+        compute_least_squares_gradient(mesh, previous_velocity_.u(), u_boundary_conditions, u_gradient_);
+        compute_least_squares_gradient(mesh, previous_velocity_.v(), v_boundary_conditions, v_gradient_);
         timings.velocity_gradient_reconstruction_seconds += elapsed_seconds_since(velocity_gradient_start);
 
         const SimpleClock::time_point pressure_gradient_start{SimpleClock::now()};
-        compute_least_squares_gradient(*mesh_, pressure, pressure_boundary_conditions, pressure_gradient_);
+        compute_least_squares_gradient(mesh, pressure, pressure_boundary_conditions, pressure_gradient_);
         timings.pressure_gradient_reconstruction_seconds += elapsed_seconds_since(pressure_gradient_start);
 
         const SimpleClock::time_point momentum_assembly_start{SimpleClock::now()};
@@ -585,7 +588,7 @@ IncompressibleSimpleResult IncompressibleSimpleSolver::solve(
         require_converged(v_solve, "v-momentum");
 
         const SimpleClock::time_point momentum_response_start{SimpleClock::now()};
-        compute_momentum_pressure_response(*mesh_, u_momentum_system_, v_momentum_system_, momentum_response_);
+        compute_momentum_pressure_response(mesh, u_momentum_system_, v_momentum_system_, momentum_response_);
         timings.momentum_pressure_response_seconds += elapsed_seconds_since(momentum_response_start);
         const bool relax_momentum{options_.momentum_relaxation_factor != 1.0};
         const bool relax_rhie_chow_flux{options_.rhie_chow_flux_relaxation_factor != 1.0};
@@ -603,17 +606,17 @@ IncompressibleSimpleResult IncompressibleSimpleSolver::solve(
             velocity, previous_velocity_, pressure, pressure_gradient_, momentum_response_,
             pressure_boundary_conditions, pressure_correction_boundary_conditions, previous_mass_flux_,
             options_.momentum_relaxation_factor, mass_flux, face_pressure_response_);
-        double rhie_chow_flux_relative_residual{};
+        std::optional<double> rhie_chow_flux_relative_residual;
         if (preserve_previous_mass_flux)
         {
             const double relaxation_factor{options_.rhie_chow_flux_relaxation_factor};
-            const auto face_adjacencies{mesh_->face_adjacencies()};
-            const auto face_boundary_ids{mesh_->face_boundary_ids()};
+            const auto face_adjacencies{mesh.face_adjacencies()};
+            const auto face_boundary_ids{mesh.face_boundary_ids()};
 
             double maximum_flux_change{};
             double flux_scale{};
 
-            for (Index face_id = 0; face_id < mesh_->face_count(); ++face_id)
+            for (Index face_id = 0; face_id < mesh.face_count(); ++face_id)
             {
                 if (face_adjacencies[face_id].is_boundary())
                 {
@@ -679,7 +682,7 @@ IncompressibleSimpleResult IncompressibleSimpleSolver::solve(
         require_converged(pressure_correction_solve, "pressure-correction");
 
         const SimpleClock::time_point pressure_correction_gradient_start{SimpleClock::now()};
-        compute_least_squares_gradient(*mesh_, pressure_correction_, pressure_correction_gradient_boundary_conditions,
+        compute_least_squares_gradient(mesh, pressure_correction_, pressure_correction_gradient_boundary_conditions,
                                        pressure_correction_gradient_);
         timings.pressure_correction_gradient_reconstruction_seconds +=
             elapsed_seconds_since(pressure_correction_gradient_start);
@@ -693,7 +696,7 @@ IncompressibleSimpleResult IncompressibleSimpleSolver::solve(
         timings.field_correction_seconds += elapsed_seconds_since(field_correction_start);
 
         const SimpleClock::time_point convergence_diagnostics_start{SimpleClock::now()};
-        compute_cell_mass_imbalance(*mesh_, mass_flux, mass_imbalance_);
+        compute_cell_mass_imbalance(mesh, mass_flux, mass_imbalance_);
 
         const ContinuityDiagnostics continuity{compute_continuity_diagnostics(mass_imbalance_.values(), mass_flux)};
         result = {
@@ -708,18 +711,19 @@ IncompressibleSimpleResult IncompressibleSimpleSolver::solve(
             timings,
         };
         result.converged = result.velocity_relative_change <= options_.velocity_relative_tolerance &&
-                           result.rhie_chow_flux_relative_residual <= options_.rhie_chow_flux_relative_tolerance &&
+                           (!result.rhie_chow_flux_relative_residual ||
+                            *result.rhie_chow_flux_relative_residual <= options_.rhie_chow_flux_relative_tolerance) &&
                            result.provisional_continuity_relative_residual <= options_.continuity_relative_tolerance;
         timings.convergence_diagnostics_seconds += elapsed_seconds_since(convergence_diagnostics_start);
         if (result.converged)
         {
             const SimpleClock::time_point current_velocity_gradient_start{SimpleClock::now()};
-            compute_least_squares_gradient(*mesh_, velocity.u(), u_boundary_conditions, u_gradient_);
-            compute_least_squares_gradient(*mesh_, velocity.v(), v_boundary_conditions, v_gradient_);
+            compute_least_squares_gradient(mesh, velocity.u(), u_boundary_conditions, u_gradient_);
+            compute_least_squares_gradient(mesh, velocity.v(), v_boundary_conditions, v_gradient_);
             timings.velocity_gradient_reconstruction_seconds += elapsed_seconds_since(current_velocity_gradient_start);
 
             const SimpleClock::time_point current_pressure_gradient_start{SimpleClock::now()};
-            compute_least_squares_gradient(*mesh_, pressure, pressure_boundary_conditions, pressure_gradient_);
+            compute_least_squares_gradient(mesh, pressure, pressure_boundary_conditions, pressure_gradient_);
             timings.pressure_gradient_reconstruction_seconds += elapsed_seconds_since(current_pressure_gradient_start);
 
             const SimpleClock::time_point physical_assembly_start{SimpleClock::now()};
@@ -762,6 +766,7 @@ IncompressibleSimpleResult IncompressibleSimpleSolver::solve(
         if (iteration_callback)
         {
             iteration_callback(iteration_info);
+            static_cast<void>(mesh_.get());
         }
         if (result.converged)
         {

@@ -50,6 +50,7 @@ class EigenBiCGSTABSolver
     /// Updates coefficients and prepares a matrix for subsequent solves.
     ///
     /// Reuses compressed storage for an unchanged Mesh, retaining explicit zeros.
+    /// A failed preparation invalidates the previous preparation.
     /// Without an explicit shared pattern, another Mesh rebuilds the pattern.
     ///
     /// Directed off-diagonal coefficients are copied without symmetrization.
@@ -70,6 +71,8 @@ class EigenBiCGSTABSolver
     /// roundoff headroom. The explicit check uses the requested public tolerance.
     /// An exactly zero RHS returns the zero solution with zero iterations.
     ///
+    /// On numerical failure after Eigen starts, solution can contain a trial.
+    /// Only a returned success certifies its explicit residual.
     /// @throws std::logic_error If `compute_matrix()` has not succeeded.
     /// @throws std::invalid_argument If cardinalities differ, spans overlap,
     ///         or an input value is non-finite.

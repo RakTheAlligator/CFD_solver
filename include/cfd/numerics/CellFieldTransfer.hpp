@@ -1,5 +1,9 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
+#include "cfd/field/CellScalarView.hpp"
+
 #include "cfd/math/Point2.hpp"
 #include "cfd/math/Vector2.hpp"
 #include "cfd/mesh/Types.hpp"
@@ -9,7 +13,6 @@
 namespace cfd
 {
 
-class CellScalarField;
 class CellVectorField;
 class Mesh;
 class ScalarBoundaryConditions;
@@ -29,13 +32,16 @@ class ScalarBoundaryConditions;
 /// @note The mapping owns one source ID and displacement per target cell.
 ///       Valid applications allocate nothing and copy no field-sized arrays.
 ///       Velocity components use the same scalar API; face fluxes are not transferred.
+/// Both transfer methods validate before writing the target. A failed linear
+/// reconstruction may modify the gradient scratch, which must be recomputed.
+/// Source and target views must not overlap each other or the reconstruction workspace.
 class CellFieldTransfer
 {
   public:
     /// Builds a fixed geometric mapping; the spatial search storage is then released.
     /// @throws std::invalid_argument If either mesh has no cells.
     /// @throws std::runtime_error If a target center is not covered by the source mesh.
-    CellFieldTransfer(const Mesh &source_mesh, const Mesh &target_mesh);
+    CellFieldTransfer(BorrowedMesh source_mesh, BorrowedMesh target_mesh);
 
     CellFieldTransfer(const CellFieldTransfer &) = delete;
     CellFieldTransfer &operator=(const CellFieldTransfer &) = delete;
@@ -49,7 +55,7 @@ class CellFieldTransfer
     /// @throws std::invalid_argument If mesh storage/cardinalities changed,
     ///         field cardinalities differ, or source and target are the same field.
     /// @throws std::runtime_error If a used source value is non-finite.
-    void apply_piecewise_constant(const CellScalarField &source, CellScalarField &target) const;
+    void apply_piecewise_constant(ConstCellScalarView source, CellScalarView target) const;
 
     /// Computes source WLS gradients, then writes `phi_S + grad(phi_S) . (x_T - x_S)`.
     ///
@@ -61,9 +67,9 @@ class CellFieldTransfer
     ///         boundary cardinality, or in-place transfer.
     /// @throws std::runtime_error For non-finite source/reconstructed values or
     ///         an unusable source WLS stencil.
-    void apply_linear_reconstruction(const CellScalarField &source,
+    void apply_linear_reconstruction(ConstCellScalarView source,
                                      const ScalarBoundaryConditions &source_boundary_conditions,
-                                     CellVectorField &source_gradient_workspace, CellScalarField &target) const;
+                                     CellVectorField &source_gradient_workspace, CellScalarView target) const;
 
   private:
     struct Entry
@@ -72,13 +78,10 @@ class CellFieldTransfer
         Vector2 displacement{};
     };
 
-    void validate_fields(const CellScalarField &source, const CellScalarField &target) const;
+    void validate_fields(ConstCellScalarView source, ConstCellScalarView target) const;
 
-    const Mesh *source_mesh_;
-    const Mesh *target_mesh_;
-    const Point2 *source_centers_;
-    const Point2 *target_centers_;
-    Index source_cell_count_;
+    BorrowedMesh source_mesh_;
+    BorrowedMesh target_mesh_;
     std::vector<Entry> entries_;
 };
 

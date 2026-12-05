@@ -24,7 +24,8 @@ namespace cfd
 ///
 /// @note Copy construction is a deep O(N) copy that allocates and copies both
 ///       response arrays. Numerical hot paths should pass this field by
-///       reference.
+///       reference. Component access borrows storage from an lvalue.
+///       Treat saved views as invalid after moving or destroying the owner.
 class CellMomentumPressureResponse
 {
   public:
@@ -50,31 +51,34 @@ class CellMomentumPressureResponse
 
     /// Returns the mutable response associated with the u-momentum diagonal.
     [[nodiscard]]
-    CellScalarField &u() noexcept
+    CellScalarView u() & noexcept
     {
         return u_response_;
     }
 
     /// Returns the read-only response associated with the u-momentum diagonal.
     [[nodiscard]]
-    const CellScalarField &u() const noexcept
+    ConstCellScalarView u() const & noexcept
     {
         return u_response_;
     }
 
     /// Returns the mutable response associated with the v-momentum diagonal.
     [[nodiscard]]
-    CellScalarField &v() noexcept
+    CellScalarView v() & noexcept
     {
         return v_response_;
     }
 
     /// Returns the read-only response associated with the v-momentum diagonal.
     [[nodiscard]]
-    const CellScalarField &v() const noexcept
+    ConstCellScalarView v() const & noexcept
     {
         return v_response_;
     }
+
+    ConstCellScalarView u() const && = delete;
+    ConstCellScalarView v() const && = delete;
 
   private:
     CellScalarField u_response_;

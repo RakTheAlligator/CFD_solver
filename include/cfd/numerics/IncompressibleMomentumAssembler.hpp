@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 #include "cfd/numerics/ScalarConvectionOperator.hpp"
 #include "cfd/numerics/ScalarDiffusionOperator.hpp"
 
@@ -47,7 +49,7 @@ class IncompressibleMomentumAssembler
     ///         unsupported, or their combination is unsupported.
     /// @throws std::runtime_error If face geometry is unusable by a composed
     ///         operator.
-    IncompressibleMomentumAssembler(const Mesh &mesh, double dynamic_viscosity,
+    IncompressibleMomentumAssembler(BorrowedMesh mesh, double dynamic_viscosity,
                                     ScalarConvectionScheme convection_scheme = ScalarConvectionScheme::FirstOrderUpwind,
                                     ScalarConvectionLimiter convection_limiter = ScalarConvectionLimiter::None);
 
@@ -79,7 +81,7 @@ class IncompressibleMomentumAssembler
                   double relaxation_factor, ScalarLinearSystem &u_system, ScalarLinearSystem &v_system);
 
   private:
-    const Mesh *mesh_;
+    BorrowedMesh mesh_;
     ScalarDiffusionOperator diffusion_;
     ScalarConvectionOperator convection_;
     std::vector<double> linear_upwind_limiter_workspace_;

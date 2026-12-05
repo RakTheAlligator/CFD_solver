@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 namespace cfd
 {
 
@@ -25,7 +27,7 @@ class IncompressiblePressureVelocityCorrection
 {
   public:
     /// Constructs a correction component for a fixed Mesh.
-    explicit IncompressiblePressureVelocityCorrection(const Mesh &mesh) noexcept;
+    explicit IncompressiblePressureVelocityCorrection(BorrowedMesh mesh) noexcept;
 
     IncompressiblePressureVelocityCorrection(const IncompressiblePressureVelocityCorrection &) = delete;
     IncompressiblePressureVelocityCorrection &operator=(const IncompressiblePressureVelocityCorrection &) = delete;
@@ -90,7 +92,7 @@ class IncompressiblePressureVelocityCorrection
                           const CellMomentumPressureResponse &momentum_response, CellVelocityField &velocity) const;
 
   private:
-    const Mesh *mesh_;
+    BorrowedMesh mesh_;
 };
 
 } // namespace cfd

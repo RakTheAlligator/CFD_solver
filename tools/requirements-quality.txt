@@ -1,0 +1,6 @@
+-r requirements-cad.txt
+pip==26.3
+fonttools==4.69.1
+numpy==2.5.5
+pyparsing==3.3.3
+typing_extensions==4.16.0

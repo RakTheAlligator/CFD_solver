@@ -1,0 +1,168 @@
+#pragma once
+
+#include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
+
+#include <array>
+#include <limits>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace cfd
+{
+
+struct AxisymmetricEulerOptions
+{
+    double cfl{0.2};                 ///< Finite, 0 < CFL <= 1; positivity may require a smaller step.
+    Index maximum_step_attempts{20}; ///< Includes the first candidate; subsequent attempts halve dt globally.
+    Index maximum_steps{1000000};    ///< Total accepted-step limit over the solver lifetime.
+    bool collect_timings{false};     ///< Optional wall-clock instrumentation, including per-boundary-face clocks.
+    Index maximum_rejected_steps{std::numeric_limits<Index>::max()}; ///< Cumulative safety limit, never exceeded.
+};
+
+/// Diagnostics of the last accepted step; counters are cumulative.
+struct AxisymmetricEulerResult
+{
+    double time{};
+    double time_step{};
+    double cfl{}; ///< Configured CFL upper bound, before final-time clipping/backtracking.
+    Index accepted_steps{};
+    Index rejected_steps{};
+    double minimum_density{};
+    double maximum_density{};
+    double minimum_pressure{};
+    double maximum_pressure{};
+    EulerIntegralQuantities integrals;
+    EulerIntegralQuantities boundary_outflow_rate;
+    double radial_pressure_source_rate{};
+    /// I_new - I_old + dt*(boundary_outflow - geometric_source - additional_source).
+    EulerIntegralQuantities balance_error;
+    bool operator==(const AxisymmetricEulerResult &) const = default;
+};
+
+/// Owned accepted state, not a visualization field. Constructed only on demand.
+struct AxisymmetricEulerRestartState
+{
+    ConservativeField conservative;
+    AxisymmetricEulerResult diagnostics;
+};
+
+/// Current-state CFL proposal, before final-time clipping or positivity retries.
+/// The read-only spectral sums belong to the solver; the view is invalidated by
+/// its next accepted step, move or destruction. No allocation or field copy.
+struct EulerCflEvaluation
+{
+    double time_step{};
+    std::span<const double> cell_wave_sums; ///< sum_f(|S_axi,f| * lambda_f), using the actual flux/BC waves.
+};
+
+/// First-order, no-swirl axisymmetric Euler / Rusanov / global forward Euler.
+///
+/// Owns precomputed revolution metrics, BCs and persistent current/candidate,
+/// residual and wave-sum buffers. The initial state is deep-copied once; steps
+/// alternate buffers without field copies or allocations on the valid path.
+/// Mesh must outlive this object and must not be moved from or replaced.
+/// Views from state() remain valid only until the next accepted step or move.
+/// No I/O, implicit solve, clipping or viscosity. Open BCs use the local normal
+/// characteristic closures documented in CompressibleBoundaryConditions.md.
+/// Farfield uses the normal Riemann boundary in AxisymmetricEulerFarfield.md.
+class AxisymmetricEulerSolver
+{
+  public:
+    /// @throws std::invalid_argument For invalid options, cardinality or BC geometry.
+    /// @throws std::runtime_error For invalid geometry or inadmissible initial gas states.
+    /// An optional source is copied once and held constant in time. Entries are
+    /// already integrated over each revolved cell, ordered like the field,
+    /// in kg/s, N, N, W. The rates may have either sign.
+    AxisymmetricEulerSolver(BorrowedMesh mesh, const ConservativeField &initial_state, CaloricallyPerfectGas gas,
+                            EulerBoundaryConditions boundary_conditions, AxisymmetricEulerOptions options = {},
+                            std::span<const EulerIntegralQuantities> additional_cell_sources = {});
+
+    /// Restores a validated accepted state; scratch is recomputed, timing counters restart at zero.
+    /// Mesh/EOS/BC compatibility across files belongs to the checkpoint reader.
+    /// @throws std::invalid_argument For inconsistent times, counters or diagnostics.
+    AxisymmetricEulerSolver(BorrowedMesh mesh, const AxisymmetricEulerRestartState &restart, CaloricallyPerfectGas gas,
+                            EulerBoundaryConditions boundary_conditions, AxisymmetricEulerOptions options = {});
+
+    /// Deep copy of conservative storage, only when explicitly requested (e.g. checkpoint).
+    /// @throws std::logic_error If configured with additional sources, which the restart cannot store.
+    [[nodiscard]] AxisymmetricEulerRestartState restart_state() const;
+
+    AxisymmetricEulerSolver(const AxisymmetricEulerSolver &) = delete;
+    AxisymmetricEulerSolver &operator=(const AxisymmetricEulerSolver &) = delete;
+    AxisymmetricEulerSolver(AxisymmetricEulerSolver &&) noexcept = default;
+    AxisymmetricEulerSolver &operator=(AxisymmetricEulerSolver &&) noexcept = delete;
+    ~AxisymmetricEulerSolver() = default;
+
+    [[nodiscard]] const ConservativeField &state() const noexcept
+    {
+        return states_.at(current_);
+    }
+
+    [[nodiscard]] const AxisymmetricEulerResult &diagnostics() const noexcept
+    {
+        return result_;
+    }
+
+    [[nodiscard]] const AxisymmetricGeometry &geometry() const noexcept
+    {
+        return spatial_.geometry();
+    }
+
+    [[nodiscard]] const AxisymmetricEulerTimings &timings() const noexcept
+    {
+        return timings_;
+    }
+
+    /// Domain sum of the time-independent additional rates, excluding radial pressure.
+    [[nodiscard]] EulerIntegralQuantities additional_source_rate() const noexcept
+    {
+        return additional_source_rate_;
+    }
+
+    /// Evaluates sum(abs(R_C)) on the current accepted state using the existing
+    /// assembler, never a stale pre-update residual. Does not change state,
+    /// time or accepted-step diagnostics. Prepared scratch can serve the next
+    /// step; accepting a step invalidates it. No allocation on the valid path.
+    /// Spatial flux/BC/arithmetic failures propagate without retry. No step is selected.
+    [[nodiscard]] EulerResidualEvaluation evaluate_steady_residual();
+
+    /// Explicitly requested diagnostic using the same cached assembly as step().
+    /// Does not advance time or change accepted-state diagnostics. No extra work
+    /// in ordinary steps; assembly errors propagate exactly as for step().
+    [[nodiscard]] EulerCflEvaluation evaluate_cfl();
+
+    /// Accepts one step, clipped to final_time, or does nothing if already there.
+    /// dt = CFL*min(V/sum(A*lambda)); zero-area axis faces contribute nothing.
+    /// The radial source is explicit; this face CFL alone is not a positivity
+    /// theorem. Inadmissible candidates halve dt, with a bounded attempt count.
+    /// Candidate EOS failures and typed characteristic incompatibilities halve dt.
+    /// Characteristic faces are checked before acceptance using the same flux
+    /// evaluation as assembly. Other arithmetic and configuration failures propagate.
+    /// On failure the last accepted state/time are preserved; rejected-step counts
+    /// include all tested invalid candidates. Diagnostics describe accepted steps.
+    /// @throws std::invalid_argument If final_time is non-finite or earlier than time.
+    /// @throws std::runtime_error For non-representable arithmetic, no positive
+    ///         time advance, exhausted attempts (with candidate context), or step limit.
+    const AxisymmetricEulerResult &step(double final_time);
+
+    /// Repeatedly calls step() up to final_time. No callbacks or hidden output.
+    const AxisymmetricEulerResult &advance_to(double final_time);
+
+  private:
+    void prepare_spatial_residual();
+    double prepare_time_step();
+
+    detail::AxisymmetricEulerSpatialOperator spatial_;
+    AxisymmetricEulerOptions options_;
+    std::array<ConservativeField, 2> states_;
+    Index current_{};
+    AxisymmetricEulerResult result_;
+    bool spatial_residual_ready_{};
+    std::optional<double> assembled_time_step_; ///< Valid only for the current accepted state and steady BCs.
+    AxisymmetricEulerTimings timings_;
+    std::vector<EulerIntegralQuantities> additional_cell_sources_;
+    EulerIntegralQuantities additional_source_rate_;
+};
+
+} // namespace cfd

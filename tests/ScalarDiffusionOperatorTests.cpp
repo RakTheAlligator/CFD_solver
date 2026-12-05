@@ -552,6 +552,15 @@ void test_rejects_cardinality_mismatches_and_aliasing()
     const cfd::ScalarBoundaryConditions boundary_conditions{make_uniform_neumann_conditions(1)};
     cfd::CellScalarField flux_balance{mesh.cell_count()};
 
+    cfd::CellScalarField overlapping{3, 7.0};
+    const cfd::ConstCellScalarView input{overlapping.values().first(2)};
+    const cfd::CellScalarView output{overlapping.values().subspan(1)};
+    require_throws<std::invalid_argument>(
+        [&] { diffusion.compute_flux_balance(input, boundary_conditions, gradient, output); },
+        "Scalar diffusion accepted views with a partial overlap.");
+    require(overlapping[0] == 7.0 && overlapping[1] == 7.0 && overlapping[2] == 7.0,
+            "Aliased diffusion views were mutated before rejection.");
+
     require_throws<std::invalid_argument>(
         [&diffusion, &boundary_conditions, &gradient, &flux_balance]() {
             const cfd::CellScalarField wrong_field{3};

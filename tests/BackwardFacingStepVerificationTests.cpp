@@ -73,6 +73,20 @@ void test_gci_reports_nearly_identical_values_as_unusable()
     require(!result.has_value(), "GCI accepted a zero fine-to-medium solution difference.");
 }
 
+void test_gci_invariant_under_change_of_units()
+{
+    for (const double scale : {1e-200, 1.0, 1e200})
+    {
+        const auto result{
+            cfd::verification::compute_grid_convergence_index(1.125 * scale, 1.5 * scale, 3.0 * scale, 2.0, 2.0)};
+        if (!result)
+            cfd::test::fail("A change of units suppressed a resolved refinement difference.");
+        require_near(result->apparent_order, 2.0, 1e-13, "Quadratic refinement error.");
+        require_near(result->extrapolated_value / scale, 1.0, 1e-13, "Scale-independent extrapolation.");
+        require_near(result->fine_grid_convergence_index, 1.25 / 9.0, 1e-13, "Dimensionless GCI depends on units.");
+    }
+}
+
 void test_estimates_durable_primary_reattachment()
 {
     constexpr std::array samples{
@@ -114,6 +128,7 @@ int main()
     failure_count += cfd::test::run_test("parabolic inlet face averages preserve flow",
                                          test_parabolic_inlet_face_averages_preserve_flow);
     failure_count += cfd::test::run_test("Celik first table GCI example", test_celik_first_table_example);
+    failure_count += cfd::test::run_test("GCI change of units", test_gci_invariant_under_change_of_units);
     failure_count += cfd::test::run_test("GCI zero difference", test_gci_reports_nearly_identical_values_as_unusable);
     failure_count += cfd::test::run_test("durable primary reattachment", test_estimates_durable_primary_reattachment);
     failure_count += cfd::test::run_test("missing primary recirculation", test_rejects_missing_primary_recirculation);

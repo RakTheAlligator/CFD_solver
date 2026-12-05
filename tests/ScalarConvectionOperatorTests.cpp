@@ -1000,6 +1000,14 @@ void test_hybrid_conductance_validation()
         },
         "Hybrid convection accepted an incorrect conductance cardinality.");
 
+    std::vector<double> conductances(mesh.face_count(), 1.0);
+    const cfd::CellScalarView conductance_output{std::span{conductances}.subspan(1, mesh.cell_count())};
+    require_throws<std::invalid_argument>(
+        [&] { convection.compute_flux_balance(field, conditions, face_flux, conductance_output, conductances); },
+        "Hybrid convection accepted output backed by its conductances.");
+    require(std::ranges::all_of(conductances, [](double value) { return value == 1.0; }),
+            "Rejected Hybrid balance changed its conductances.");
+
     const auto require_invalid_conductance = [&](const double invalid_conductance) {
         std::vector<double> conductances(mesh.face_count(), 1.0);
         conductances[first_boundary_face_id(mesh)] = invalid_conductance;
@@ -1084,6 +1092,22 @@ void test_rejects_incompatible_inputs_and_aliasing()
             convection.add_boundary_rhs(conditions, face_flux, wrong_rhs);
         },
         "Scalar convection accepted a boundary RHS with incorrect cardinality.");
+    cfd::FaceFluxField mutable_flux{mesh.face_count(), -1.0};
+    const auto flux_slice{mutable_flux.values().subspan(1, mesh.cell_count())};
+    require_throws<std::invalid_argument>([&] { convection.add_boundary_rhs(conditions, mutable_flux, flux_slice); },
+                                          "Boundary RHS cannot write into an offset slice of carrier flux.");
+    const cfd::ScalarConvectionOperator hybrid{mesh, cfd::ScalarConvectionScheme::Hybrid};
+    std::vector<double> conductances(mesh.face_count(), 1.0);
+    const auto conductance_slice{std::span{conductances}.subspan(1, mesh.cell_count())};
+    require_throws<std::invalid_argument>(
+        [&] { hybrid.add_boundary_rhs(conditions, face_flux, conductance_slice, conductances); },
+        "Hybrid boundary RHS cannot write into an offset slice of conductances.");
+    cfd::ScalarLinearSystem hybrid_system{mesh};
+    const auto matrix_coefficients{hybrid_system.owner_neighbor_coefficients()};
+    std::ranges::fill(matrix_coefficients, 1.0);
+    require_throws<std::invalid_argument>(
+        [&] { hybrid.add_matrix_contributions(conditions, face_flux, hybrid_system, matrix_coefficients); },
+        "Hybrid assembly cannot read conductances from coefficients it modifies.");
 }
 
 void test_does_not_mutate_inputs()
@@ -1696,6 +1720,19 @@ void test_barth_jespersen_validation_none_compatibility_and_input_immutability()
             limited.add_deferred_correction_rhs(field, conditions, gradient, face_flux, offset_flux_workspace, rhs);
         },
         "Barth-Jespersen assembly accepted a workspace partially overlapping face-flux storage.");
+    const cfd::FaceFluxField carrier_before{face_flux};
+    const cfd::CellScalarView carrier_output{offset_flux_workspace};
+    const cfd::ScalarConvectionOperator linear{mesh, cfd::ScalarConvectionScheme::Linear};
+    require_throws<std::invalid_argument>(
+        [&] { linear.compute_flux_balance(field, conditions, face_flux, carrier_output); },
+        "Linear convection accepted output backed by carrier flux.");
+    require_throws<std::invalid_argument>(
+        [&] { default_unlimited.compute_flux_balance(field, conditions, face_flux, gradient, carrier_output); },
+        "Unlimited LinearUpwind accepted output backed by carrier flux.");
+    require_throws<std::invalid_argument>(
+        [&] { limited.compute_flux_balance(field, conditions, face_flux, gradient, limiter, carrier_output); },
+        "Limited LinearUpwind accepted output backed by carrier flux.");
+    require(std::ranges::equal(face_flux.values(), carrier_before.values()), "Rejected balance changed carrier flux.");
     const auto offset_flux_rhs{face_flux.values().subspan(1, mesh.cell_count())};
     require_throws<std::invalid_argument>(
         [&]() { default_unlimited.add_deferred_correction_rhs(gradient, face_flux, offset_flux_rhs); },

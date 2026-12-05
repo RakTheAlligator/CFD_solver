@@ -100,7 +100,7 @@ In the tested Cartesian Poiseuille grids (64/256/1024 cells), the analytically z
 
 This full check is performed only when the three existing criteria pass. Existing field/system workspace is reused without field-sized allocations. The optional result/callback diagnostics are absent on iterations where no check occurred, rather than retaining a stale residual. Their gradient, assembly and matrix-product costs enter the existing corresponding timing counters. The check does not solve a new system or change relaxation, Rhie-Chow or correction formulas. An inner linear-solver failure remains an error regardless of the absolute allowance.
 
-Eigen separately reports its own estimated relative residual and iteration count for each BiCGSTAB or conjugate-gradient solve. The Eigen values describe the internal iterative linear solve and are not interchangeable with the external momentum residuals.
+The linear wrappers report the Eigen iteration count and explicitly recompute `||b - Ax||₂ / ||b||₂` against the prepared sparse matrix. A nonzero RHS requires both Eigen success and an explicit residual within the requested tolerance. These diagnostics describe the linear solve. The external momentum checks above use the corrected fields and the unrelaxed equations.
 
 ## Continuity and convergence
 
@@ -138,15 +138,15 @@ faces on which provisional Rhie-Chow flux relaxation is applied.
 `FixedMassFlux` boundaries are excluded because their imposed flux is not
 relaxed.
 
-With `alpha_u < 1` and `alpha_rc == 1`, this residual remains active. Only the
-fully unrelaxed path (`alpha_u == 1` and `alpha_rc == 1`) reports zero for this
-diagnostic in the current implementation.
+With `alpha_u < 1` and `alpha_rc == 1`, this residual remains active. On the
+fully unrelaxed path (`alpha_u == 1` and `alpha_rc == 1`), this diagnostic is
+absent (an empty CSV value) and the existing stopping rule omits this check.
 
 Outer SIMPLE convergence therefore requires:
 
 ```text
 velocity_relative_change <= velocity_relative_tolerance
-rhie_chow_flux_relative_residual <= rhie_chow_flux_relative_tolerance
+rhie_chow_flux_relative_residual <= rhie_chow_flux_relative_tolerance (when available)
 provisional_continuity_relative_residual <= continuity_relative_tolerance
 (x_momentum_relative_residual <= velocity_relative_tolerance
  OR x_momentum_absolute_residual <= momentum_absolute_tolerance)
@@ -156,7 +156,7 @@ provisional_continuity_relative_residual <= continuity_relative_tolerance
 
 The last two conditions require an actual current-state check. If they fail, iterations continue; reaching the limit returns `converged == false`. Stagnant variables or an inner solver accepting its initial guess are not sufficient evidence of physical momentum convergence.
 
-The face-flux criterion prevents convergence from being reported while the
+When active, the face-flux criterion prevents convergence from being reported while the
 momentum-weighted flux is still moving toward its fixed point, independently
 of whether an additional alpha_rc blend is applied.
 

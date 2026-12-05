@@ -172,6 +172,38 @@ void test_apply_matrix_validates_cardinality_and_aliasing()
             system.apply_matrix(aliased, aliased);
         },
         "Scalar system accepted overlapping input and output spans.");
+    cfd::ScalarLinearSystem mutable_system{build_result.mesh};
+    mutable_system.diagonal()[0] = 4.0;
+    require_throws<std::invalid_argument>([&] { mutable_system.apply_matrix(valid_input, mutable_system.diagonal()); },
+                                          "Matrix product cannot write into its diagonal.");
+    require_throws<std::invalid_argument>(
+        [&] {
+            mutable_system.apply_matrix(valid_input,
+                                        mutable_system.owner_neighbor_coefficients().subspan(1, valid_input.size()));
+        },
+        "Matrix product cannot write into an offset slice of face coefficients.");
+    require_near(mutable_system.diagonal()[0], 4.0, 0, "Invalid output changed matrix coefficients.");
+}
+
+void test_rejects_invalidated_mesh_before_writing()
+{
+    static_assert(!std::is_constructible_v<cfd::ScalarLinearSystem, cfd::Mesh &&>);
+    auto built{cfd::build_mesh(make_two_cell_mesh())};
+    const cfd::ScalarLinearSystem system{built.mesh};
+    const auto moved{std::move(built.mesh)};
+    const std::array input{1.0, 2.0};
+    std::array output{3.0, 4.0};
+    require_throws<std::invalid_argument>([&] { system.apply_matrix(input, output); },
+                                          "Matrix product read from a moved Mesh.");
+    require(output == std::array{3.0, 4.0}, "A moved Mesh changed the matrix product.");
+    const auto expired = [] {
+        const auto temporary{cfd::build_mesh(make_two_cell_mesh())};
+        return cfd::ScalarLinearSystem{temporary.mesh};
+    }();
+    require_throws<std::invalid_argument>([&] { expired.apply_matrix(input, output); },
+                                          "Matrix product read from a destroyed Mesh.");
+    require(output == std::array{3.0, 4.0}, "An invalid borrow changed the matrix product.");
+    require(moved.cell_count() == input.size(), "Moving the Mesh lost its cell data.");
 }
 
 } // namespace
@@ -188,5 +220,6 @@ int main()
     failure_count += cfd::test::run_test("scalar linear system cardinality and alias validation",
                                          test_apply_matrix_validates_cardinality_and_aliasing);
 
+    failure_count += cfd::test::run_test("invalidated Mesh borrow", test_rejects_invalidated_mesh_before_writing);
     return cfd::test::finish_tests(failure_count, "scalar linear system");
 }

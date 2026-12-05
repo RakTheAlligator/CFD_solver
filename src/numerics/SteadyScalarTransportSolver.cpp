@@ -56,13 +56,14 @@ double relative_difference(const std::span<const double> first, const std::span<
 
 } // namespace
 
-SteadyScalarTransportSolver::SteadyScalarTransportSolver(const Mesh &mesh, const double diffusion_coefficient,
+SteadyScalarTransportSolver::SteadyScalarTransportSolver(BorrowedMesh mesh_ref, const double diffusion_coefficient,
                                                          const ScalarConvectionScheme scheme,
                                                          const ScalarConvectionLimiter limiter,
                                                          const SteadyScalarTransportOptions options)
-    : mesh_(&mesh), options_(validated_options(options)), assembler_(mesh, diffusion_coefficient, scheme, limiter),
-      system_(mesh), linear_solver_(options_.linear_solver), gradient_(mesh.cell_count()),
-      previous_field_(mesh.cell_count()), matrix_product_(mesh.cell_count())
+    : mesh_(mesh_ref), options_(validated_options(options)),
+      assembler_(mesh_ref, diffusion_coefficient, scheme, limiter), system_(mesh_ref),
+      linear_solver_(options_.linear_solver), gradient_(mesh_ref.get().cell_count()),
+      previous_field_(mesh_ref.get().cell_count()), matrix_product_(mesh_ref.get().cell_count())
 {
 }
 
@@ -70,7 +71,8 @@ SteadyScalarTransportResult SteadyScalarTransportSolver::solve(const FaceFluxFie
                                                                const ScalarBoundaryConditions &boundary_conditions,
                                                                CellScalarField &field)
 {
-    if (field.size() != mesh_->cell_count())
+    const Mesh &mesh{mesh_.get()};
+    if (field.size() != mesh.cell_count())
     {
         throw std::invalid_argument("Scalar transport field cardinality must match the Mesh.");
     }
@@ -84,7 +86,7 @@ SteadyScalarTransportResult SteadyScalarTransportSolver::solve(const FaceFluxFie
 
     assembler_.assemble_matrix(boundary_conditions, face_flux, system_);
     linear_solver_.compute_matrix(system_);
-    compute_least_squares_gradient(*mesh_, field, boundary_conditions, gradient_);
+    compute_least_squares_gradient(mesh, field, boundary_conditions, gradient_);
     assembler_.assemble_rhs(field, gradient_, boundary_conditions, face_flux, system_);
 
     SteadyScalarTransportResult result;
@@ -103,7 +105,7 @@ SteadyScalarTransportResult SteadyScalarTransportSolver::solve(const FaceFluxFie
 
         result.iteration_count = iteration + 1;
         result.field_relative_change = relative_difference(field.values(), previous_field_.values());
-        compute_least_squares_gradient(*mesh_, field, boundary_conditions, gradient_);
+        compute_least_squares_gradient(mesh, field, boundary_conditions, gradient_);
         assembler_.assemble_rhs(field, gradient_, boundary_conditions, face_flux, system_);
         system_.apply_matrix(field.values(), matrix_product_);
         result.discrete_relative_residual = relative_difference(matrix_product_, system_.rhs());

@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <spawn.h>
 #include <sstream>
 #include <stdexcept>
@@ -29,6 +30,7 @@ std::string import_cad(const RpaNozzleGeometry &geometry)
     std::string adapter{CFD_RPA_DXF_ADAPTER};
     std::string file{std::filesystem::absolute(geometry.file).string()};
     std::ostringstream tolerance_stream;
+    tolerance_stream.imbue(std::locale::classic());
     tolerance_stream << std::setprecision(std::numeric_limits<double>::max_digits10) << geometry.geometric_tolerance;
     std::string tolerance{tolerance_stream.str()};
     std::string units{geometry.dxf_units};
@@ -159,6 +161,7 @@ RpaNozzleDomain read_rpa_nozzle_domain(const RpaNozzleGeometry &geometry)
         throw std::invalid_argument("RPA dxfUnits must be auto, mm, cm, m or in.");
     }
     std::istringstream input{import_cad(geometry)};
+    input.imbue(std::locale::classic());
     std::string magic;
     std::size_t count{};
     if (!(input >> magic >> count) || magic != "CFD_RPA_PROFILE_V1" || count < 3 || count > 1000000)

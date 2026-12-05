@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 namespace cfd
 {
 
@@ -23,7 +25,7 @@ class IncompressiblePressureCorrectionAssembler
 {
   public:
     /// Constructs a pressure-correction assembler for a fixed Mesh.
-    explicit IncompressiblePressureCorrectionAssembler(const Mesh &mesh) noexcept;
+    explicit IncompressiblePressureCorrectionAssembler(BorrowedMesh mesh) noexcept;
 
     IncompressiblePressureCorrectionAssembler(const IncompressiblePressureCorrectionAssembler &) = delete;
     IncompressiblePressureCorrectionAssembler &operator=(const IncompressiblePressureCorrectionAssembler &) = delete;
@@ -121,7 +123,7 @@ class IncompressiblePressureCorrectionAssembler
                                         ScalarLinearSystem &system) const;
 
   private:
-    const Mesh *mesh_;
+    BorrowedMesh mesh_;
 };
 
 } // namespace cfd

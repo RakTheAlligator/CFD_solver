@@ -70,6 +70,8 @@ add_library(
     cfd_core
     STATIC
 
+    src/geometry/AxisymmetricGeometry.cpp
+
     src/input/OpenFOAMCaseReader.cpp
 
     src/io/MeshReport.cpp
@@ -81,10 +83,12 @@ add_library(
     src/linear_algebra/EigenSparseMatrixPattern.cpp
     src/linear_algebra/ScalarLinearSystem.cpp
 
+    src/mesh/BorrowedMesh.cpp
     src/mesh/MeshBuilder.cpp
     src/mesh/MeshStatistics.cpp
 
     src/meshing/GmshMesher.cpp
+    src/meshing/BackwardFacingStepLayout.cpp
     src/meshing/MeshSizeField.cpp
     src/meshing/RpaMeshDiagnostics.cpp
     src/meshing/RpaRegionLayout.cpp
@@ -142,6 +146,31 @@ target_compile_definitions(cfd_core PRIVATE
 )
 
 # -----------------------------------------------------------------------------
+# Compressible building blocks
+# -----------------------------------------------------------------------------
+
+add_library(
+    cfd_compressible
+    STATIC
+    src/compressible/ConservativeField.cpp
+    src/compressible/CaloricallyPerfectGas.cpp
+    src/compressible/EulerFlux.cpp
+    src/compressible/AxisymmetricEulerSpatialOperator.cpp
+    src/compressible/AxisymmetricEulerSolver.cpp
+    src/compressible/AxisymmetricEulerSteadySolver.cpp
+    src/compressible/EulerLocalSteadyMonitor.cpp
+    src/compressible/EulerSlipWallFlux.cpp
+    src/compressible/EulerBoundaryConditions.cpp
+    src/compressible/EulerCharacteristicBoundaryFlux.cpp
+    src/compressible/EulerSteadyMonitor.cpp
+    src/compressible/EulerFarfieldBoundaryFlux.cpp
+    src/io/EulerSteadyCsvWriter.cpp
+    src/io/EulerCheckpoint.cpp
+)
+target_link_libraries(cfd_compressible PUBLIC cfd_core)
+cfd_enable_warnings(cfd_compressible)
+
+# -----------------------------------------------------------------------------
 # Main executable
 # -----------------------------------------------------------------------------
 
@@ -151,6 +180,7 @@ add_executable(
     src/app/BoundaryBasedInitialization.cpp
     src/app/IncompressibleCaseInitialization.cpp
     src/app/LiveConvergenceLauncher.cpp
+    src/app/SimpleRunOutput.cpp
 )
 
 target_include_directories(
@@ -205,6 +235,32 @@ if(BUILD_VERIFICATION)
 
         cfd_enable_warnings(${target_name})
     endfunction()
+
+    cfd_add_verification(cfd_axisymmetric_euler_sod verification/AxisymmetricEulerSod.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_sod PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_axisymmetric_euler_radial_expansion verification/AxisymmetricEulerRadialExpansion.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_radial_expansion PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_axisymmetric_euler_mms verification/AxisymmetricEulerManufactured.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_mms PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_axisymmetric_euler_boundary_demo verification/AxisymmetricEulerBoundaryDemo.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_boundary_demo PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_axisymmetric_euler_nozzle verification/AxisymmetricEulerNozzle.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_nozzle PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_axisymmetric_euler_steady verification/AxisymmetricEulerSteady.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_steady PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_axisymmetric_euler_farfield verification/AxisymmetricEulerFarfield.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_farfield PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_axisymmetric_euler_rpa_exploratory verification/AxisymmetricEulerRpaExploratory.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_rpa_exploratory PRIVATE cfd_compressible)
+    cfd_add_verification(cfd_rpa_hybrid_mesh verification/RpaHybridMesh.cpp)
+    target_link_libraries(cfd_rpa_hybrid_mesh PRIVATE cfd_compressible)
 
     cfd_add_verification(
         cfd_least_squares_gradient_convergence
@@ -289,6 +345,15 @@ endif()
 include(CTest)
 
 if(BUILD_TESTING)
+    add_test(NAME simple_run_output COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/SimpleRunOutputTests.py"
+        $<TARGET_FILE:CFD_solver> "${PROJECT_SOURCE_DIR}/cases/poiseuille")
+    set_tests_properties(simple_run_output PROPERTIES TIMEOUT 90 LABELS "io;integration")
+    add_test(NAME euler_rpa_output COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/EulerRpaOutputTests.py")
+    set_tests_properties(euler_rpa_output PROPERTIES LABELS "io;python")
+    add_test(NAME rpa_mesh_topology_report COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/RpaMeshTopologyReportTests.py")
+    set_tests_properties(rpa_mesh_topology_report PROPERTIES TIMEOUT 30 LABELS "io;python")
     function(cfd_add_test target_name test_name source_file)
         add_executable(
             ${target_name}
@@ -314,6 +379,10 @@ if(BUILD_TESTING)
             COMMAND ${target_name}
         )
     endfunction()
+
+    cfd_add_test(cfd_euler_checkpoint_tests euler_checkpoint tests/EulerCheckpointTests.cpp)
+    target_link_libraries(cfd_euler_checkpoint_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_euler_checkpoint_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
 
     cfd_add_test(
         cfd_incompressible_case_initialization_tests
@@ -341,6 +410,88 @@ if(BUILD_TESTING)
     target_include_directories(
         cfd_boundary_based_initialization_tests
         PRIVATE ${PROJECT_SOURCE_DIR}/src
+    )
+
+    set_tests_properties(incompressible_case_initialization PROPERTIES LABELS "integration")
+
+    cfd_add_test(
+        cfd_conservative_field_tests
+        conservative_field
+        tests/ConservativeFieldTests.cpp
+    )
+    target_link_libraries(cfd_conservative_field_tests PRIVATE cfd_compressible)
+
+    cfd_add_test(
+        cfd_compressible_thermodynamics_tests
+        compressible_thermodynamics
+        tests/CompressibleThermodynamicsTests.cpp
+    )
+    target_link_libraries(cfd_compressible_thermodynamics_tests PRIVATE cfd_compressible)
+
+    cfd_add_test(
+        cfd_euler_flux_tests
+        euler_flux
+        tests/EulerFluxTests.cpp
+    )
+    target_link_libraries(cfd_euler_flux_tests PRIVATE cfd_compressible)
+
+    cfd_add_test(cfd_euler_slip_wall_flux_tests euler_slip_wall_flux tests/EulerSlipWallFluxTests.cpp)
+    target_link_libraries(cfd_euler_slip_wall_flux_tests PRIVATE cfd_compressible)
+
+    cfd_add_test(cfd_axisymmetric_euler_tests axisymmetric_euler tests/AxisymmetricEulerTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    cfd_add_test(cfd_axisymmetric_euler_steady_tests axisymmetric_euler_steady tests/AxisymmetricEulerSteadyTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_steady_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_steady_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    cfd_add_test(cfd_axisymmetric_euler_steady_history_tests axisymmetric_euler_steady_history tests/AxisymmetricEulerSteadyHistoryTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_steady_history_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_steady_history_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    cfd_add_test(cfd_axisymmetric_euler_sod_tests axisymmetric_euler_sod tests/AxisymmetricEulerSodTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_sod_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_sod_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    cfd_add_test(cfd_radial_expansion_tests radial_expansion tests/RadialExpansionTests.cpp)
+    target_link_libraries(cfd_radial_expansion_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_radial_expansion_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    cfd_add_test(cfd_axisymmetric_euler_verification_tests axisymmetric_euler_verification
+        tests/AxisymmetricEulerVerificationTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_verification_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_verification_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+    set_tests_properties(axisymmetric_euler_verification PROPERTIES TIMEOUT 40)
+
+    cfd_add_test(cfd_euler_characteristic_boundary_tests euler_characteristic_boundary tests/EulerCharacteristicBoundaryTests.cpp)
+    target_link_libraries(cfd_euler_characteristic_boundary_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_euler_characteristic_boundary_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    cfd_add_test(cfd_euler_steady_monitor_tests euler_steady_monitor tests/EulerSteadyMonitorTests.cpp)
+    target_link_libraries(cfd_euler_steady_monitor_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_euler_steady_monitor_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    cfd_add_test(cfd_euler_nozzle_tests euler_nozzle tests/EulerNozzleTests.cpp)
+    target_link_libraries(cfd_euler_nozzle_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_euler_nozzle_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    cfd_add_test(cfd_euler_farfield_tests euler_farfield tests/EulerFarfieldTests.cpp)
+    target_link_libraries(cfd_euler_farfield_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_euler_farfield_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    cfd_add_test(cfd_euler_rpa_initialization_tests euler_rpa_initialization tests/EulerRpaInitializationTests.cpp)
+    target_link_libraries(cfd_euler_rpa_initialization_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_euler_rpa_initialization_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    cfd_add_test(cfd_euler_rpa_exploratory_tests euler_rpa_exploratory tests/EulerRpaExploratoryTests.cpp)
+    target_link_libraries(cfd_euler_rpa_exploratory_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_euler_rpa_exploratory_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    cfd_add_test(
+        cfd_axisymmetric_geometry_tests
+        axisymmetric_geometry
+        tests/AxisymmetricGeometryTests.cpp
     )
 
     cfd_add_test(
@@ -518,19 +669,20 @@ if(BUILD_TESTING)
             --write-fixtures "${PROJECT_BINARY_DIR}/rpa-test-fixtures"
             COMMAND_ERROR_IS_FATAL ANY)
         cfd_add_test(cfd_rpa_nozzle_tests rpa_nozzle tests/RpaNozzleTests.cpp)
-        set_tests_properties(rpa_nozzle PROPERTIES LABELS "rpa;fast")
+        set_tests_properties(rpa_nozzle PROPERTIES LABELS "rpa;cad;integration")
         add_test(NAME rpa_nozzle_integration COMMAND cfd_rpa_nozzle_tests --integration)
-        set_tests_properties(rpa_nozzle_integration PROPERTIES LABELS "rpa;integration")
+        set_tests_properties(rpa_nozzle_integration PROPERTIES LABELS "rpa;cad;integration")
         option(BUILD_RPA_PARAMETRIC_TESTS "Enable the extended RPA Gmsh parameter matrix in CTest" OFF)
         if(BUILD_RPA_PARAMETRIC_TESTS)
             add_test(NAME rpa_nozzle_parametric COMMAND cfd_rpa_nozzle_tests --parametric)
-            set_tests_properties(rpa_nozzle_parametric PROPERTIES LABELS "rpa;parametric")
+            set_tests_properties(rpa_nozzle_parametric PROPERTIES LABELS "rpa;cad;parametric")
         endif()
         target_include_directories(cfd_rpa_nozzle_tests PRIVATE src/meshing)
         target_compile_definitions(cfd_rpa_nozzle_tests PRIVATE
             CFD_RPA_REFERENCE_DXF="${PROJECT_SOURCE_DIR}/cases/rpaNozzle/constant/geometry/engine.dxf"
             CFD_RPA_TEST_FIXTURES="${PROJECT_BINARY_DIR}/rpa-test-fixtures")
         add_test(NAME rpa_dxf_import COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/RpaDxfImportTests.py")
+        set_tests_properties(rpa_dxf_import PROPERTIES LABELS "rpa;cad")
     else()
         message(WARNING "ezdxf is unavailable in ${Python3_EXECUTABLE}: RPA CAD tests are not enabled. See tools/requirements-cad.txt.")
     endif()

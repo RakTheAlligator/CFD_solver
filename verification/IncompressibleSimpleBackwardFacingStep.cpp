@@ -497,8 +497,9 @@ LevelResult run_level(const GridDefinition &grid, const std::optional<std::files
         if (last_completed_iteration)
         {
             std::cerr << "Last completed Armaly iteration " << last_completed_iteration->iteration
-                      << ": r_U=" << last_completed_iteration->velocity_relative_change
-                      << " r_RC=" << last_completed_iteration->rhie_chow_flux_relative_residual
+                      << ": r_U=" << last_completed_iteration->velocity_relative_change << " r_RC="
+                      << last_completed_iteration->rhie_chow_flux_relative_residual.value_or(
+                             std::numeric_limits<double>::quiet_NaN())
                       << " continuity_provisional="
                       << last_completed_iteration->provisional_continuity_relative_residual
                       << " continuity_corrected=" << last_completed_iteration->corrected_continuity_relative_residual
@@ -511,8 +512,8 @@ LevelResult run_level(const GridDefinition &grid, const std::optional<std::files
     }
     if (!simple.converged)
     {
-        std::cerr << "Final Armaly diagnostics: r_U=" << simple.velocity_relative_change
-                  << " r_RC=" << simple.rhie_chow_flux_relative_residual
+        std::cerr << "Final Armaly diagnostics: r_U=" << simple.velocity_relative_change << " r_RC="
+                  << simple.rhie_chow_flux_relative_residual.value_or(std::numeric_limits<double>::quiet_NaN())
                   << " continuity_provisional=" << simple.provisional_continuity_relative_residual
                   << " continuity_corrected=" << simple.continuity_relative_residual << "\n";
         throw std::runtime_error("Armaly SIMPLE did not converge on grid " + std::string{grid.name} + " after " +
@@ -565,8 +566,8 @@ void print_level(const LevelResult &level)
               << std::setprecision(5) << std::setw(13) << level.inlet_volumetric_flow << std::setw(13)
               << level.inlet_flow_relative_error << std::setw(13) << level.outlet_volumetric_flow << std::setw(13)
               << level.maximum_velocity_magnitude << "\n";
-    std::cout << "  diagnostics " << level.name << ": r_U=" << level.simple.velocity_relative_change
-              << " r_RC=" << level.simple.rhie_chow_flux_relative_residual
+    std::cout << "  diagnostics " << level.name << ": r_U=" << level.simple.velocity_relative_change << " r_RC="
+              << level.simple.rhie_chow_flux_relative_residual.value_or(std::numeric_limits<double>::quiet_NaN())
               << " continuity_provisional=" << level.simple.provisional_continuity_relative_residual
               << " continuity_corrected=" << level.simple.continuity_relative_residual << "\n";
 }

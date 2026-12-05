@@ -19,6 +19,8 @@
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
+#include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -50,7 +52,7 @@ struct RunMeasurement
     cfd::Index iteration_count{};
 
     double velocity_relative_change{};
-    double rhie_chow_flux_relative_residual{};
+    std::optional<double> rhie_chow_flux_relative_residual{};
     double provisional_continuity{};
     double corrected_continuity{};
 
@@ -545,8 +547,8 @@ void print_level_measurements(const MeshBenchmarkResult &result)
               << "  SIMPLE iterations: " << result.warm_up.iteration_count << '\n'
               << "  solver setup: " << result.warm_up.solver_setup_seconds << " s\n"
               << "  SIMPLE total: " << result.warm_up.timings.total_seconds << " s\n"
-              << "  diagnostics: r_U=" << result.warm_up.velocity_relative_change
-              << ", r_RC=" << result.warm_up.rhie_chow_flux_relative_residual
+              << "  diagnostics: r_U=" << result.warm_up.velocity_relative_change << ", r_RC="
+              << result.warm_up.rhie_chow_flux_relative_residual.value_or(std::numeric_limits<double>::quiet_NaN())
               << ", r_cont*=" << result.warm_up.provisional_continuity
               << ", r_cont=" << result.warm_up.corrected_continuity << '\n'
               << "  mean u-BiCGSTAB iterations/SIMPLE: "
@@ -569,8 +571,8 @@ void print_level_measurements(const MeshBenchmarkResult &result)
               << "  mean:    " << statistics.mean_seconds << " s\n"
               << "  maximum: " << statistics.maximum_seconds << " s\n"
               << "  representative solver setup: " << representative.solver_setup_seconds << " s\n"
-              << "  representative diagnostics: r_U=" << representative.velocity_relative_change
-              << ", r_RC=" << representative.rhie_chow_flux_relative_residual
+              << "  representative diagnostics: r_U=" << representative.velocity_relative_change << ", r_RC="
+              << representative.rhie_chow_flux_relative_residual.value_or(std::numeric_limits<double>::quiet_NaN())
               << ", r_cont*=" << representative.provisional_continuity
               << ", r_cont=" << representative.corrected_continuity << '\n';
 

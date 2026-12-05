@@ -272,6 +272,11 @@ void test_invalid_inputs_before_clear()
     }
     require_seeded(system);
     require_seeded(other_system);
+    cfd::ScalarTransportAssembler upwind{mesh, 0.25, cfd::ScalarConvectionScheme::LinearUpwind};
+    require_throws<std::invalid_argument>(
+        [&] { upwind.assemble_rhs(cfd::ConstCellScalarView{system.rhs()}, gradient, conditions, flux, system); },
+        "RHS assembly accepted a previous field backed by the RHS.");
+    require_seeded(system);
 }
 
 } // namespace

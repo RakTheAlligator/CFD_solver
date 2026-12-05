@@ -154,18 +154,18 @@ When enabled, the executable launches `tools/live_convergence.py` as a detached 
 
 ```bash
 python3 tools/live_convergence.py \
-    cases/poiseuille/results/convergence.csv \
+    cases/poiseuille/results/latest/convergence.csv \
     --diagnostics
 ```
 
 ## Outputs
 
-Before initialization, a run removes only previous `results/initialization/`, `results/solution.vtu`, and `results/convergence.csv`. Other files in `results/` are preserved; filesystem errors abort the run.
+Each SIMPLE invocation uses a separate directory under `results/runs/`. It prints that path before initialization and the automatic plotter follows that run directly. After successful convergence and export, the runner atomically updates the `results/latest` symbolic link. A failed run leaves its partial diagnostics in its own directory and does not change `latest`. Concurrent invocations have distinct directories; the last successful publication wins. Files from the previous layout remain at their original paths. Existing scripts should use `results/latest/` for the latest successful run or the printed run path to follow a particular execution.
 
 After successful coarseMesh initialization and a converged final solve:
 
 ```text
-cases/poiseuille/results/
+cases/poiseuille/results/latest/
 ├── initialization/
 │   ├── level_0.vtu
 │   └── level_1.vtu
@@ -179,14 +179,14 @@ Each auxiliary VTU is written immediately after that level converges, before tra
 
 - provisional and corrected continuity;
 - external x/y momentum-equation residuals;
-- velocity change;
-- Eigen residual estimates and iteration counts for all three linear solves;
+- velocity change and the Rhie–Chow flux fixed-point residual (empty when unavailable);
+- explicit relative residuals against the prepared Eigen matrices and iteration counts for all three linear solves;
 - maximum pressure correction.
 
 `solution.vtu` contains cell-centered pressure `p`, velocity `U`, and cell mass imbalance, together with the writer's intrinsic cell metadata. Open it directly in ParaView:
 
 ```bash
-paraview cases/poiseuille/results/solution.vtu
+paraview cases/poiseuille/results/latest/solution.vtu
 ```
 
 Use `Surface With Edges` to inspect the mesh and choose `U`, `p`, or `mass_imbalance` from the coloring menu.
@@ -206,7 +206,7 @@ The `Linear` convection scheme is geometry-aware but does not make a boundedness
 
 ## Tests and numerical verification
 
-Run the fast correctness and regression suite with:
+Run the correctness and regression suite with:
 
 ```bash
 ctest --test-dir build --output-on-failure
@@ -225,12 +225,39 @@ cmake --build build-release --parallel
 
 `tests/` contains focused unit and regression tests. `verification/` contains manually run gradient, diffusion, convection-diffusion, momentum, coupled SIMPLE, and performance studies. Numerical verification compares against mathematical reference solutions; physical or experimental validation is not yet claimed.
 
+The default CTest suite includes CAD and initialization integration tests. Use
+`ctest --test-dir build -L integration` to select those tests or
+`ctest --test-dir build -LE integration` for a shorter loop. The `cad` label
+also includes the DXF parser test. The extended RPA parameter matrix is enabled
+separately with `BUILD_RPA_PARAMETRIC_TESTS`.
+
+The `CFD_solver` case runner advances Cartesian incompressible SIMPLE. The
+transient and local pseudo-time axisymmetric Euler drivers are built with
+`BUILD_VERIFICATION=ON`. Their shared spatial operator works over the validated
+mesh with revolved metrics. The Euler drivers and restart formats are documented
+in [AxisymmetricEuler.md](docs/AxisymmetricEuler.md),
+[AxisymmetricEulerLocalSteady.md](docs/AxisymmetricEulerLocalSteady.md) and
+[AxisymmetricEulerRestart.md](docs/AxisymmetricEulerRestart.md).
+
+## Reproducible quality checks
+
+The local checks and GitHub Actions use the same versioned tools and commands.
+The installer supports Ubuntu 24.04 and 26.04 on x86-64.
+
+```bash
+bash tools/install-quality-tools.sh
+bash tools/check-format.sh
+```
+
+See [Quality tooling](docs/QualityTooling.md) for the other checks, clangd setup,
+and release update instructions.
+
 ## Repository layout
 
 ```text
 include/cfd/        Public fields, mesh, I/O, linear algebra, and numerics
 src/                Implementations and the main case runner
-tests/              Fast CTest targets
+tests/              CTest unit, integration, and regression tests
 verification/       Manual numerical-verification and performance drivers
 tools/              Live convergence plotter
 cases/              Supplied Poiseuille and backward-facing-step cases

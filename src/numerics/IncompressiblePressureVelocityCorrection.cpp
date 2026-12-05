@@ -43,8 +43,8 @@ void validate_positive_finite_response(const double response, const Index face_i
 
 } // namespace
 
-IncompressiblePressureVelocityCorrection::IncompressiblePressureVelocityCorrection(const Mesh &mesh) noexcept
-    : mesh_(&mesh)
+IncompressiblePressureVelocityCorrection::IncompressiblePressureVelocityCorrection(BorrowedMesh mesh_ref) noexcept
+    : mesh_(mesh_ref)
 {
 }
 
@@ -52,13 +52,14 @@ void IncompressiblePressureVelocityCorrection::correct_face_mass_flux(
     const CellScalarField &pressure_correction, const PressureCorrectionBoundaryConditions &boundary_conditions,
     const FacePressureResponseField &face_pressure_response, FaceFluxField &mass_flux) const
 {
-    const Index cell_count{mesh_->cell_count()};
-    const Index face_count{mesh_->face_count()};
+    const Mesh &mesh{mesh_.get()};
+    const Index cell_count{mesh.cell_count()};
+    const Index face_count{mesh.face_count()};
     if (pressure_correction.size() != cell_count)
     {
         throw std::invalid_argument("Pressure-correction size must match the correction Mesh cell count.");
     }
-    if (boundary_conditions.size() != mesh_->boundary_groups().size())
+    if (boundary_conditions.size() != mesh.boundary_groups().size())
     {
         throw std::invalid_argument(
             "Pressure-correction boundary condition count must match the correction Mesh boundary count.");
@@ -75,8 +76,8 @@ void IncompressiblePressureVelocityCorrection::correct_face_mass_flux(
     const auto pressure_correction_values{pressure_correction.values()};
     const auto response_values{face_pressure_response.values()};
     const auto mass_flux_values{mass_flux.values()};
-    const auto face_adjacencies{mesh_->face_adjacencies()};
-    const auto face_boundary_ids{mesh_->face_boundary_ids()};
+    const auto face_adjacencies{mesh.face_adjacencies()};
+    const auto face_boundary_ids{mesh.face_boundary_ids()};
 
     const auto evaluate_internal_face = [&](const Index face_id) {
         const FaceAdjacency &adjacency{face_adjacencies[face_id]};
@@ -170,7 +171,8 @@ void IncompressiblePressureVelocityCorrection::correct_pressure(const CellScalar
                                                                 const double pressure_relaxation_factor,
                                                                 CellScalarField &pressure) const
 {
-    const Index cell_count{mesh_->cell_count()};
+    const Mesh &mesh{mesh_.get()};
+    const Index cell_count{mesh.cell_count()};
     if (pressure_correction.size() != cell_count || pressure.size() != cell_count)
     {
         throw std::invalid_argument("Pressure fields must match the correction Mesh cell count.");
@@ -217,17 +219,17 @@ void IncompressiblePressureVelocityCorrection::correct_velocity(const CellVector
                                                                 const CellMomentumPressureResponse &momentum_response,
                                                                 CellVelocityField &velocity) const
 {
-    const Index cell_count{mesh_->cell_count()};
+    const Mesh &mesh{mesh_.get()};
+    const Index cell_count{mesh.cell_count()};
     if (pressure_correction_gradient.size() != cell_count)
     {
         throw std::invalid_argument("Pressure-correction gradient size must match the correction Mesh cell count.");
     }
-    if (momentum_response.size() != cell_count || momentum_response.u().size() != cell_count ||
-        momentum_response.v().size() != cell_count)
+    if (momentum_response.size() != cell_count)
     {
         throw std::invalid_argument("Momentum-response size must match the correction Mesh cell count.");
     }
-    if (velocity.size() != cell_count || velocity.u().size() != cell_count || velocity.v().size() != cell_count)
+    if (velocity.size() != cell_count)
     {
         throw std::invalid_argument("Velocity size must match the correction Mesh cell count.");
     }

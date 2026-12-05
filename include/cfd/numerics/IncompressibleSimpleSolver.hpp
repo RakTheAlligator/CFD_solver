@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cfd/mesh/BorrowedMesh.hpp"
+
 #include "cfd/field/CellMomentumPressureResponse.hpp"
 #include "cfd/field/CellScalarField.hpp"
 #include "cfd/field/CellVectorField.hpp"
@@ -77,8 +79,8 @@ struct SimpleIterationInfo
     double x_velocity_equation_residual{};
     double y_velocity_equation_residual{};
     double velocity_relative_change{};
-    /// Relative fixed-point residual of the Rhie-Chow face flux.
-    double rhie_chow_flux_relative_residual{};
+    /// Relative fixed-point residual, absent when both flux and momentum relaxation equal one.
+    std::optional<double> rhie_chow_flux_relative_residual{};
     /// Default continuity monitor: provisional continuity before pressure correction.
     double provisional_continuity_relative_residual{};
     double corrected_continuity_relative_residual{};
@@ -133,8 +135,8 @@ struct IncompressibleSimpleResult
     bool converged{};
     Index iteration_count{};
     double velocity_relative_change{};
-    /// Relative fixed-point residual of the Rhie-Chow face flux.
-    double rhie_chow_flux_relative_residual{};
+    /// Relative fixed-point residual, absent when both flux and momentum relaxation equal one.
+    std::optional<double> rhie_chow_flux_relative_residual{};
     /// Relative continuity residual of the provisional flux before correction.
     double provisional_continuity_relative_residual{};
     /// Relative continuity residual of the corrected final flux.
@@ -179,7 +181,7 @@ class IncompressibleSimpleSolver
     ///         invalid or the convection scheme is unsupported.
     /// @throws std::runtime_error If an existing numerical component rejects
     ///         the Mesh geometry.
-    IncompressibleSimpleSolver(const Mesh &mesh, double density, double dynamic_viscosity,
+    IncompressibleSimpleSolver(BorrowedMesh mesh, double density, double dynamic_viscosity,
                                ScalarConvectionScheme convection_scheme, IncompressibleSimpleOptions options = {});
 
     /// Constructs a SIMPLE solver with an explicitly selected convection limiter.
@@ -188,7 +190,7 @@ class IncompressibleSimpleSolver
     ///         invalid, or the convection scheme/limiter combination is
     ///         unsupported.
     /// @throws std::runtime_error If an existing numerical component rejects the Mesh geometry.
-    IncompressibleSimpleSolver(const Mesh &mesh, double density, double dynamic_viscosity,
+    IncompressibleSimpleSolver(BorrowedMesh mesh, double density, double dynamic_viscosity,
                                ScalarConvectionScheme convection_scheme, ScalarConvectionLimiter convection_limiter,
                                IncompressibleSimpleOptions options = {});
 
@@ -200,7 +202,7 @@ class IncompressibleSimpleSolver
     ~IncompressibleSimpleSolver() = default;
 
     /// Iterates until velocity relative change, provisional continuity, and the
-    /// momentum-weighted face-flux fixed-point residual simultaneously satisfy
+    /// momentum-weighted face-flux fixed-point residual (when measured) satisfy
     /// their tolerances, and each current-state unrelaxed momentum component
     /// satisfies either `velocity_relative_tolerance` relatively or
     /// `momentum_absolute_tolerance` absolutely. Both components must pass;
@@ -238,8 +240,11 @@ class IncompressibleSimpleSolver
     ///        evaluated for every successfully completed outer iteration,
     ///        including the final one. An iteration interrupted by an inner
     ///        linear-solver failure is not reported.
-    /// @throws std::invalid_argument If a cardinality, initial field value, or
-    ///         boundary-condition pairing or imposed boundary flux is incompatible.
+    /// @throws std::invalid_argument If a cardinality, initial field value, boundary-condition
+    ///         pairing or imposed boundary flux is incompatible.
+    /// The solve updates its supplied fields in place. An exception after
+    /// iteration starts may leave them partially updated. A successful
+    /// completed-iteration callback, when used, sees a coherent iterate.
     /// @throws std::runtime_error If imposed all-`FixedMassFlux` boundary flow
     ///         is globally incompatible, an inner linear solve fails to
     ///         converge, or an existing numerical component rejects its data.
@@ -252,7 +257,7 @@ class IncompressibleSimpleSolver
         const SimpleIterationCallback &iteration_callback = {});
 
   private:
-    const Mesh *mesh_;
+    BorrowedMesh mesh_;
     double density_;
     IncompressibleSimpleOptions options_;
     std::vector<Index> boundary_face_ids_;

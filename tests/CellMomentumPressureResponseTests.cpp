@@ -30,14 +30,15 @@ static_assert(!std::is_copy_assignable_v<cfd::CellMomentumPressureResponse>);
 static_assert(std::is_nothrow_move_constructible_v<cfd::CellMomentumPressureResponse>);
 static_assert(!std::is_move_assignable_v<cfd::CellMomentumPressureResponse>);
 
+static_assert(std::is_same_v<decltype(std::declval<cfd::CellMomentumPressureResponse &>().u()), cfd::CellScalarView>);
 static_assert(
-    std::is_same_v<decltype(std::declval<cfd::CellMomentumPressureResponse &>().u()), cfd::CellScalarField &>);
-static_assert(std::is_same_v<decltype(std::declval<const cfd::CellMomentumPressureResponse &>().u()),
-                             const cfd::CellScalarField &>);
+    std::is_same_v<decltype(std::declval<const cfd::CellMomentumPressureResponse &>().u()), cfd::ConstCellScalarView>);
+static_assert(std::is_same_v<decltype(std::declval<cfd::CellMomentumPressureResponse &>().v()), cfd::CellScalarView>);
 static_assert(
-    std::is_same_v<decltype(std::declval<cfd::CellMomentumPressureResponse &>().v()), cfd::CellScalarField &>);
-static_assert(std::is_same_v<decltype(std::declval<const cfd::CellMomentumPressureResponse &>().v()),
-                             const cfd::CellScalarField &>);
+    std::is_same_v<decltype(std::declval<const cfd::CellMomentumPressureResponse &>().v()), cfd::ConstCellScalarView>);
+static_assert(
+    !std::is_constructible_v<cfd::CellScalarField, decltype(std::declval<cfd::CellMomentumPressureResponse &>().v())>);
+static_assert(!std::is_convertible_v<cfd::ConstCellScalarView, cfd::CellScalarView>);
 
 void require_response_unchanged(const cfd::CellMomentumPressureResponse &response, const double expected_u,
                                 const double expected_v, const char *const context)
@@ -295,6 +296,22 @@ void test_rejects_invalid_diagonals_before_mutating_output()
     require_rejected(true, std::numeric_limits<double>::denorm_min());
 }
 
+void test_whole_field_move()
+{
+    cfd::CellMomentumPressureResponse source{3};
+    source.u()[0] = 2;
+    source.v()[0] = -3;
+    const auto *const u{source.u().values().data()};
+    const auto *const v{source.v().values().data()};
+    const cfd::CellMomentumPressureResponse destination{std::move(source)};
+    require(destination.u().values().data() == u && destination.v().values().data() == v,
+            "Whole-field move did not transfer both allocations.");
+    require(destination.u()[0] == 2 && destination.v()[0] == -3, "Whole-field move changed values.");
+    // Deliberately exercise the documented empty moved-from state.
+    // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    require(source.u().size() == 0 && source.v().size() == 0, "Whole-field move broke source cardinality.");
+}
+
 } // namespace
 
 int main()
@@ -317,5 +334,6 @@ int main()
     failure_count += cfd::test::run_test("momentum pressure-response numerical validation",
                                          test_rejects_invalid_diagonals_before_mutating_output);
 
+    failure_count += cfd::test::run_test("whole-field move preserves the component invariant", test_whole_field_move);
     return cfd::test::finish_tests(failure_count, "cell momentum pressure response");
 }
