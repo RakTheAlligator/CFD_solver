@@ -28,7 +28,9 @@ class AxisymmetricEulerSpatialOperator
   public:
     AxisymmetricEulerSpatialOperator(BorrowedMesh mesh, CaloricallyPerfectGas gas, EulerBoundaryConditions conditions);
 
-    void assemble(const ConservativeField &field, double *boundary_seconds = nullptr);
+    /// An optional source span contains one integrated rate per cell.
+    void assemble(const ConservativeField &field, double *boundary_seconds = nullptr,
+                  std::span<const EulerIntegralQuantities> additional_cell_sources = {});
     [[nodiscard]] EulerFieldSummary summarize(const ConservativeField &field) const;
     [[nodiscard]] EulerResidualEvaluation summarize_residual() const;
 

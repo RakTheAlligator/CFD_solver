@@ -176,11 +176,14 @@ EulerFieldSummary AxisymmetricEulerSpatialOperator::summarize(const Conservative
     return summary;
 }
 
-void AxisymmetricEulerSpatialOperator::assemble(const ConservativeField &field, double *boundary_seconds)
+void AxisymmetricEulerSpatialOperator::assemble(const ConservativeField &field, double *boundary_seconds,
+                                                const std::span<const EulerIntegralQuantities> additional_cell_sources)
 {
     const Mesh &mesh{mesh_.get()};
     if (field.size() != mesh.cell_count())
         throw std::invalid_argument("Euler field cardinality must match Mesh cells.");
+    if (!additional_cell_sources.empty() && additional_cell_sources.size() != field.size())
+        throw std::invalid_argument("Euler additional sources must match Mesh cells.");
     std::fill(wave_sums_.begin(), wave_sums_.end(), 0.0);
     long double source{};
     for (Index cell = 0; cell < mesh.cell_count(); ++cell)
@@ -231,6 +234,16 @@ void AxisymmetricEulerSpatialOperator::assemble(const ConservativeField &field, 
     boundary_outflow_ = {finite_value(mass), finite_value(mx), finite_value(mr), finite_value(energy)};
     mass_flow_in_ = finite_value(mass_in);
     mass_flow_out_ = finite_value(mass_out);
+    // Keep the geometric-pressure/face cancellation and the unforced path intact.
+    for (Index cell = 0; cell < additional_cell_sources.size(); ++cell)
+    {
+        const auto rate{residual_.state(cell)};
+        const auto extra{additional_cell_sources[cell]};
+        residual_.set_state(cell, {finite_value(static_cast<long double>(rate.density) + extra.mass),
+                                   finite_value(static_cast<long double>(rate.momentum_x) + extra.momentum_x),
+                                   finite_value(static_cast<long double>(rate.momentum_r) + extra.momentum_r),
+                                   finite_value(static_cast<long double>(rate.total_energy_density) + extra.energy)});
+    }
 }
 
 EulerResidualEvaluation AxisymmetricEulerSpatialOperator::summarize_residual() const

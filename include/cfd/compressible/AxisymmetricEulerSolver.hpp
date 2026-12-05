@@ -6,6 +6,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace cfd
 {
@@ -34,7 +35,7 @@ struct AxisymmetricEulerResult
     EulerIntegralQuantities integrals;
     EulerIntegralQuantities boundary_outflow_rate;
     double radial_pressure_source_rate{};
-    /// I_new - I_old + dt*boundary_outflow - dt*source (radial momentum only).
+    /// I_new - I_old + dt*(boundary_outflow - geometric_source - additional_source).
     EulerIntegralQuantities balance_error;
     bool operator==(const AxisymmetricEulerResult &) const = default;
 };
@@ -70,8 +71,12 @@ class AxisymmetricEulerSolver
   public:
     /// @throws std::invalid_argument For invalid options, cardinality or BC geometry.
     /// @throws std::runtime_error For invalid geometry or inadmissible initial gas states.
+    /// An optional source is copied once and held constant in time. Entries are
+    /// already integrated over each revolved cell, ordered like the field,
+    /// in kg/s, N, N, W. The rates may have either sign.
     AxisymmetricEulerSolver(BorrowedMesh mesh, const ConservativeField &initial_state, CaloricallyPerfectGas gas,
-                            EulerBoundaryConditions boundary_conditions, AxisymmetricEulerOptions options = {});
+                            EulerBoundaryConditions boundary_conditions, AxisymmetricEulerOptions options = {},
+                            std::span<const EulerIntegralQuantities> additional_cell_sources = {});
 
     /// Restores a validated accepted state; scratch is recomputed, timing counters restart at zero.
     /// Mesh/EOS/BC compatibility across files belongs to the checkpoint reader.
@@ -80,6 +85,7 @@ class AxisymmetricEulerSolver
                             EulerBoundaryConditions boundary_conditions, AxisymmetricEulerOptions options = {});
 
     /// Deep copy of conservative storage, only when explicitly requested (e.g. checkpoint).
+    /// @throws std::logic_error If configured with additional sources, which the restart cannot store.
     [[nodiscard]] AxisymmetricEulerRestartState restart_state() const;
 
     AxisymmetricEulerSolver(const AxisymmetricEulerSolver &) = delete;
@@ -106,6 +112,12 @@ class AxisymmetricEulerSolver
     [[nodiscard]] const AxisymmetricEulerTimings &timings() const noexcept
     {
         return timings_;
+    }
+
+    /// Domain sum of the time-independent additional rates, excluding radial pressure.
+    [[nodiscard]] EulerIntegralQuantities additional_source_rate() const noexcept
+    {
+        return additional_source_rate_;
     }
 
     /// Evaluates sum(abs(R_C)) on the current accepted state using the existing
@@ -149,6 +161,8 @@ class AxisymmetricEulerSolver
     bool spatial_residual_ready_{};
     std::optional<double> assembled_time_step_; ///< Valid only for the current accepted state and steady BCs.
     AxisymmetricEulerTimings timings_;
+    std::vector<EulerIntegralQuantities> additional_cell_sources_;
+    EulerIntegralQuantities additional_source_rate_;
 };
 
 } // namespace cfd

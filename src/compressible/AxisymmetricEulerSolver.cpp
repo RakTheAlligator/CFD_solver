@@ -38,16 +38,34 @@ std::string invalid_candidate(const Index cell, const std::array<long double, 4>
 }
 
 EulerIntegralQuantities balance_error(const EulerIntegralQuantities &before, const EulerIntegralQuantities &after,
-                                      const EulerIntegralQuantities &outflow, const double source, const double dt)
+                                      const EulerIntegralQuantities &outflow, const double radial_source,
+                                      const EulerIntegralQuantities &extra, const double dt)
 {
-    return {
-        finite_value(static_cast<long double>(after.mass) - before.mass + static_cast<long double>(dt) * outflow.mass),
-        finite_value(static_cast<long double>(after.momentum_x) - before.momentum_x +
-                     static_cast<long double>(dt) * outflow.momentum_x),
-        finite_value(static_cast<long double>(after.momentum_r) - before.momentum_r +
-                     static_cast<long double>(dt) * (static_cast<long double>(outflow.momentum_r) - source)),
-        finite_value(static_cast<long double>(after.energy) - before.energy +
-                     static_cast<long double>(dt) * outflow.energy)};
+    const long double step{dt};
+    return {finite_value(static_cast<long double>(after.mass) - before.mass +
+                         step * (static_cast<long double>(outflow.mass) - extra.mass)),
+            finite_value(static_cast<long double>(after.momentum_x) - before.momentum_x +
+                         step * (static_cast<long double>(outflow.momentum_x) - extra.momentum_x)),
+            finite_value(static_cast<long double>(after.momentum_r) - before.momentum_r +
+                         step * (static_cast<long double>(outflow.momentum_r) - radial_source - extra.momentum_r)),
+            finite_value(static_cast<long double>(after.energy) - before.energy +
+                         step * (static_cast<long double>(outflow.energy) - extra.energy))};
+}
+
+EulerIntegralQuantities sum_additional_sources(const std::span<const EulerIntegralQuantities> sources)
+{
+    long double mass{}, mx{}, mr{}, energy{};
+    for (const auto &source : sources)
+    {
+        if (!std::isfinite(source.mass) || !std::isfinite(source.momentum_x) || !std::isfinite(source.momentum_r) ||
+            !std::isfinite(source.energy))
+            throw std::invalid_argument("Euler additional source rates must be finite.");
+        mass += source.mass;
+        mx += source.momentum_x;
+        mr += source.momentum_r;
+        energy += source.energy;
+    }
+    return {finite_value(mass), finite_value(mx), finite_value(mr), finite_value(energy)};
 }
 
 bool candidate_boundaries_compatible(const detail::AxisymmetricEulerSpatialOperator &spatial,
@@ -78,11 +96,19 @@ bool candidate_boundaries_compatible(const detail::AxisymmetricEulerSpatialOpera
 
 AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const ConservativeField &initial_state,
                                                  CaloricallyPerfectGas gas, EulerBoundaryConditions boundary_conditions,
-                                                 AxisymmetricEulerOptions options)
+                                                 AxisymmetricEulerOptions options,
+                                                 const std::span<const EulerIntegralQuantities> additional_cell_sources)
     : spatial_(mesh_ref, gas, std::move(boundary_conditions)), options_(options),
       states_{ConservativeField{initial_state}, ConservativeField{mesh_ref.get().cell_count()}}
 {
     validate_options(options_);
+    if (!additional_cell_sources.empty())
+    {
+        if (additional_cell_sources.size() != mesh_ref.get().cell_count())
+            throw std::invalid_argument("Euler additional sources must match Mesh cells.");
+        additional_source_rate_ = sum_additional_sources(additional_cell_sources);
+        additional_cell_sources_.assign(additional_cell_sources.begin(), additional_cell_sources.end());
+    }
     const auto summary{spatial_.summarize(state())};
     result_.minimum_density = summary.minimum_density;
     result_.maximum_density = summary.maximum_density;
@@ -94,6 +120,8 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Co
 
 AxisymmetricEulerRestartState AxisymmetricEulerSolver::restart_state() const
 {
+    if (!additional_cell_sources_.empty())
+        throw std::logic_error("Euler restart does not store additional cell sources.");
     return {ConservativeField{state()}, result_};
 }
 
@@ -128,7 +156,8 @@ void AxisymmetricEulerSolver::prepare_spatial_residual()
     if (!spatial_residual_ready_)
     {
         const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
-        spatial_.assemble(state(), options_.collect_timings ? &timings_.boundary_flux_seconds : nullptr);
+        spatial_.assemble(state(), options_.collect_timings ? &timings_.boundary_flux_seconds : nullptr,
+                          additional_cell_sources_);
         spatial_residual_ready_ = true;
         if (options_.collect_timings)
             timings_.assembly_seconds += std::chrono::duration<double>(Clock::now() - start).count();
@@ -225,7 +254,7 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
             next.boundary_outflow_rate = spatial_.boundary_outflow();
             next.radial_pressure_source_rate = spatial_.radial_source();
             next.balance_error = balance_error(result_.integrals, next.integrals, spatial_.boundary_outflow(),
-                                               spatial_.radial_source(), dt);
+                                               spatial_.radial_source(), additional_source_rate_, dt);
             current_ = 1 - current_;
             result_ = next;
             spatial_residual_ready_ = false;

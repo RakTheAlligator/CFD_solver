@@ -43,6 +43,78 @@ void require_uniform(const cfd::ConservativeField &field, const cfd::Conservativ
     }
 }
 
+void test_additional_sources_and_retry()
+{
+    const auto built{cfd::build_mesh(cfd::verification::make_euler_tube(1, 1))};
+    const auto bc{cfd::verification::euler_tube_conditions()};
+    const auto initial{gas.to_conservative({1, 0, 0, 1})};
+    const cfd::ConservativeField field{1, initial};
+    constexpr double volume{std::numbers::pi};
+    const cfd::EulerIntegralQuantities rate{-24 * volume, .5 * volume, -.25 * volume, .75 * volume};
+    std::array sources{rate};
+    cfd::AxisymmetricEulerSolver trial{built.mesh, field, gas, bc, {.cfl = 1, .maximum_step_attempts = 2}, sources};
+    sources[0] = {};
+    require(trial.additional_source_rate() == rate, "Solver must own the fixed integrated rates.");
+    const auto residual{trial.evaluate_steady_residual()};
+    const std::array expected{std::abs(rate.mass), std::abs(rate.momentum_x), std::abs(rate.momentum_r),
+                              std::abs(rate.energy)};
+    for (cfd::Index n = 0; n < expected.size(); ++n)
+        require_near(residual.absolute_residual[n], expected[n], tolerance, "Additional rate missing from residual.");
+
+    constexpr double dt{1.0 / 32};
+    const auto &accepted{trial.step(2 * dt)};
+    require(accepted.time == dt && accepted.time_step == dt && accepted.rejected_steps == 1,
+            "Source-driven EOS failure must retry with a halved step.");
+    require_uniform(trial.state(), {1 - 24 * dt, .5 * dt, -.25 * dt, initial.total_energy_density + .75 * dt});
+    require_balance(accepted);
+    require_throws_with_message<std::logic_error>([&] { (void)trial.restart_state(); }, "additional cell sources",
+                                                  "Forced state cannot be exported to an unforced restart format.");
+
+    sources[0] = rate;
+    cfd::AxisymmetricEulerSolver rejected{built.mesh, field, gas, bc, {.cfl = 1, .maximum_step_attempts = 1}, sources};
+    const auto before{rejected.diagnostics()};
+    require_throws_with_message<std::runtime_error>([&] { (void)rejected.step(2 * dt); }, "exhausted",
+                                                    "Negative density on a forced step must be rejected.");
+    auto afterward{rejected.diagnostics()};
+    require(afterward.rejected_steps == 1, "Rejected count must be recorded.");
+    afterward.rejected_steps = 0;
+    require(afterward == before, "A rejected forced step changed accepted diagnostics.");
+    require_uniform(rejected.state(), initial);
+
+    const std::array wrong_size{rate, rate};
+    require_throws_with_message<std::invalid_argument>(
+        [&] { const cfd::AxisymmetricEulerSolver bad{built.mesh, field, gas, bc, {}, wrong_size}; }, "match Mesh cells",
+        "Additional source cardinality must be checked.");
+    sources[0].energy = std::numeric_limits<double>::quiet_NaN();
+    require_throws_with_message<std::invalid_argument>(
+        [&] { const cfd::AxisymmetricEulerSolver bad{built.mesh, field, gas, bc, {}, sources}; }, "finite",
+        "Nonfinite additional source must be rejected.");
+}
+
+void test_zero_additional_sources()
+{
+    const auto built{cfd::build_mesh(cfd::verification::make_euler_tube(3, 2))};
+    const auto bc{cfd::verification::euler_tube_conditions()};
+    cfd::ConservativeField initial{6};
+    for (cfd::Index cell = 0; cell < initial.size(); ++cell)
+        initial.set_state(cell, gas.to_conservative({1 + .02 * cell, .1, .01, 1 + .01 * cell}));
+    const std::array<cfd::EulerIntegralQuantities, 6> zeros{};
+    cfd::AxisymmetricEulerSolver baseline{built.mesh, initial, gas, bc};
+    cfd::AxisymmetricEulerSolver with_zeros{built.mesh, initial, gas, bc, {}, zeros};
+    for (const double time : {1.0 / 128, 1.0 / 64, 1.0 / 32})
+    {
+        require(baseline.step(time) == with_zeros.step(time), "Zero forcing changed accepted diagnostics.");
+        for (cfd::Index cell = 0; cell < initial.size(); ++cell)
+        {
+            const auto [rho, mx, mr, energy]{baseline.state().state(cell)};
+            const auto other{with_zeros.state().state(cell)};
+            require(rho == other.density && mx == other.momentum_x && mr == other.momentum_r &&
+                        energy == other.total_energy_density,
+                    "Zero forcing changed the accepted field.");
+        }
+    }
+}
+
 void test_uniform_rest_and_axial_flow()
 {
     for (const auto type : {cfd::verification::EulerTubeCells::Quad, cfd::verification::EulerTubeCells::Triangle,
@@ -397,6 +469,9 @@ void test_receding_slip_wall_has_positive_pressure()
 int main()
 {
     int failures{};
+    failures +=
+        cfd::test::run_test("Euler additional sources, conservation and retry", test_additional_sources_and_retry);
+    failures += cfd::test::run_test("Euler zero additional sources preserve evolution", test_zero_additional_sources);
     failures +=
         cfd::test::run_test("Euler uniform rest and axial flow TRI/QUAD/mixed", test_uniform_rest_and_axial_flow);
     failures +=
