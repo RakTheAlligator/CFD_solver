@@ -32,7 +32,9 @@ Python processes so the GitHub-hosted binaries can run from the project.
   `bash tools/quality.sh format-fix` to apply the same formatter.
 - `tidy` requires a compile command for every translation unit under
   `src/`, `tests/` and `verification/`. It analyzes project headers included
-  by those units using `.clang-tidy` and treats diagnostics as errors.
+  by those units. It enforces the blocking rules in `.clang-tidy` and reports
+  advisory findings in the same pass. See [Static analysis](StaticAnalysis.md)
+  for the rule selection and how to review findings.
 - `python` checks the syntax of every Python script under `tests/`,
   `tools/` and `verification/`. CTest executes the existing Python regression
   scripts under the pinned interpreter, including the DXF tests.
@@ -70,7 +72,9 @@ bash tools/quality.sh clangd --check=src/compressible/AxisymmetricEulerSolver.cp
    [ezdxf requirement](../tools/requirements-cad.txt). Check wheel availability
    for the selected CPython version. When removing a Python package from the
    list, use a fresh quality virtual environment to confirm the new dependency set.
-3. Rerun the shared commands above and review changes in formatting, diagnostics
-   and test results. Confirm clangd loads the generated database. Verify the
+3. Compare the clang-tidy rule inventories before changing the explicit rule
+   lists. See [Static analysis](StaticAnalysis.md) for the review procedure.
+   Rerun the shared commands above, review differences in diagnostics and
+   test results, and confirm clangd loads the generated database. Verify the
    GitHub Actions jobs on their runner before treating the update as qualified
    there.

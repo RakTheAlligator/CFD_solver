@@ -47,19 +47,43 @@ def check_tidy(executable: str, build: Path, jobs: int) -> None:
         raise SystemExit("C++ files missing in the compilation database:\n" +
                          "\n".join(str(path.relative_to(ROOT)) for path in sorted(missing)))
 
+    advisory = [
+        check for line in (ROOT / "tools/clang-tidy-advisory.txt").read_text().splitlines()
+        if (check := line.partition("#")[0].strip())
+    ]
     flags = [executable, "-p", str(build),
+             f"--config-file={ROOT / '.clang-tidy'}",
              f"--header-filter=^{re.escape(str(ROOT))}/(include|src|tests|verification)/",
-             "--warnings-as-errors=*"]
+             "--checks=" + ",".join(advisory)]
+    subprocess.run(flags + ["--verify-config"], cwd=ROOT, check=True)
+    severity = ["*", *("-" + check for check in advisory)]
+    eigen_pattern = ROOT / "src/linear_algebra/EigenSparseMatrixPattern.cpp"
 
     def analyze(path: Path) -> subprocess.CompletedProcess:
-        return subprocess.run(flags + [str(path)], cwd=ROOT, text=True,
+        checks = severity
+        if path == eigen_pattern:
+            # Keep the diagnostics visible for Eigen's sparse storage paths.
+            checks = severity + ["-clang-analyzer-security.ArrayBound"]
+        return subprocess.run(flags + ["--warnings-as-errors=" + ",".join(checks), str(path)],
+                              cwd=ROOT, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
 
     print(f"Running clang-tidy on all {len(files)} C++ translation units", flush=True)
     failures = 0
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         for path, result in zip(files, pool.map(analyze, files), strict=True):
-            failures += result.returncode != 0
+            failed = result.returncode != 0
+            if path == eigen_pattern:
+                # Only ArrayBound findings inside Eigen's SparseMatrix header
+                # are advisory here. Keep this rule blocking on our code.
+                origins = re.findall(
+                    r"^(.+):\d+:\d+: warning: .* \[clang-analyzer-security\.ArrayBound\]$",
+                    result.stdout, re.MULTILINE,
+                )
+                if any(not origin.endswith("/Eigen/src/SparseCore/SparseMatrix.h") for origin in origins):
+                    print("Unexpected ArrayBound finding in sparse matrix analysis", flush=True)
+                    failed = True
+            failures += failed
             if result.stdout:
                 print(f"--- {path.relative_to(ROOT)} ---\n{result.stdout}", end="", flush=True)
     print(f"clang-tidy completed for {len(files)} units, {failures} failed")

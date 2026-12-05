@@ -1,0 +1,13 @@
+# These checks report for review in the same pass as the blocking checks.
+bugprone-float-loop-counter
+bugprone-integer-division
+bugprone-narrowing-conversions
+bugprone-throwing-static-initialization
+cppcoreguidelines-explicit-constructor
+cppcoreguidelines-narrowing-conversions
+cppcoreguidelines-pro-bounds-avoid-unchecked-container-access
+cppcoreguidelines-pro-bounds-constant-array-index
+cppcoreguidelines-pro-bounds-pointer-arithmetic
+performance-avoid-endl
+performance-unnecessary-value-param
+performance-use-std-move

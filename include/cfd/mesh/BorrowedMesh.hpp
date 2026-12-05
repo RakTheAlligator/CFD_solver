@@ -27,8 +27,11 @@ class BorrowedMesh
         std::shared_ptr<std::size_t> epoch{std::make_shared<std::size_t>()};
 
         Identity() = default;
+        Identity(const Identity &) = delete;
+        Identity &operator=(const Identity &) = delete;
         Identity(Identity &&other) noexcept;
         Identity &operator=(Identity &&other) noexcept;
+        ~Identity() = default;
     };
 
     const Mesh *mesh_;
