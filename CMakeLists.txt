@@ -455,6 +455,12 @@ if(BUILD_TESTING)
     target_link_libraries(cfd_radial_expansion_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_radial_expansion_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
 
+    cfd_add_test(cfd_axisymmetric_euler_verification_tests axisymmetric_euler_verification
+        tests/AxisymmetricEulerVerificationTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_verification_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_verification_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+    set_tests_properties(axisymmetric_euler_verification PROPERTIES TIMEOUT 40)
+
     cfd_add_test(cfd_euler_characteristic_boundary_tests euler_characteristic_boundary tests/EulerCharacteristicBoundaryTests.cpp)
     target_link_libraries(cfd_euler_characteristic_boundary_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_euler_characteristic_boundary_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
