@@ -8,10 +8,13 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <locale>
 #include <numbers>
 #include <optional>
@@ -25,7 +28,32 @@ using namespace cfd;
 using namespace cfd::verification;
 using Clock = std::chrono::steady_clock;
 using Norms = std::array<VolumeErrorNorms, 4>;
-constexpr std::array regions{"all", "interior", "boundary", "axis_row", "axis_strip"};
+
+enum class Region : std::uint8_t
+{
+    all,
+    interior,
+    boundary,
+    axis_row,
+    axis_strip,
+    interface_layer,
+    interface_strip,
+    tri,
+    quad,
+    count
+};
+
+constexpr Index region_index(const Region value)
+{
+    return static_cast<Index>(value);
+}
+
+constexpr Index region_count{region_index(Region::count)};
+
+constexpr std::array<const char *, region_count> regions{
+    "all", "interior", "boundary", "axis_row", "axis_strip", "interface_layer", "interface_strip", "tri", "quad"};
+using RegionMask = std::array<bool, region_count>;
+using RegionalNorms = std::array<std::optional<Norms>, region_count>;
 constexpr std::array equations{"rho", "rhou", "rhov", "rhoE"};
 constexpr std::array sides{"left", "right", "outer", "inner"};
 constexpr std::array<Index, 4> levels{8, 16, 32, 64};
@@ -82,10 +110,11 @@ struct Reference
     long double volume_defect{};
 };
 
-Reference prepare_reference(const Mesh &mesh, const Index nx, const bool axis)
+Reference prepare_reference(const Mesh &mesh, const bool axis)
 {
     Reference ref{mesh.cell_count()};
-    const double h{1.0 / nx}, inner{axis ? 0.0 : .25};
+    constexpr auto two_pi{2 * std::numbers::pi_v<long double>};
+    const double inner{axis ? 0.0 : .25};
     std::array<long double, 4> forcing_magnitude{};
     for (Index cell = 0; cell < mesh.cell_count(); ++cell)
     {
@@ -99,46 +128,108 @@ Reference prepare_reference(const Mesh &mesh, const Index nx, const bool axis)
         ref.state.set_state(cell, {static_cast<double>(average[0]), static_cast<double>(average[1]),
                                    static_cast<double>(average[2]), static_cast<double>(average[3])});
         ref.volumes[cell] = static_cast<double>(projection.volume);
-        constexpr auto two_pi{2 * std::numbers::pi_v<long double>};
         ref.geometric_source[cell] = two_pi * projection.meridional[4];
         ref.sources[cell] = {
             static_cast<double>(two_pi * source.meridional[0]), static_cast<double>(two_pi * source.meridional[1]),
             static_cast<double>(two_pi * source.meridional[2]), static_cast<double>(two_pi * source.meridional[3])};
 
-        // Use the independent tensor-grid bounds and integrate the exact
-        // physical flux without derivatives or reference to production fluxes.
-        const double xl{(cell % nx) * h}, xr{xl + h};
-        const double rl{inner + (cell / nx) * h}, rr{rl + h};
-        const long double exact_volume{std::numbers::pi_v<long double> * h * h * (rl + rr)};
+        // Independently integrate physical face fluxes on the CCW polygon.
+        // The polygon moment follows Green's formula for the integral of r.
+        const auto offsets{mesh.cell_node_offsets()};
+        const auto ids{mesh.cell_nodes().subspan(offsets[cell], offsets[cell + 1] - offsets[cell])};
+        const long double x0{mesh.nodes()[ids.front()].x};
+        MmsComponents flux_sum{}, flux_scale{};
+        long double radius_moment{};
+        for (Index edge = 0; edge < ids.size(); ++edge)
+        {
+            const auto a{mesh.nodes()[ids[edge]]}, b{mesh.nodes()[ids[(edge + 1) % ids.size()]]};
+            const double dx{b.x - a.x}, dr{b.y - a.y}, length{std::hypot(dx, dr)};
+            radius_moment += (a.y + static_cast<long double>(b.y)) * ((a.x - x0) * b.y - (b.x - x0) * a.y) / 6;
+            const auto face_flux{mms_exact_face_flux(a, b, {dr / length, -dx / length})};
+            for (Index n = 0; n < equations.size(); ++n)
+            {
+                flux_sum[n] += face_flux[n];
+                flux_scale[n] += std::abs(face_flux[n]);
+            }
+        }
+        const long double exact_volume{two_pi * radius_moment};
         ref.volume_defect = std::max(ref.volume_defect, std::abs(projection.volume / exact_volume - 1));
-        const auto left{mms_exact_face_flux({xl, rl}, {xl, rr}, {-1, 0})};
-        const auto right{mms_exact_face_flux({xr, rl}, {xr, rr}, {1, 0})};
-        const auto lower{mms_exact_face_flux({xl, rl}, {xr, rl}, {0, -1})};
-        const auto upper{mms_exact_face_flux({xl, rr}, {xr, rr}, {0, 1})};
         for (Index n = 0; n < equations.size(); ++n)
         {
             const long double geometric{n == 2 ? ref.geometric_source[cell] : 0};
-            const long double oracle{left[n] + right[n] + lower[n] + upper[n] - geometric};
+            const long double oracle{flux_sum[n] - geometric};
             const long double value{two_pi * source.meridional[n]};
-            const long double scale{std::max(exact_volume, std::abs(left[n]) + std::abs(right[n]) + std::abs(lower[n]) +
-                                                               std::abs(upper[n]) + geometric)};
+            const long double scale{std::max(exact_volume, flux_scale[n] + geometric)};
             ref.source_oracle_defect = std::max(ref.source_oracle_defect, std::abs(value - oracle) / scale);
             ref.total_source[n] += oracle;
             forcing_magnitude[n] += std::abs(value);
         }
     }
+    const std::array domain{Point2{0, inner}, Point2{1, inner}, Point2{1, 1}, Point2{0, 1}};
+    const auto exact{integrate_axisymmetric_cell<4>(
+        domain, [](long double x, long double r) { return mms_conservative(mms_primitive(x, r)); })};
+    const auto projected{integrate_field(ref.state, ref.volumes)};
+    for (Index n = 0; n < equations.size(); ++n)
+        if (std::abs(projected[n] - exact.revolved[n]) > reference_tolerance * exact.volume)
+            throw std::runtime_error("MMS cell averages do not recover the whole-domain conservative integral.");
     if (ref.source_oracle_defect > reference_tolerance || ref.volume_defect > reference_tolerance ||
         std::ranges::min(forcing_magnitude) <= 0)
         throw std::runtime_error("MMS reference failed the independent face, volume or source-coverage check.");
     return ref;
 }
 
-std::array<bool, regions.size()> region_mask(const Index cell, const Index nx, const Index nr, const bool axis)
+std::vector<RegionMask> region_masks(const Mesh &mesh, const double h, const bool axis, const bool hybrid)
 {
-    const Index i{cell % nx}, j{cell / nx};
-    const Index band{nx / 8};
-    return {true, i >= band && i < nx - band && j >= band && j < nr - band,
-            i == 0 || i + 1 == nx || j + 1 == nr || (!axis && j == 0), axis && j == 0, axis && j < band};
+    constexpr double width{.125}, interface_x{.5};
+    const double inner{axis ? 0.0 : .25};
+    const auto offsets{mesh.cell_node_offsets()};
+    std::vector<RegionMask> masks(mesh.cell_count());
+    for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+    {
+        double xmin{1}, xmax{}, rmin{1}, rmax{};
+        for (const auto node : mesh.cell_nodes().subspan(offsets[cell], offsets[cell + 1] - offsets[cell]))
+        {
+            const auto [x, r]{mesh.nodes()[node]};
+            xmin = std::min(xmin, x);
+            xmax = std::max(xmax, x);
+            rmin = std::min(rmin, r);
+            rmax = std::max(rmax, r);
+        }
+        auto &mask{masks[cell]};
+        mask[region_index(Region::all)] = true;
+        mask[region_index(Region::interior)] =
+            xmin >= width && xmax <= 1 - width && rmin >= inner + width && rmax <= 1 - width;
+        mask[region_index(Region::axis_row)] = axis && rmax <= h;
+        mask[region_index(Region::axis_strip)] = axis && rmax <= width;
+        mask[region_index(Region::interface_strip)] =
+            hybrid && xmin >= interface_x - width && xmax <= interface_x + width;
+        mask[region_index(Region::tri)] = hybrid && mesh.cell_types()[cell] == CellType::Triangle;
+        mask[region_index(Region::quad)] = hybrid && mesh.cell_types()[cell] == CellType::Quadrilateral;
+    }
+    Index joints{};
+    for (Index face = 0; face < mesh.face_count(); ++face)
+    {
+        const auto [owner, neighbor]{mesh.face_adjacencies()[face]};
+        if (neighbor == invalid_index)
+        {
+            const auto ids{mesh.faces()[face].node_ids};
+            const bool zero_axis_face{mesh.nodes()[ids[0]].y == 0 && mesh.nodes()[ids[1]].y == 0};
+            masks[owner][region_index(Region::boundary)] |= !zero_axis_face;
+        }
+        else if (mesh.cell_types()[owner] != mesh.cell_types()[neighbor])
+        {
+            for (const auto node : mesh.faces()[face].node_ids)
+                if (mesh.nodes()[node].x != interface_x)
+                    throw std::runtime_error("MMS mixed face is outside the fixed interface.");
+            ++joints;
+            masks[owner][region_index(Region::interface_layer)] =
+                masks[neighbor][region_index(Region::interface_layer)] = true;
+        }
+    }
+    const Index expected{hybrid ? static_cast<Index>((1 - inner) / h) : 0};
+    if (joints != expected)
+        throw std::runtime_error("MMS mixed interface has an unexpected number of faces.");
+    return masks;
 }
 
 void emit_norms(const char *kind, const Index nx, const char *region, const Norms &norm)
@@ -150,30 +241,31 @@ void emit_norms(const char *kind, const Index nx, const char *region, const Norm
 
 struct RegionErrors
 {
-    explicit RegionErrors(const bool axis) : count(axis ? regions.size() : 3)
+    void add(const RegionMask &mask, const double volume, const std::array<double, 4> &error)
     {
-    }
-
-    void add(const std::array<bool, regions.size()> &mask, const double volume, const std::array<double, 4> &error)
-    {
-        for (Index i = 0; i < count; ++i)
+        for (Index i = 0; i < regions.size(); ++i)
             if (mask[i])
+            {
                 norms[i].add(volume, error);
+                ++counts[i];
+            }
     }
 
-    std::array<Norms, regions.size()> report(const char *kind, const Index nx) const
+    RegionalNorms report(const char *kind, const Index nx) const
     {
-        std::array<Norms, regions.size()> result{};
-        for (Index i = 0; i < count; ++i)
-        {
-            result[i] = norms[i].finish();
-            emit_norms(kind, nx, regions[i], result[i]);
-        }
+        RegionalNorms result{};
+        for (Index i = 0; i < regions.size(); ++i)
+            if (counts[i] != 0)
+            {
+                const auto norm{norms[i].finish()};
+                emit_norms(kind, nx, regions[i], norm);
+                result[i] = norm;
+            }
         return result;
     }
 
-    Index count;
-    std::array<VolumeErrorAccumulator<4>, regions.size()> norms;
+    std::array<Index, region_count> counts{};
+    std::array<VolumeErrorAccumulator<4>, region_count> norms;
 };
 
 std::vector<MmsComponents> measure_boundary_fluxes(const Mesh &mesh, const EulerBoundaryConditions &bc,
@@ -214,25 +306,38 @@ std::vector<MmsComponents> measure_boundary_fluxes(const Mesh &mesh, const Euler
 }
 
 void frozen_diagnostics(const Mesh &mesh, const EulerBoundaryConditions &bc, const Reference &ref, const Index nx,
-                        const bool axis)
+                        const bool axis, const std::span<const RegionMask> masks)
 {
     detail::AxisymmetricEulerSpatialOperator op{mesh, gas, bc};
     op.assemble(ref.state, nullptr, ref.sources);
     const auto boundary_defects{measure_boundary_fluxes(mesh, bc, ref, op.face_areas(), nx, axis)};
-    RegionErrors residual{axis}, geometric{axis}, flux{axis}, without_boundary_flux_error{axis};
-    const Index nr{mesh.cell_count() / nx};
-    long double volume_defect{};
+    RegionErrors residual, geometric, flux, without_boundary_flux_error;
+    long double volume_defect{}, area_defect{}, geometric_sum{};
+    MmsComponents residual_sum{};
+    for (Index face = 0; face < mesh.face_count(); ++face)
+    {
+        const auto ids{mesh.faces()[face].node_ids};
+        const auto a{mesh.nodes()[ids[0]]}, b{mesh.nodes()[ids[1]]};
+        const long double exact_area{std::numbers::pi_v<long double> * (a.y + b.y) * std::hypot(a.x - b.x, a.y - b.y)};
+        const auto actual{op.face_areas()[face]};
+        if (exact_area == 0 && actual != 0)
+            throw std::runtime_error("MMS axis face has nonzero area.");
+        if (exact_area > 0)
+            area_defect = std::max(area_defect, std::abs(actual / exact_area - 1));
+    }
     for (Index cell = 0; cell < mesh.cell_count(); ++cell)
     {
-        const auto mask{region_mask(cell, nx, nr, axis)};
+        const auto &mask{masks[cell]};
         const double vol{ref.volumes[cell]};
         volume_defect =
             std::max(volume_defect, std::abs(static_cast<long double>(op.geometry().cell_volumes()[cell]) / vol - 1));
         const auto rates{components(op.residual().state(cell))};
-        const double source_delta{static_cast<double>((op.geometry().cell_radial_source_coefficients()[cell] *
-                                                           gas.evaluate(ref.state.state(cell)).primitive.pressure -
-                                                       ref.geometric_source[cell]) /
-                                                      vol)};
+        const long double geometric_rate{op.geometry().cell_radial_source_coefficients()[cell] *
+                                         gas.evaluate(ref.state.state(cell)).primitive.pressure};
+        geometric_sum += geometric_rate;
+        const double source_delta{static_cast<double>((geometric_rate - ref.geometric_source[cell]) / vol)};
+        for (Index n = 0; n < equations.size(); ++n)
+            residual_sum[n] += rates[n];
         const std::array total{static_cast<double>(rates[0] / vol), static_cast<double>(rates[1] / vol),
                                static_cast<double>(rates[2] / vol), static_cast<double>(rates[3] / vol)};
         residual.add(mask, vol, total);
@@ -245,13 +350,24 @@ void frozen_diagnostics(const Mesh &mesh, const EulerBoundaryConditions &bc, con
             internal[n] += static_cast<double>(boundary_defects[cell][n] / vol);
         without_boundary_flux_error.add(mask, vol, internal);
     }
-    if (volume_defect > reference_tolerance)
-        throw std::runtime_error("MMS production volumes differ from the independent projection.");
+    if (volume_defect > reference_tolerance || area_defect > reference_tolerance)
+        throw std::runtime_error("MMS production measures differ from the independent reference.");
+    const auto outflow{components(op.boundary_outflow())};
+    std::cout << "frozen_balance," << nx;
+    for (Index n = 0; n < equations.size(); ++n)
+    {
+        const auto defect{residual_sum[n] + outflow[n] - (n == 2 ? geometric_sum : 0) - ref.total_source[n]};
+        if (std::abs(defect) > balance_tolerance)
+            throw std::runtime_error("MMS frozen internal fluxes do not cancel in the global balance.");
+        std::cout << ',' << defect;
+    }
+    std::cout << '\n';
     std::cout << "reference," << nx << ',' << ref.source_oracle_defect << ',' << ref.volume_defect << ','
               << volume_defect;
     for (const auto q : ref.total_source)
         std::cout << ',' << q;
     std::cout << '\n';
+    std::cout << "face_area_defect," << nx << ',' << area_defect << '\n';
     residual.report("frozen", nx);
     geometric.report("geometric", nx);
     flux.report("flux_divergence", nx);
@@ -277,6 +393,8 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
             throw std::runtime_error("MMS production source sum differs from the independent face reference.");
 
     MmsComponents outflow_integral{}, geometric_integral{}, max_step_defect{};
+    double minimum_density{solver.diagnostics().minimum_density},
+        minimum_pressure{solver.diagnostics().minimum_pressure};
     const double setup_seconds{seconds(setup_start)};
     const auto advance_start{Clock::now()};
     for (Index step = 1; step <= steps; ++step)
@@ -288,6 +406,8 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
         if (result.time != target || result.time_step != dt || result.accepted_steps != step ||
             result.rejected_steps != 0)
             throw std::runtime_error("MMS did not accept exactly the requested fixed step.");
+        minimum_density = std::min(minimum_density, result.minimum_density);
+        minimum_pressure = std::min(minimum_pressure, result.minimum_pressure);
         const auto outflow{components(result.boundary_outflow_rate)}, defect{components(result.balance_error)};
         for (Index n = 0; n < equations.size(); ++n)
         {
@@ -311,31 +431,45 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
     }
     ConservativeField accepted{solver.state()};
     std::cout << "run," << nx << ',' << steps << ',' << dt << ',' << compute_seconds << ',' << seconds(post_start)
-              << ',' << solver.diagnostics().minimum_density << ',' << solver.diagnostics().minimum_pressure << ','
-              << setup_seconds << '\n';
+              << ',' << minimum_density << ',' << minimum_pressure << ',' << setup_seconds << ','
+              << solver.diagnostics().time << ',' << solver.diagnostics().rejected_steps << '\n';
     return accepted;
 }
 
-std::array<Norms, regions.size()> study_level(const Index nx, const bool axis, const Clock::time_point deadline)
+RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells topology,
+                          const Index coarse_steps_per_n, const Clock::time_point deadline)
 {
     const auto prepare_start{Clock::now()};
-    auto fixture{make_axisymmetric_mms_case(nx, axis)};
+    auto fixture{make_axisymmetric_mms_case(nx, axis, topology)};
     const auto built{build_mesh(std::move(fixture.mesh))};
     const auto &mesh{built.mesh};
-    const auto ref{prepare_reference(mesh, nx, axis)};
-    frozen_diagnostics(mesh, fixture.boundaries, ref, nx, axis);
-    std::cout << "prepare," << nx << ',' << mesh.cell_count() << ',' << seconds(prepare_start) << '\n';
+    const double mesh_seconds{seconds(prepare_start)};
+    const bool hybrid{topology == EulerTubeCells::AxialHybrid || topology == EulerTubeCells::AxialHybridReversed};
+    const double h{1.0 / nx};
+    const auto masks{region_masks(mesh, h, axis, hybrid)};
+    const auto reference_start{Clock::now()};
+    const auto ref{prepare_reference(mesh, axis)};
+    const double reference_seconds{seconds(reference_start)};
+    const auto frozen_start{Clock::now()};
+    frozen_diagnostics(mesh, fixture.boundaries, ref, nx, axis, masks);
+    const Index triangles{static_cast<Index>(std::ranges::count(mesh.cell_types(), CellType::Triangle))};
+    const double mean_size{std::sqrt((axis ? 1.0 : .75) / mesh.cell_count())};
+    std::cout << "mesh," << nx << ',' << mesh.cell_count() << ',' << mesh.face_count() << ',' << triangles << ','
+              << mesh.cell_count() - triangles << ',' << h << ',' << mean_size << '\n';
+    std::cout << "prepare," << nx << ',' << mesh.cell_count() << ',' << mesh_seconds << ',' << reference_seconds << ','
+              << seconds(frozen_start) << '\n';
 
-    const auto coarse{run(mesh, fixture.boundaries, ref, nx, 4 * nx, deadline)};
-    const auto fine{run(mesh, fixture.boundaries, ref, nx, 8 * nx, deadline)};
+    const Index steps{coarse_steps_per_n * nx};
+    const auto coarse{run(mesh, fixture.boundaries, ref, nx, steps, deadline)};
+    const auto fine{run(mesh, fixture.boundaries, ref, nx, 2 * steps, deadline)};
     const auto post_start{Clock::now()};
-    RegionErrors solution{axis}, temporal{axis};
+    RegionErrors solution, temporal;
     std::array<double, 4> maxima{};
     std::array<Index, 4> max_cells{};
-    const Index nr{mesh.cell_count() / nx};
+
     for (Index cell = 0; cell < mesh.cell_count(); ++cell)
     {
-        const auto mask{region_mask(cell, nx, nr, axis)};
+        const auto &mask{masks[cell]};
         const auto error{difference(fine.state(cell), ref.state.state(cell))};
         solution.add(mask, ref.volumes[cell], error);
         for (Index n = 0; n < error.size(); ++n)
@@ -350,23 +484,33 @@ std::array<Norms, regions.size()> study_level(const Index nx, const bool axis, c
     {
         const auto center{mesh.cell_centers()[max_cells[n]]};
         std::cout << "maximum," << nx << ',' << equations[n] << ',' << maxima[n] << ',' << center.x << ',' << center.y
-                  << '\n';
+                  << ',' << (mesh.cell_types()[max_cells[n]] == CellType::Triangle ? "tri" : "quad");
+        for (Index i = 1; i < regions.size(); ++i)
+            if (masks[max_cells[n]][i])
+                std::cout << ',' << regions[i];
+        std::cout << '\n';
     }
     const auto errors{solution.report("error", nx)}, deltas{temporal.report("time_difference", nx)};
-    for (Index i = 0; i < solution.count; ++i)
+    for (Index i = 0; i < regions.size(); ++i)
+    {
+        const auto &error_norms{errors[i]}, &difference_norms{deltas[i]};
+        if (!error_norms || !difference_norms)
+            continue;
+        std::cout << "region_count," << nx << ',' << regions[i] << ',' << solution.counts[i] << '\n';
         for (Index n = 0; n < equations.size(); ++n)
         {
-            const auto &e{errors[i][n]}, &d{deltas[i][n]};
+            const auto &e{(*error_norms)[n]}, &d{(*difference_norms)[n]};
             std::cout << "time_ratio," << nx << ',' << regions[i] << ',' << equations[n];
             for (const auto [delta, error] :
                  {std::pair{d.l1, e.l1}, std::pair{d.rms, e.rms}, std::pair{d.linf, e.linf}})
             {
                 std::cout << ',';
-                if (error > 0)
+                if (error > 64 * std::numeric_limits<double>::epsilon())
                     std::cout << delta / error;
             }
             std::cout << '\n';
         }
+    }
     std::cout << "norm_seconds," << nx << ',' << seconds(post_start) << std::endl;
     return errors;
 }
@@ -376,13 +520,16 @@ std::optional<double> order(const double old_error, const double new_error, cons
     return observed_order(old_error, new_error, 1.0 / previous, 1.0 / current);
 }
 
-void report_orders(const std::array<Norms, regions.size()> &previous, const std::array<Norms, regions.size()> &current,
-                   const Index old_nx, const Index nx, const bool axis)
+void report_orders(const RegionalNorms &previous, const RegionalNorms &current, const Index old_nx, const Index nx)
 {
-    for (Index i = 0; i < (axis ? regions.size() : 3); ++i)
+    for (Index i = 0; i < regions.size(); ++i)
+    {
+        const auto &before{previous[i]}, &after{current[i]};
+        if (!before || !after)
+            continue;
         for (Index n = 0; n < equations.size(); ++n)
         {
-            const auto &a{previous[i][n]}, &b{current[i][n]};
+            const auto &a{(*before)[n]}, &b{(*after)[n]};
             std::cout << "order," << nx << ',' << regions[i] << ',' << equations[n];
             for (const auto p :
                  {order(a.l1, b.l1, old_nx, nx), order(a.rms, b.rms, old_nx, nx), order(a.linf, b.linf, old_nx, nx)})
@@ -393,6 +540,31 @@ void report_orders(const std::array<Norms, regions.size()> &previous, const std:
             }
             std::cout << '\n';
         }
+    }
+}
+
+Index parse_level(const std::string_view token)
+{
+    Index value{};
+    const auto result{std::from_chars(token.begin(), token.end(), value)};
+    if (result.ec != std::errc{} || result.ptr != token.end() || std::ranges::find(levels, value) == levels.end())
+        throw std::invalid_argument("MMS levels must be 8, 16, 32 or 64.");
+    return value;
+}
+
+EulerTubeCells parse_topology(const std::string_view token)
+{
+    if (token == "quad")
+        return EulerTubeCells::Quad;
+    if (token == "tri")
+        return EulerTubeCells::Triangle;
+    if (token == "hybrid")
+        return EulerTubeCells::AxialHybrid;
+    if (token == "tri-reversed")
+        return EulerTubeCells::TriangleReversed;
+    if (token == "hybrid-reversed")
+        return EulerTubeCells::AxialHybridReversed;
+    throw std::invalid_argument("Unknown MMS topology.");
 }
 } // namespace
 
@@ -400,27 +572,37 @@ int main(const int argc, char **argv)
 {
     try
     {
-        if (argc < 2 || argc > 3 || (std::string_view{argv[1]} != "axis" && std::string_view{argv[1]} != "annulus"))
-            throw std::invalid_argument("Usage: cfd_axisymmetric_euler_mms annulus|axis [8|16|32|64]");
-        const bool axis{std::string_view{argv[1]} == "axis"};
-        const auto maximum{argc == 3 ? std::string_view{argv[2]} : std::string_view{"64"}};
-        if (maximum != "8" && maximum != "16" && maximum != "32" && maximum != "64")
-            throw std::invalid_argument("MMS maximum level must be 8, 16, 32 or 64.");
+        const std::span<char *> args{argv, static_cast<Index>(argc)};
+        if (args.size() < 2 || args.size() > 6 ||
+            (std::string_view{args[1]} != "axis" && std::string_view{args[1]} != "annulus"))
+            throw std::invalid_argument("Usage: cfd_axisymmetric_euler_mms annulus|axis [max_N "
+                                        "[quad|tri|hybrid|tri-reversed|hybrid-reversed [min_N [4|8]]]]");
+        const bool axis{std::string_view{args[1]} == "axis"};
+        const Index maximum{args.size() >= 3 ? parse_level(args[2]) : levels.back()};
+        const std::string_view topology_name{args.size() >= 4 ? args[3] : "quad"};
+        const auto topology{parse_topology(topology_name)};
+        const Index minimum{args.size() >= 5 ? parse_level(args[4]) : levels.front()};
+        if (minimum > maximum)
+            throw std::invalid_argument("MMS minimum level exceeds the maximum level.");
+        const std::string_view step_factor{args.size() >= 6 ? args[5] : topology == EulerTubeCells::Quad ? "4" : "8"};
+        if (step_factor != "4" && step_factor != "8")
+            throw std::invalid_argument("MMS coarse step count must be 4N or 8N.");
+        const Index coarse_steps_per_n{step_factor == "4" ? 4U : 8U};
         const auto deadline{Clock::now() + std::chrono::seconds{40}};
         std::cout.imbue(std::locale::classic());
         std::cout << std::scientific << std::setprecision(10);
-        std::cout << "domain," << argv[1] << '\n';
-        std::array<Norms, regions.size()> previous{};
+        std::cout << "domain," << args[1] << "\ntopology," << topology_name << '\n';
+        RegionalNorms previous{};
         Index old_nx{};
         for (const Index nx : levels)
         {
-            const auto current{study_level(nx, axis, deadline)};
+            if (nx < minimum || nx > maximum)
+                continue;
+            const auto current{study_level(nx, axis, topology, coarse_steps_per_n, deadline)};
             if (old_nx != 0)
-                report_orders(previous, current, old_nx, nx, axis);
+                report_orders(previous, current, old_nx, nx);
             previous = current;
             old_nx = nx;
-            if (maximum == std::to_string(nx))
-                break;
         }
         return 0;
     }

@@ -13,7 +13,10 @@ enum class EulerTubeCells : std::uint8_t
 {
     Quad,
     Triangle,
-    Mixed
+    Mixed,
+    TriangleReversed,
+    AxialHybrid,
+    AxialHybridReversed
 };
 
 /// Deterministic straight unit-length/unit-radius tube, independent of Gmsh.
@@ -34,13 +37,19 @@ inline RawMeshData make_euler_tube(const Index nx, const Index nr, const EulerTu
         for (Index i = 0; i < nx; ++i)
         {
             const Index a{j * (nx + 1) + i}, b{a + 1}, d{a + nx + 1}, c{d + 1};
-            if (type == EulerTubeCells::Triangle || (type == EulerTubeCells::Mixed && (i + j) % 2 == 0))
+            const bool reversed{type == EulerTubeCells::TriangleReversed ||
+                                type == EulerTubeCells::AxialHybridReversed};
+            const bool split{
+                type == EulerTubeCells::Triangle || type == EulerTubeCells::TriangleReversed ||
+                (type == EulerTubeCells::Mixed && (i + j) % 2 == 0) ||
+                ((type == EulerTubeCells::AxialHybrid || type == EulerTubeCells::AxialHybridReversed) && i < nx / 2)};
+            if (split)
             {
                 raw.cell_types.push_back(CellType::Triangle);
-                raw.cell_nodes.insert(raw.cell_nodes.end(), {a, b, c});
+                raw.cell_nodes.insert(raw.cell_nodes.end(), {a, b, reversed ? d : c});
                 raw.cell_node_offsets.push_back(raw.cell_nodes.size());
                 raw.cell_types.push_back(CellType::Triangle);
-                raw.cell_nodes.insert(raw.cell_nodes.end(), {a, c, d});
+                raw.cell_nodes.insert(raw.cell_nodes.end(), {reversed ? b : a, c, d});
             }
             else
             {

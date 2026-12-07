@@ -91,14 +91,14 @@ struct MmsCase
     EulerBoundaryConditions boundaries;
 };
 
-/// Unit meridional square or its r >= 1/4 subdomain with square, straight cells.
-inline MmsCase make_axisymmetric_mms_case(const Index nx, const bool include_axis)
+/// Unit meridional square or its r >= 1/4 subdomain on the same parent grid.
+inline MmsCase make_axisymmetric_mms_case(const Index nx, const bool include_axis, const EulerTubeCells cells)
 {
     if (nx == 0 || nx % 4 != 0)
         throw std::invalid_argument("MMS requires a positive multiple of four axial cells.");
     const double ri{include_axis ? 0.0 : .25};
     const Index nr{include_axis ? nx : 3 * nx / 4};
-    auto raw{make_euler_tube(nx, nr)};
+    auto raw{make_euler_tube(nx, nr, cells)};
     for (Index node = 0; node < raw.nodes.size(); ++node)
         raw.nodes[node].y = ri + static_cast<double>(node / (nx + 1)) / nx;
 
