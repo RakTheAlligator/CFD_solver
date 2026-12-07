@@ -1,0 +1,497 @@
+#include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
+#include "cfd/compressible/EulerCharacteristicBoundaryFlux.hpp"
+#include "cfd/compressible/EulerFlux.hpp"
+#include "cfd/compressible/detail/AxisymmetricEulerQuadrature.hpp"
+#include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
+#include "cfd/mesh/Mesh.hpp"
+#include "cfd/mesh/MeshBuilder.hpp"
+#include "support/AxisymmetricCellQuadrature.hpp"
+#include "support/EulerTube.hpp"
+#include "support/TestUtils.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace
+{
+
+using namespace cfd;
+using namespace cfd::detail;
+using namespace cfd::verification;
+using cfd::test::require;
+using cfd::test::require_near;
+using cfd::test::require_throws;
+using cfd::test::require_throws_with_message;
+using BC = EulerBoundaryConditionType;
+using Values = std::array<long double, 4>;
+constexpr double gamma{1.4};
+constexpr double tolerance{4e-13};
+constexpr auto pi{std::numbers::pi_v<long double>};
+constexpr std::array modes{EulerSpatialMode::Constant, EulerSpatialMode::Linear, EulerSpatialMode::LinearRegularAxis,
+                           EulerSpatialMode::LinearSurfaceCenter};
+constexpr std::array topologies{EulerTubeCells::Quad, EulerTubeCells::Triangle, EulerTubeCells::TriangleReversed,
+                                EulerTubeCells::AxialHybrid};
+
+Values values(const ConservativeState &u)
+{
+    return {u.density, u.momentum_x, u.momentum_r, u.total_energy_density};
+}
+
+Values values(const EulerIntegralQuantities &q)
+{
+    return {q.mass, q.momentum_x, q.momentum_r, q.energy};
+}
+
+ConservativeState state(const Values &u)
+{
+    return {static_cast<double>(u[0]), static_cast<double>(u[1]), static_cast<double>(u[2]), static_cast<double>(u[3])};
+}
+
+RawMeshData tube(const EulerTubeCells topology, const bool axis, const bool skewed = false)
+{
+    auto raw{make_euler_tube(4, 4, topology)};
+    for (auto &point : raw.nodes)
+    {
+        const auto [x, r]{point};
+        const double inner{axis ? 0.0 : .25};
+        point = skewed ? Point2{x + .18 * r + .07 * x * r, inner + r * (1 + .12 * x)} : Point2{x, inner + r};
+    }
+    return raw;
+}
+
+EulerBoundaryConditions conditions(const bool axis, const EulerBoundaryCondition &left = BC::Transmissive,
+                                   const EulerBoundaryCondition &right = BC::Transmissive)
+{
+    return {4, {axis ? BC::Axis : BC::SlipWall, BC::SlipWall, left, right}};
+}
+
+void check_balance(const AxisymmetricEulerSpatialOperator &op, const EulerSpatialAssemblyTrace &trace,
+                   const std::span<const EulerIntegralQuantities> sources = {})
+{
+    const auto &mesh{op.mesh()};
+    std::vector<Values> reconstructed(mesh.cell_count());
+    Values sum_residual{}, sum_sources{};
+    for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+    {
+        if (!sources.empty())
+            reconstructed[cell] = values(sources[cell]);
+        for (Index k = 0; k < sum_sources.size(); ++k)
+            sum_sources[k] += reconstructed[cell][k];
+        reconstructed[cell][2] += trace.cell_radial_sources()[cell];
+    }
+    for (Index f = 0; f < mesh.face_count(); ++f)
+    {
+        const auto [owner, neighbor]{mesh.face_adjacencies()[f]};
+        const auto flux{values(trace.face_fluxes()[f])};
+        for (Index k = 0; k < flux.size(); ++k)
+        {
+            reconstructed[owner][k] -= flux[k];
+            if (neighbor != invalid_index)
+                reconstructed[neighbor][k] += flux[k];
+        }
+        if (op.face_areas()[f] == 0)
+            require(trace.face_fluxes()[f] == EulerIntegralQuantities{}, "Axis must have zero integrated flux");
+    }
+    for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+    {
+        const auto actual{values(op.residual().state(cell))};
+        for (Index k = 0; k < actual.size(); ++k)
+        {
+            require_near(static_cast<double>(actual[k]), static_cast<double>(reconstructed[cell][k]), tolerance,
+                         "Local balance from oriented face integrals");
+            sum_residual[k] += actual[k];
+        }
+    }
+    sum_sources[2] += op.radial_source();
+    const auto boundary{values(op.boundary_outflow())};
+    for (Index k = 0; k < boundary.size(); ++k)
+        require_near(static_cast<double>(sum_residual[k] + boundary[k] - sum_sources[k]), 0, tolerance,
+                     "Global conservative rate balance");
+}
+
+void test_quadrature()
+{
+    const auto built{build_mesh(tube(EulerTubeCells::AxialHybrid, true, true))};
+    const auto &mesh{built.mesh};
+    const AxisymmetricGeometry geometry{mesh};
+    const AxisymmetricEulerQuadrature gauss{geometry, EulerFaceRule::GaussTwoPoint};
+    const AxisymmetricEulerQuadrature center{geometry, EulerFaceRule::SurfaceCenter};
+    const auto basis = [](long double x, long double r) { return std::array{1.0L, x, r, x * x, x * r, r * r}; };
+    for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+    {
+        std::array<long double, 6> moments{};
+        for (const auto &[point, weight] : gauss.source_points(cell))
+        {
+            const auto v{basis(point.x, point.y)};
+            for (Index k = 0; k < v.size(); ++k)
+                moments[k] += weight * v[k];
+        }
+        const auto ref{integrate_axisymmetric_cell<6>(mesh, cell, basis)};
+        for (Index k = 0; k < moments.size(); ++k)
+            require_near(static_cast<double>(moments[k]), static_cast<double>(2 * pi * ref.meridional[k]), tolerance,
+                         "Planar pressure-source quadrature moment");
+    }
+    for (Index f = 0; f < mesh.face_count(); ++f)
+    {
+        const auto ids{mesh.faces()[f].node_ids};
+        const auto a{mesh.nodes()[ids[0]]}, b{mesh.nodes()[ids[1]]};
+        const long double ra{a.y}, dr{b.y - ra}, length{mesh.face_lengths()[f]};
+        if (ra == 0 && b.y == 0)
+        {
+            require(gauss.face_points(f).empty() && center.face_points(f).empty(), "No quadrature on the axis");
+            continue;
+        }
+        for (const auto rule : {&gauss, &center})
+        {
+            const auto points{rule->face_points(f)};
+            const auto count{rule == &gauss ? 2U : 1U};
+            require(points.size() == count, "Face quadrature cardinality");
+            for (Index k = 0; k <= count; ++k)
+            {
+                long double integral{};
+                for (const auto &[p, weight] : points)
+                {
+                    const double s{std::abs(b.x - a.x) > std::abs(b.y - a.y) ? (p.x - a.x) / (b.x - a.x)
+                                                                             : (p.y - a.y) / (b.y - a.y)};
+                    integral += weight * std::pow(s, static_cast<double>(k));
+                }
+                const long double degree{static_cast<long double>(k)};
+                require_near(static_cast<double>(integral),
+                             static_cast<double>(2 * pi * length * (ra / (degree + 1) + dr / (degree + 2))), tolerance,
+                             "Revolved face quadrature moment");
+            }
+        }
+    }
+}
+
+void require_uniform(const AxisymmetricEulerSpatialOperator &op)
+{
+    for (Index cell = 0; cell < op.residual().size(); ++cell)
+        for (const auto q : values(op.residual().state(cell)))
+            require_near(static_cast<double>(q / op.geometry().cell_volumes()[cell]), 0, tolerance,
+                         "Uniform states must balance in every cell");
+}
+
+void test_uniform_and_boundaries()
+{
+    const CaloricallyPerfectGas gas{gamma, 1};
+    for (const auto topology : topologies)
+    {
+        for (const bool axis : {false, true})
+        {
+            const auto built{build_mesh(tube(topology, axis))};
+            const auto &mesh{built.mesh};
+            EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
+            for (const auto mode : modes)
+            {
+                AxisymmetricEulerSpatialOperator op{mesh, gas, conditions(axis), mode};
+                for (const double u : {0.0, .4})
+                {
+                    const ConservativeField field{mesh.cell_count(), gas.to_conservative({1, u, 0, 1})};
+                    op.assemble_traced(field, trace);
+                    require_uniform(op);
+                    check_balance(op, trace);
+                }
+            }
+        }
+    }
+
+    const auto built{build_mesh(tube(EulerTubeCells::TriangleReversed, true))};
+    const auto &mesh{built.mesh};
+    EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
+    constexpr double u{.4}, t0{1 + u * u * (gamma - 1) / (2 * gamma)};
+    const double p0{std::pow(t0, gamma / (gamma - 1))};
+    const double inlet_mdot{static_cast<double>(pi * u)};
+    const PrimitiveState subsonic{1, u, 0, 1}, supersonic{1, 2, 0, 1};
+    const std::array entries{
+        std::pair{EulerBoundaryCondition::farfield(subsonic), EulerBoundaryCondition::farfield(subsonic)},
+        std::pair{EulerBoundaryCondition::total_conditions_inlet(p0, t0, {1, 0}),
+                  EulerBoundaryCondition::pressure_outlet(1)},
+        std::pair{EulerBoundaryCondition::mass_flow_inlet(inlet_mdot, t0, {1, 0}),
+                  EulerBoundaryCondition::pressure_outlet(1)},
+        std::pair{EulerBoundaryCondition::supersonic_inlet(supersonic), EulerBoundaryCondition{BC::SupersonicOutlet}}};
+    for (const auto &[left, right] : entries)
+    {
+        const auto uref{left.type() == BC::SupersonicInlet ? supersonic : subsonic};
+        const ConservativeField field{mesh.cell_count(), gas.to_conservative(uref)};
+        for (const auto mode : {EulerSpatialMode::Linear, EulerSpatialMode::LinearSurfaceCenter})
+        {
+            AxisymmetricEulerSpatialOperator op{mesh, gas, conditions(true, left, right), mode};
+            op.assemble_traced(field, trace);
+            require_uniform(op);
+            check_balance(op, trace);
+            if (left.type() == BC::MassFlowInlet)
+                require_near(op.summarize_residual().mass_flow_in, inlet_mdot, tolerance, "Group inlet mass flow");
+        }
+    }
+
+    // At fixed temperature and velocity, pressure and density vary along this
+    // inlet. Its integrated mass rate must still equal the group prescription.
+    const auto inlet{EulerBoundaryCondition::mass_flow_inlet(inlet_mdot, t0, {1, 0})};
+    ConservativeField field{mesh.cell_count()};
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        const auto p{1 + .05 * mesh.cell_centers()[cell].y};
+        field.set_state(cell, gas.to_conservative({p, u, 0, p}));
+    }
+    AxisymmetricEulerSpatialOperator op{mesh, gas, conditions(true, inlet), EulerSpatialMode::LinearRegularAxis};
+    op.assemble_traced(field, trace);
+    check_balance(op, trace);
+    require_near(op.summarize_residual().mass_flow_in, inlet_mdot, tolerance, "Nonuniform group inlet mass flow");
+
+    // The total-condition inlet also responds to an interior invariant that
+    // varies along a single face. Use independently projected affine energy.
+    const auto total_inlet{EulerBoundaryCondition::total_conditions_inlet(p0, t0, {1, 0})};
+    const auto p = [](long double r) { return 1 + .02L * r; };
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        const auto mean{integrate_axisymmetric_cell<1>(mesh, cell, [&](long double, long double r) {
+                            return std::array{p(r)};
+                        }).volume_average()};
+        field.set_state(cell, gas.to_conservative({1, u, 0, static_cast<double>(mean[0])}));
+    }
+    AxisymmetricEulerSpatialOperator linear{mesh, gas, conditions(true, total_inlet), EulerSpatialMode::Linear};
+    linear.assemble_traced(field, trace);
+    check_balance(linear, trace);
+    const AxisymmetricEulerQuadrature rule{linear.geometry(), EulerFaceRule::GaussTwoPoint};
+    double difference_from_cell_mean{};
+    for (Index f = 0; f < mesh.face_count(); ++f)
+    {
+        if (mesh.face_boundary_ids()[f] != 2)
+            continue;
+        long double expected{};
+        for (const auto &[point, weight] : rule.face_points(f))
+        {
+            const auto inside{gas.to_conservative({1, u, 0, static_cast<double>(p(point.y))})};
+            const auto flux{compute_euler_characteristic_boundary_flux(inside, {-1, 0}, total_inlet, gas)};
+            expected += static_cast<long double>(weight) * flux.flux.mass;
+        }
+        const auto cell{mesh.face_adjacencies()[f].owner};
+        const auto cell_flux{compute_euler_characteristic_boundary_flux(field.state(cell), {-1, 0}, total_inlet, gas)};
+        const auto actual{trace.face_fluxes()[f].mass};
+        difference_from_cell_mean =
+            std::max(difference_from_cell_mean, std::abs(actual - linear.face_areas()[f] * cell_flux.flux.mass));
+        require_near(actual, static_cast<double>(expected), tolerance, "Total inlet integrates reconstruction traces");
+    }
+    require(difference_from_cell_mean > 1e-6, "Total inlet regression must distinguish face traces from cell means");
+}
+
+void test_affine_source_and_default_path()
+{
+    const auto built{build_mesh(tube(EulerTubeCells::AxialHybrid, false, true))};
+    const auto &mesh{built.mesh};
+    const CaloricallyPerfectGas gas{gamma, 1};
+    ConservativeField field{mesh.cell_count()};
+    const auto pressure = [](long double x, long double r) { return 1 + .2L * x + .3L * r; };
+    const auto analytical = [&](long double x, long double r) {
+        return Values{1, 0, 0, pressure(x, r) / (static_cast<long double>(gamma) - 1)};
+    };
+    std::vector<EulerIntegralQuantities> sources(mesh.cell_count(), {.1, .2, -.3, .4});
+    for (Index cell = 0; cell < field.size(); ++cell)
+        field.set_state(cell, state(integrate_axisymmetric_cell<4>(mesh, cell, analytical).volume_average()));
+    EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
+    AxisymmetricEulerSpatialOperator constant{mesh, gas, conditions(false)};
+    constant.assemble_traced(field, trace, sources);
+    check_balance(constant, trace, sources);
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        const auto coeff{constant.geometry().cell_radial_source_coefficients()[cell]};
+        const auto pc{gas.evaluate(field.state(cell)).primitive.pressure};
+        require(trace.cell_radial_sources()[cell] == static_cast<double>(static_cast<long double>(coeff) * pc),
+                "Default path must retain the cell-constant geometric source");
+    }
+    for (Index f = 0; f < mesh.face_count(); ++f)
+    {
+        const auto adjacency{mesh.face_adjacencies()[f]};
+        if (adjacency.is_boundary())
+            continue;
+        const auto normal{mesh.face_area_vectors()[f]};
+        const auto length{mesh.face_lengths()[f]};
+        const auto flux{compute_rusanov_flux(field.state(adjacency.owner), field.state(adjacency.neighbor),
+                                             {normal.x / length, normal.y / length}, gas)
+                            .flux};
+        const long double area{constant.face_areas()[f]};
+        require(trace.face_fluxes()[f] == EulerIntegralQuantities{static_cast<double>(area * flux.mass),
+                                                                  static_cast<double>(area * flux.momentum_x),
+                                                                  static_cast<double>(area * flux.momentum_r),
+                                                                  static_cast<double>(area * flux.energy)},
+                "Default path must use one Rusanov flux from the two cell means");
+    }
+    AxisymmetricEulerSpatialOperator explicit_constant{mesh, gas, conditions(false), EulerSpatialMode::Constant};
+    explicit_constant.assemble(field, nullptr, sources);
+    for (Index cell = 0; cell < field.size(); ++cell)
+        require(values(constant.residual().state(cell)) == values(explicit_constant.residual().state(cell)),
+                "Default, explicit and traced constant paths must agree exactly");
+
+    for (const auto mode : {EulerSpatialMode::Linear, EulerSpatialMode::LinearSurfaceCenter})
+    {
+        AxisymmetricEulerSpatialOperator op{mesh, gas, conditions(false), mode};
+        op.assemble_traced(field, trace);
+        check_balance(op, trace);
+        for (Index cell = 0; cell < field.size(); ++cell)
+        {
+            const auto integral{integrate_axisymmetric_cell<1>(
+                mesh, cell, [&](long double x, long double r) { return std::array{pressure(x, r)}; })};
+            require_near(trace.cell_radial_sources()[cell], static_cast<double>(2 * pi * integral.meridional[0]),
+                         tolerance, "Pressure from affine conservative states, integrated with planar measure");
+            const auto rate{op.residual().state(cell)};
+            const auto volume{op.geometry().cell_volumes()[cell]};
+            require_near(rate.density / volume, 0, tolerance, "Affine pressure mass rate");
+            require_near(rate.momentum_x / volume, -.2, tolerance, "Affine pressure axial rate");
+            require_near(rate.momentum_r / volume, -.3, tolerance, "Affine pressure radial rate");
+            require_near(rate.total_energy_density / volume, 0, tolerance, "Affine pressure energy rate");
+        }
+    }
+}
+
+void test_axis_regularity_and_rejection()
+{
+    const auto affine = [](long double x, long double r) { return Values{1 + x, .2L * x, .4L * r, 3 + .3L * x}; };
+    for (const auto topology : topologies)
+    {
+        const auto built{build_mesh(tube(topology, true))};
+        const auto &mesh{built.mesh};
+        const AxisymmetricGeometry geometry{mesh};
+        const AxisymmetricEulerReconstruction fit{geometry, EulerAxisReconstruction::Regular};
+        ConservativeField field{mesh.cell_count()};
+        std::vector<ConservativeGradient> gradients(field.size());
+        for (Index cell = 0; cell < field.size(); ++cell)
+            field.set_state(cell, state(integrate_axisymmetric_cell<4>(mesh, cell, affine).volume_average()));
+        fit.compute_gradients(field, gradients);
+        for (Index cell = 0; cell < field.size(); ++cell)
+        {
+            const auto c{fit.geometry().volume_centers()[cell]};
+            if (c.y >= .25)
+                continue;
+            const auto trace{fit.evaluate(cell, field.state(cell), gradients[cell], {c.x, 0})};
+            const auto expected{affine(c.x, 0)};
+            const auto projected{integrate_axisymmetric_cell<4>(mesh, cell, [&](long double x, long double r) {
+                                     return values(fit.evaluate(cell, field.state(cell), gradients[cell],
+                                                                {static_cast<double>(x), static_cast<double>(r)}));
+                                 }).volume_average()};
+            require_near(trace.momentum_r, 0, tolerance, "Odd reconstructed axis trace");
+            require(gradients[cell].dr.density == 0 && gradients[cell].dr.momentum_x == 0 &&
+                        gradients[cell].dr.total_energy_density == 0,
+                    "Even variables must have zero radial derivative in the first row");
+            require_near(gradients[cell].dr.momentum_r, .4, tolerance, "Odd affine radial gradient");
+            require_near(gradients[cell].dx.density, 1, tolerance, "Regular fit preserves the axial density slope");
+            require_near(gradients[cell].dx.momentum_x, .2, tolerance,
+                         "Regular fit preserves the axial momentum slope");
+            require_near(gradients[cell].dx.total_energy_density, .3, tolerance,
+                         "Regular fit preserves the axial energy slope");
+            for (Index k = 0; k < expected.size(); ++k)
+            {
+                require_near(static_cast<double>(values(trace)[k]), static_cast<double>(expected[k]), tolerance,
+                             "Axis-compatible affine axis value");
+                require_near(static_cast<double>(projected[k]), static_cast<double>(values(field.state(cell))[k]),
+                             tolerance, "Regular reconstruction must preserve the volume mean");
+            }
+        }
+    }
+
+    const auto built{build_mesh(tube(EulerTubeCells::Quad, true))};
+    const auto &mesh{built.mesh};
+    AxisymmetricEulerSpatialOperator op{mesh, {gamma, 1}, conditions(true), EulerSpatialMode::Linear};
+    ConservativeField invalid{mesh.cell_count(), {1, 0, 0, 1}};
+    for (Index cell = 0; cell < invalid.size(); ++cell)
+        if (mesh.cell_centers()[cell].x < .25)
+            invalid.total_energy_density()[cell] = .05;
+    require_throws_with_message<std::runtime_error>([&] { op.assemble(invalid); }, "pressure-source quadrature in cell",
+                                                    "Reconstructed source with negative pressure");
+    for (Index cell = 0; cell < invalid.size(); ++cell)
+        if (mesh.cell_centers()[cell].x < .25)
+            invalid.set_state(cell, {.28, 0, 0, 1});
+    require_throws_with_message<std::runtime_error>(
+        [&] { op.assemble(invalid); }, "reconstructed flux on face",
+        "Negative reconstructed face density with admissible source points");
+    invalid.density().back() = std::numeric_limits<double>::quiet_NaN();
+    require_throws_with_message<std::invalid_argument>(
+        [&] { op.assemble(invalid); }, "Nonfinite conservative reconstruction mean", "Nonfinite conservative input");
+    EulerSpatialAssemblyTrace wrong{1, mesh.cell_count()};
+    require_throws<std::invalid_argument>([&] { op.assemble_traced(invalid, wrong); }, "Incompatible trace size");
+    EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
+    require_throws_with_message<std::invalid_argument>(
+        [&] { op.assemble_traced(invalid, trace, trace.face_fluxes().first(mesh.cell_count())); }, "overlap",
+        "Trace must not overwrite integrated sources");
+}
+
+Values axis_point_errors(const Index n, const EulerTubeCells topology, const EulerAxisReconstruction axis)
+{
+    const auto exact = [](const long double x, const long double r) {
+        return Values{1 + .2L * x + .3L * r * r, .3L + .1L * x * x + .2L * r * r, r * (.4L + .05L * x + .03L * r * r),
+                      3 + .14L * x + .11L * r * r};
+    };
+    const auto built{build_mesh(make_euler_tube(n, n, topology))};
+    const auto &mesh{built.mesh};
+    const AxisymmetricGeometry geometry{mesh};
+    const AxisymmetricEulerReconstruction fit{geometry, axis};
+    const AxisymmetricEulerQuadrature rule{geometry, EulerFaceRule::GaussTwoPoint};
+    ConservativeField field{mesh.cell_count()};
+    std::vector<ConservativeGradient> gradients(field.size());
+    for (Index cell = 0; cell < field.size(); ++cell)
+        field.set_state(cell, state(integrate_axisymmetric_cell<4>(mesh, cell, exact).volume_average()));
+    fit.compute_gradients(field, gradients);
+    Values errors{};
+    const auto offsets{mesh.cell_node_offsets()};
+    const auto h{1.0 / static_cast<double>(n)};
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        if (mesh.cell_centers()[cell].y >= h)
+            continue;
+        const auto faces{mesh.cell_faces().subspan(offsets[cell], offsets[cell + 1] - offsets[cell])};
+        for (const auto face : faces)
+        {
+            for (const auto &sample : rule.face_points(face))
+            {
+                const auto point{sample.point};
+                const auto reference{exact(point.x, point.y)};
+                const auto fitted{values(fit.evaluate(cell, field.state(cell), gradients[cell], point))};
+                for (Index k = 0; k < errors.size(); ++k)
+                    errors[k] = std::max(errors[k], std::abs(fitted[k] - reference[k]));
+            }
+        }
+    }
+    return errors;
+}
+
+void test_regular_point_convergence()
+{
+    for (const auto topology : topologies)
+    {
+        for (const auto axis : {EulerAxisReconstruction::Unconstrained, EulerAxisReconstruction::Regular})
+        {
+            constexpr Index medium{16}, fine{32};
+            const auto before{axis_point_errors(medium, topology, axis)};
+            const auto after{axis_point_errors(fine, topology, axis)};
+            std::cout << "axis_point_order," << static_cast<int>(topology) << ',' << static_cast<int>(axis);
+            for (Index k = 0; k < before.size(); ++k)
+            {
+                require(after[k] > 0 && before[k] / after[k] > 3,
+                        "Regular first-row face values must improve on refinement");
+                std::cout << ',' << std::log2(before[k] / after[k]);
+            }
+            std::cout << '\n';
+        }
+    }
+}
+
+} // namespace
+
+int main()
+{
+    using cfd::test::run_test;
+    const int quadrature{run_test("Independent flux and source quadrature moments", test_quadrature)};
+    const int uniform{run_test("Uniform residual, balances and Euler boundaries", test_uniform_and_boundaries)};
+    const int affine{
+        run_test("Affine pressure source and unchanged default path", test_affine_source_and_default_path)};
+    const int axis{run_test("Conservative axis parity and inadmissibility", test_axis_regularity_and_rejection)};
+    const int convergence{run_test("Regular nonaffine face values near the axis", test_regular_point_convergence)};
+    return cfd::test::finish_tests(quadrature + uniform + affine + axis + convergence,
+                                   "Axisymmetric Euler spatial operator");
+}

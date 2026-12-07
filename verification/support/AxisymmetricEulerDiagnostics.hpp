@@ -22,6 +22,7 @@ struct MmsProbe
 };
 
 void report_mms_frozen_probe(const MmsProbe &probe, Index nx);
+void report_mms_spatial_probe(const MmsProbe &probe, Index nx, bool axis, bool include_surface_center);
 ConservativeField run_mms_exact_boundary(const MmsProbe &probe, Index nx, Index steps, double final_time,
                                          std::chrono::steady_clock::time_point deadline);
 

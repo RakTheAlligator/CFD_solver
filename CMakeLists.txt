@@ -156,6 +156,7 @@ add_library(
     src/compressible/ConservativeField.cpp
     src/compressible/CaloricallyPerfectGas.cpp
     src/compressible/EulerFlux.cpp
+    src/compressible/AxisymmetricEulerQuadrature.cpp
     src/compressible/AxisymmetricEulerReconstruction.cpp
     src/compressible/AxisymmetricEulerSpatialOperator.cpp
     src/compressible/AxisymmetricEulerSolver.cpp
@@ -472,6 +473,11 @@ if(BUILD_TESTING)
     target_link_libraries(cfd_axisymmetric_euler_reconstruction_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_axisymmetric_euler_reconstruction_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
     set_tests_properties(axisymmetric_euler_reconstruction PROPERTIES TIMEOUT 20)
+
+    cfd_add_test(cfd_axisymmetric_euler_spatial_tests axisymmetric_euler_spatial tests/AxisymmetricEulerSpatialTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_spatial_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_spatial_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+    set_tests_properties(axisymmetric_euler_spatial PROPERTIES TIMEOUT 12)
 
     cfd_add_test(cfd_euler_characteristic_boundary_tests euler_characteristic_boundary tests/EulerCharacteristicBoundaryTests.cpp)
     target_link_libraries(cfd_euler_characteristic_boundary_tests PRIVATE cfd_compressible)

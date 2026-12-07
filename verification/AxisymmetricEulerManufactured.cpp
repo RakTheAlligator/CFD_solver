@@ -454,6 +454,8 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
     const MmsProbe probe{mesh, fixture.boundaries, ref.state, ref.volumes, ref.sources, ref.geometric_source};
     if (mode == "frozen")
         report_mms_frozen_probe(probe, nx);
+    else if (mode == "spatial")
+        report_mms_spatial_probe(probe, nx, axis, !axis && topology == EulerTubeCells::Quad);
     else if (mode == "standard")
         frozen_diagnostics(mesh, fixture.boundaries, ref, nx, axis, masks);
     const Index triangles{static_cast<Index>(std::ranges::count(mesh.cell_types(), CellType::Triangle))};
@@ -463,7 +465,7 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
     std::cout << "prepare," << nx << ',' << mesh.cell_count() << ',' << mesh_seconds << ',' << reference_seconds << ','
               << seconds(frozen_start) << '\n';
 
-    if (mode == "frozen")
+    if (mode == "frozen" || mode == "spatial")
         return {};
     const auto advance = [&](Index steps) {
         if (mode == "exact-boundary")
@@ -588,7 +590,7 @@ int main(const int argc, char **argv)
             (std::string_view{args[1]} != "axis" && std::string_view{args[1]} != "annulus"))
             throw std::invalid_argument("Usage: cfd_axisymmetric_euler_mms annulus|axis [max_N "
                                         "[quad|tri|hybrid|tri-reversed|hybrid-reversed [min_N [4|8 "
-                                        "[frozen|exact-boundary]]]]]");
+                                        "[frozen|spatial|exact-boundary]]]]]");
         const bool axis{std::string_view{args[1]} == "axis"};
         const Index maximum{args.size() >= 3 ? parse_level(args[2]) : levels.back()};
         const std::string_view topology_name{args.size() >= 4 ? args[3] : "quad"};
@@ -601,7 +603,7 @@ int main(const int argc, char **argv)
             throw std::invalid_argument("MMS coarse step count must be 4N or 8N.");
         const Index coarse_steps_per_n{step_factor == "4" ? 4U : 8U};
         const std::string_view mode{args.size() == 7 ? args[6] : "standard"};
-        if (mode != "standard" && mode != "frozen" && mode != "exact-boundary")
+        if (mode != "standard" && mode != "frozen" && mode != "spatial" && mode != "exact-boundary")
             throw std::invalid_argument("Unknown MMS diagnostic mode.");
         if (mode == "exact-boundary" && (axis || topology != EulerTubeCells::Quad))
             throw std::invalid_argument("Exact boundary evolution is restricted to the QUAD annulus.");

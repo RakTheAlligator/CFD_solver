@@ -1,7 +1,9 @@
 #include "support/AxisymmetricEulerDiagnostics.hpp"
 
+#include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
 #include "cfd/compressible/EulerFarfieldBoundaryFlux.hpp"
 #include "cfd/compressible/EulerSlipWallFlux.hpp"
+#include "cfd/compressible/detail/AxisymmetricEulerQuadrature.hpp"
 #include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
 
 #include <algorithm>
@@ -239,6 +241,238 @@ void report_mms_frozen_probe(const MmsProbe &probe, const Index nx)
     if (!std::isfinite(max_closure) || max_closure > tolerance)
         throw std::runtime_error("MMS frozen face and source decomposition does not recover the assembled residual.");
     std::cout << "probe_closure," << nx << ',' << max_closure << '\n';
+}
+
+namespace
+{
+
+using detail::EulerSpatialMode;
+
+struct SpatialFaceTerms
+{
+    MmsComponents diagonal{}, internal{}, boundary{}, analytic{}, quadrature{}, fit{}, rusanov{}, boundary_trace{},
+        boundary_model{};
+};
+
+struct FaceComparison
+{
+    MmsComponents exact_sampled{}, centered_reconstructed{}, closed_analytic{};
+};
+
+void add_components(MmsComponents &sum, const MmsComponents &term, const int sign = 1)
+{
+    for (Index n = 0; n < sum.size(); ++n)
+        sum[n] += sign * term[n];
+}
+
+MmsComponents minus(MmsComponents a, const MmsComponents &b)
+{
+    add_components(a, b, -1);
+    return a;
+}
+
+void accumulate_face(SpatialFaceTerms &sum, const int sign, const bool boundary, const bool diagonal,
+                     const MmsComponents &exact, const MmsComponents &native, const FaceComparison &comparison)
+{
+    auto &group{boundary ? sum.boundary : diagonal ? sum.diagonal : sum.internal};
+    add_components(group, minus(exact, native), sign);
+    add_components(sum.analytic, exact, sign);
+    add_components(sum.quadrature, minus(exact, comparison.exact_sampled), sign);
+    if (boundary)
+    {
+        add_components(sum.boundary_trace, minus(comparison.closed_analytic, native), sign);
+        add_components(sum.boundary_model, minus(comparison.exact_sampled, comparison.closed_analytic), sign);
+    }
+    else
+    {
+        add_components(sum.fit, minus(comparison.exact_sampled, comparison.centered_reconstructed), sign);
+        add_components(sum.rusanov, minus(comparison.centered_reconstructed, native), sign);
+    }
+}
+
+const char *spatial_mode_name(const EulerSpatialMode mode)
+{
+    switch (mode)
+    {
+    case EulerSpatialMode::Constant:
+        return "constant";
+    case EulerSpatialMode::Linear:
+        return "linear";
+    case EulerSpatialMode::LinearRegularAxis:
+        return "regular";
+    case EulerSpatialMode::LinearSurfaceCenter:
+        return "center";
+    }
+    throw std::invalid_argument("Unknown MMS spatial mode.");
+}
+
+void report_spatial_mode(const MmsProbe &probe, const Index nx, const bool axis, const EulerSpatialMode mode,
+                         const std::span<const Index> parents, const std::span<const MmsComponents> exact_fluxes)
+{
+    const Mesh &mesh{probe.mesh.get()};
+    const auto &means{probe.state.get()};
+    const CaloricallyPerfectGas gas{mms_gamma, 1};
+    const auto start{Clock::now()};
+    detail::AxisymmetricEulerSpatialOperator spatial{mesh, gas, probe.boundaries.get(), mode};
+    detail::EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
+    const auto assemble_start{Clock::now()};
+    spatial.assemble_traced(means, trace, probe.sources);
+    const auto assembled{Clock::now()};
+    const auto name{spatial_mode_name(mode)};
+    std::cout << "spatial_time," << nx << ',' << name << ','
+              << std::chrono::duration<double>(assemble_start - start).count() << ','
+              << std::chrono::duration<double>(assembled - assemble_start).count() << '\n';
+
+    // Rebuild only for the independent face and high-order pressure comparisons.
+    const bool linear{mode != EulerSpatialMode::Constant};
+    const detail::AxisymmetricEulerQuadrature rule{
+        spatial.geometry(), mode == EulerSpatialMode::Constant || mode == EulerSpatialMode::LinearSurfaceCenter
+                                ? detail::EulerFaceRule::SurfaceCenter
+                                : detail::EulerFaceRule::GaussTwoPoint};
+    std::optional<AxisymmetricEulerReconstruction> fit;
+    std::vector<ConservativeGradient> gradients(linear ? means.size() : 0);
+    if (linear)
+    {
+        fit.emplace(spatial.geometry(), mode == EulerSpatialMode::LinearRegularAxis
+                                            ? EulerAxisReconstruction::Regular
+                                            : EulerAxisReconstruction::Unconstrained);
+        fit->compute_gradients(means, gradients);
+    }
+    const auto sample = [&](const Index cell, const Point2 point) {
+        return fit ? fit->evaluate(cell, means.state(cell), gradients[cell], point) : means.state(cell);
+    };
+
+    std::vector<SpatialFaceTerms> faces(mesh.cell_count());
+    for (Index face = 0; face < mesh.face_count(); ++face)
+    {
+        if (spatial.face_areas()[face] == 0)
+            continue;
+        const auto adjacency{mesh.face_adjacencies()[face]};
+        const auto [owner, neighbor]{adjacency};
+        const auto geometry{face_geometry(mesh, face)};
+        FaceComparison comparison;
+        for (const auto &[point, weight] : rule.face_points(face))
+        {
+            const auto p{mms_primitive(point.x, point.y)};
+            const auto u{gas.to_conservative({static_cast<double>(p.rho), static_cast<double>(p.u),
+                                              static_cast<double>(p.v), static_cast<double>(p.p)})};
+            add_components(comparison.exact_sampled,
+                           integrated(compute_physical_euler_flux(u, geometry.normal, gas), weight));
+            if (adjacency.is_boundary())
+            {
+                const auto &bc{probe.boundaries.get().condition(mesh.face_boundary_ids()[face])};
+                add_components(comparison.closed_analytic,
+                               integrated(boundary_flux(u, geometry.normal, bc, gas), weight));
+            }
+            else
+            {
+                const auto left{compute_physical_euler_flux(sample(owner, point), geometry.normal, gas)};
+                const auto right{compute_physical_euler_flux(sample(neighbor, point), geometry.normal, gas)};
+                add_components(comparison.centered_reconstructed, integrated(left, .5 * weight));
+                add_components(comparison.centered_reconstructed, integrated(right, .5 * weight));
+            }
+        }
+        const auto native{components(trace.face_fluxes()[face])};
+        const auto &exact{exact_fluxes[face]};
+        const bool diagonal{!adjacency.is_boundary() && parents[owner] == parents[neighbor]};
+        accumulate_face(faces[owner], 1, adjacency.is_boundary(), diagonal, exact, native, comparison);
+        if (!adjacency.is_boundary())
+            accumulate_face(faces[neighbor], -1, false, diagonal, exact, native, comparison);
+    }
+
+    MmsComponents sum{}, forcing{}, first_row_error{};
+    long double max_closure{}, max_axis_momentum{}, max_even_derivative{};
+    for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+    {
+        const auto projected_pressure = [&](const long double x, const long double r) {
+            const auto u{sample(cell, {static_cast<double>(x), static_cast<double>(r)})};
+            return std::array{static_cast<long double>(gas.evaluate(u).primitive.pressure)};
+        };
+        const long double geometric{trace.cell_radial_sources()[cell]};
+        const long double integrated_fit{
+            linear ? 2 * std::numbers::pi_v<long double> *
+                         integrate_axisymmetric_cell<1>(mesh, cell, projected_pressure).meridional[0]
+                   : geometric};
+        const auto &part{faces[cell]};
+        const auto rate{components(spatial.residual().state(cell))};
+        const auto source{components(probe.sources[cell])};
+        auto oracle{minus(source, part.analytic)};
+        oracle[2] += probe.geometric_source[cell];
+        auto recovered{oracle};
+        recovered[2] += geometric - probe.geometric_source[cell];
+        for (const auto *term :
+             {&part.quadrature, &part.fit, &part.rusanov, &part.boundary_trace, &part.boundary_model})
+            add_components(recovered, *term);
+        for (Index n = 0; n < rate.size(); ++n)
+            max_closure = std::max(max_closure, std::abs(rate[n] - recovered[n]));
+        add_components(sum, rate);
+        add_components(forcing, source);
+
+        const auto center{mesh.cell_centers()[cell]};
+        if (axis && center.y < 1.0 / static_cast<double>(nx))
+        {
+            const auto at_axis{components(sample(cell, {center.x, 0}))};
+            const auto exact{mms_conservative(mms_primitive(center.x, 0))};
+            for (Index n = 0; n < at_axis.size(); ++n)
+                first_row_error[n] = std::max(first_row_error[n], std::abs(at_axis[n] - exact[n]));
+            max_axis_momentum = std::max(max_axis_momentum, std::abs(at_axis[2]));
+            if (fit)
+            {
+                const auto dr{components(gradients[cell].dr)};
+                max_even_derivative =
+                    std::max({max_even_derivative, std::abs(dr[0]), std::abs(dr[1]), std::abs(dr[3])});
+            }
+        }
+        std::cout << "spatial_cell," << nx << ',' << name << ',' << cell << ',' << parents[cell] << ',' << center.x
+                  << ',' << center.y << ',' << probe.volumes[cell];
+        for (const auto *term : std::array<const MmsComponents *, 10>{
+                 &rate, &part.diagonal, &part.internal, &part.boundary, &part.quadrature, &part.fit, &part.rusanov,
+                 &part.boundary_trace, &part.boundary_model, &oracle})
+            emit(*term);
+        std::cout << ',' << integrated_fit - probe.geometric_source[cell] << ',' << geometric - integrated_fit << '\n';
+    }
+
+    add_components(sum, components(spatial.boundary_outflow()));
+    add_components(sum, forcing, -1);
+    sum[2] -= spatial.radial_source();
+    for (const auto closure : sum)
+        if (!std::isfinite(closure) || std::abs(closure) > tolerance)
+            throw std::runtime_error("MMS reconstructed spatial global balance failed.");
+    if (!std::isfinite(max_closure) || max_closure > tolerance)
+        throw std::runtime_error("MMS reconstructed spatial cell balance failed.");
+    std::cout << "spatial_balance," << nx << ',' << name << ',' << max_closure;
+    emit(sum);
+    std::cout << '\n';
+    if (axis)
+    {
+        std::cout << "spatial_axis," << nx << ',' << name << ',' << max_axis_momentum << ',' << max_even_derivative;
+        emit(first_row_error);
+        std::cout << '\n';
+    }
+}
+
+} // namespace
+
+void report_mms_spatial_probe(const MmsProbe &probe, const Index nx, const bool axis, const bool include_surface_center)
+{
+    const auto &mesh{probe.mesh.get()};
+    std::vector<Index> parents;
+    parents.reserve(mesh.cell_count());
+    for (const auto center : mesh.cell_centers())
+        parents.push_back(parent_index(center, nx, axis ? 0.0 : .25));
+    std::vector<MmsComponents> reference;
+    reference.reserve(mesh.face_count());
+    for (Index face = 0; face < mesh.face_count(); ++face)
+    {
+        const auto [a, b, normal]{face_geometry(mesh, face)};
+        reference.push_back(mms_exact_face_flux(a, b, normal));
+    }
+    report_spatial_mode(probe, nx, axis, EulerSpatialMode::Constant, parents, reference);
+    report_spatial_mode(probe, nx, axis, EulerSpatialMode::Linear, parents, reference);
+    if (axis)
+        report_spatial_mode(probe, nx, axis, EulerSpatialMode::LinearRegularAxis, parents, reference);
+    if (include_surface_center)
+        report_spatial_mode(probe, nx, axis, EulerSpatialMode::LinearSurfaceCenter, parents, reference);
 }
 
 ConservativeField run_mms_exact_boundary(const MmsProbe &probe, const Index nx, const Index steps,
