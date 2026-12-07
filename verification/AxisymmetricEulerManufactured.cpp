@@ -469,8 +469,10 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
     const auto &mesh{built.mesh};
     const double mesh_seconds{seconds(prepare_start)};
     const bool hybrid{topology == EulerTubeCells::AxialHybrid || topology == EulerTubeCells::AxialHybridReversed};
-    const bool rk2{mode == "ssprk2"};
-    const auto reconstruction{rk2 ? EulerSpatialDiscretization::Linear : EulerSpatialDiscretization::Constant};
+    const bool rk2{mode == "ssprk2" || mode == "ssprk2-axis"};
+    const auto reconstruction{mode == "ssprk2-axis" ? EulerSpatialDiscretization::PolynomialParity
+                              : rk2                 ? EulerSpatialDiscretization::Linear
+                                                    : EulerSpatialDiscretization::Constant};
     const double h{1.0 / nx};
     const auto masks{region_masks(mesh, h, axis, hybrid, rk2)};
     const auto reference_start{Clock::now()};
@@ -670,7 +672,7 @@ int main(const int argc, char **argv)
             (std::string_view{args[1]} != "axis" && std::string_view{args[1]} != "annulus"))
             throw std::invalid_argument("Usage: cfd_axisymmetric_euler_mms annulus|axis [max_N "
                                         "[quad|tri|hybrid|tri-reversed|hybrid-reversed [min_N [4|8 "
-                                        "[frozen|spatial|exact-boundary|ssprk2]]]]]");
+                                        "[frozen|spatial|exact-boundary|ssprk2|ssprk2-axis]]]]]");
         const bool axis{std::string_view{args[1]} == "axis"};
         const Index maximum{args.size() >= 3 ? parse_level(args[2]) : levels.back()};
         const std::string_view topology_name{args.size() >= 4 ? args[3] : "quad"};
@@ -683,12 +685,15 @@ int main(const int argc, char **argv)
             throw std::invalid_argument("MMS coarse step count must be 4N or 8N.");
         const Index coarse_steps_per_n{step_factor == "4" ? 4U : 8U};
         const std::string_view mode{args.size() == 7 ? args[6] : "standard"};
-        if (mode != "standard" && mode != "frozen" && mode != "spatial" && mode != "exact-boundary" && mode != "ssprk2")
+        if (mode != "standard" && mode != "frozen" && mode != "spatial" && mode != "exact-boundary" &&
+            mode != "ssprk2" && mode != "ssprk2-axis")
             throw std::invalid_argument("Unknown MMS diagnostic mode.");
         if (mode == "exact-boundary" && (axis || topology != EulerTubeCells::Quad))
             throw std::invalid_argument("Exact boundary evolution is restricted to the QUAD annulus.");
         if (mode == "ssprk2" && (axis || topology != EulerTubeCells::Quad))
             throw std::invalid_argument("SSP-RK2 linear MMS is restricted to the QUAD annulus.");
+        if (mode == "ssprk2-axis" && (!axis || topology != EulerTubeCells::Quad))
+            throw std::invalid_argument("Parity SSP-RK2 MMS evolution is restricted to the QUAD tube.");
         const auto deadline{Clock::now() + std::chrono::seconds{40}};
         std::cout.imbue(std::locale::classic());
         std::cout << std::scientific << std::setprecision(mode == "standard" ? 10 : 17);

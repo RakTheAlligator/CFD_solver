@@ -302,6 +302,8 @@ const char *spatial_mode_name(const EulerSpatialMode mode)
         return "regular";
     case EulerSpatialMode::LinearSurfaceCenter:
         return "center";
+    case EulerSpatialMode::PolynomialParity:
+        return "parity";
     }
     throw std::invalid_argument("Unknown MMS spatial mode.");
 }

@@ -144,9 +144,10 @@ void add_flux(ConservativeField &residual, const Index cell, const IntegratedFac
 struct AxisymmetricEulerSpatialOperator::LinearWorkspace
 {
     LinearWorkspace(const AxisymmetricGeometry &geometry, const EulerSpatialMode mode)
-        : reconstruction(geometry, mode == EulerSpatialMode::LinearRegularAxis
-                                       ? EulerAxisReconstruction::Regular
-                                       : EulerAxisReconstruction::Unconstrained),
+        : reconstruction(geometry,
+                         mode == EulerSpatialMode::PolynomialParity    ? EulerAxisReconstruction::PolynomialParity
+                         : mode == EulerSpatialMode::LinearRegularAxis ? EulerAxisReconstruction::Regular
+                                                                       : EulerAxisReconstruction::Unconstrained),
           quadrature(geometry, mode == EulerSpatialMode::LinearSurfaceCenter ? EulerFaceRule::SurfaceCenter
                                                                              : EulerFaceRule::GaussTwoPoint),
           gradients(geometry.mesh().cell_count())
@@ -219,6 +220,7 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(BorrowedMesh 
     case EulerSpatialMode::Linear:
     case EulerSpatialMode::LinearRegularAxis:
     case EulerSpatialMode::LinearSurfaceCenter:
+    case EulerSpatialMode::PolynomialParity:
         linear_ = std::make_unique<LinearWorkspace>(geometry_, mode);
         break;
     default:

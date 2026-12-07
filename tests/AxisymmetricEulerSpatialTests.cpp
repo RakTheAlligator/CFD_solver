@@ -34,7 +34,7 @@ constexpr double gamma{1.4};
 constexpr double tolerance{4e-13};
 constexpr auto pi{std::numbers::pi_v<long double>};
 constexpr std::array modes{EulerSpatialMode::Constant, EulerSpatialMode::Linear, EulerSpatialMode::LinearRegularAxis,
-                           EulerSpatialMode::LinearSurfaceCenter};
+                           EulerSpatialMode::LinearSurfaceCenter, EulerSpatialMode::PolynomialParity};
 constexpr std::array topologies{EulerTubeCells::Quad, EulerTubeCells::Triangle, EulerTubeCells::TriangleReversed,
                                 EulerTubeCells::AxialHybrid};
 
@@ -481,6 +481,79 @@ void test_regular_point_convergence()
     }
 }
 
+void test_polynomial_parity()
+{
+    const CaloricallyPerfectGas gas{gamma, 1};
+    const auto exact = [](const long double x, const long double r) {
+        return Values{1 + .2L * x + .3L * r * r, .3L - .1L * x + .2L * r * r, r * (.4L + .17L * x + .09L * r * r),
+                      3 + .14L * x + .11L * r * r};
+    };
+    for (const auto topology : topologies)
+    {
+        const auto built{build_mesh(tube(topology, true, true))};
+        const auto &mesh{built.mesh};
+        AxisymmetricEulerSpatialOperator op{mesh, gas, conditions(true), EulerSpatialMode::PolynomialParity};
+        const AxisymmetricEulerReconstruction fit{op.geometry(), EulerAxisReconstruction::PolynomialParity};
+        ConservativeField means{mesh.cell_count()};
+        std::vector<ConservativeGradient> coefficients(mesh.cell_count());
+        for (Index cell = 0; cell < means.size(); ++cell)
+            means.set_state(cell, state(integrate_axisymmetric_cell<4>(mesh, cell, exact).volume_average()));
+        fit.compute_gradients(means, coefficients);
+        for (Index cell = 0; cell < means.size(); ++cell)
+        {
+            const auto polynomial = [&](const long double x, const long double r) {
+                return values(fit.evaluate(cell, means.state(cell), coefficients[cell],
+                                           {static_cast<double>(x), static_cast<double>(r)}));
+            };
+            const Point2 p{fit.geometry().volume_centers()[cell]};
+            const auto retained{integrate_axisymmetric_cell<4>(mesh, cell, polynomial).volume_average()};
+            const auto actual{polynomial(p.x, p.y)}, expected{exact(p.x, p.y)}, mean{values(means.state(cell))};
+            const auto gradient{fit.point_gradient(cell, means.state(cell), coefficients[cell], p)};
+            const auto dx{values(gradient.dx)}, dr{values(gradient.dr)};
+            const long double r{p.y};
+            const Values dx_exact{.2L, -.1L, .17L * r, .14L};
+            const Values dr_exact{.6L * r, .4L * r, .4L + .17L * p.x + .27L * r * r, .22L * r};
+            for (Index k = 0; k < retained.size(); ++k)
+            {
+                require_near(static_cast<double>(retained[k]), static_cast<double>(mean[k]), tolerance,
+                             "Parity polynomial must preserve the conservative mean");
+                require_near(static_cast<double>(actual[k]), static_cast<double>(expected[k]), tolerance,
+                             "Parity polynomial basis reproduction");
+                require_near(static_cast<double>(dx[k]), static_cast<double>(dx_exact[k]), tolerance,
+                             "Parity x gradient");
+                require_near(static_cast<double>(dr[k]), static_cast<double>(dr_exact[k]), tolerance,
+                             "Parity r gradient");
+            }
+            const auto axis{fit.evaluate(cell, means.state(cell), coefficients[cell], {p.x, 0})};
+            const auto at_axis{fit.point_gradient(cell, means.state(cell), coefficients[cell], {p.x, 0})};
+            require(axis.momentum_r == 0 && at_axis.dr.density == 0 && at_axis.dr.momentum_x == 0 &&
+                        at_axis.dr.total_energy_density == 0,
+                    "Polynomial must enforce parity exactly at the axis");
+        }
+
+        for (Index cell = 0; cell < means.size(); ++cell)
+        {
+            const auto pressure{integrate_axisymmetric_cell<1>(
+                mesh, cell, [](long double, long double r) { return std::array{1 + .22L * r * r}; })};
+            means.set_state(cell, gas.to_conservative({1, 0, 0, static_cast<double>(pressure.volume_average()[0])}));
+        }
+        EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
+        op.assemble_traced(means, trace);
+        check_balance(op, trace);
+        for (Index cell = 0; cell < means.size(); ++cell)
+        {
+            const auto expected{-0.44 * fit.geometry().volume_centers()[cell].y};
+            require_near(op.residual().state(cell).momentum_r / op.geometry().cell_volumes()[cell], expected, tolerance,
+                         "Shared pressure flux and planar source must recover quadratic-pressure acceleration");
+        }
+    }
+    const auto strip{build_mesh(make_euler_tube(4, 1))};
+    const AxisymmetricGeometry geometry{strip.mesh};
+    require_throws_with_message<std::runtime_error>(
+        [&] { (void)AxisymmetricEulerReconstruction{geometry, EulerAxisReconstruction::PolynomialParity}; },
+        "Insufficient independent", "Parity stencils must reject rank deficiency");
+}
+
 } // namespace
 
 int main()
@@ -492,6 +565,7 @@ int main()
         run_test("Affine pressure source and unchanged default path", test_affine_source_and_default_path)};
     const int axis{run_test("Conservative axis parity and inadmissibility", test_axis_regularity_and_rejection)};
     const int convergence{run_test("Regular nonaffine face values near the axis", test_regular_point_convergence)};
-    return cfd::test::finish_tests(quadrature + uniform + affine + axis + convergence,
+    const int parity{run_test("Conservative polynomial parity and coupled quadratic pressure", test_polynomial_parity)};
+    return cfd::test::finish_tests(quadrature + uniform + affine + axis + convergence + parity,
                                    "Axisymmetric Euler spatial operator");
 }

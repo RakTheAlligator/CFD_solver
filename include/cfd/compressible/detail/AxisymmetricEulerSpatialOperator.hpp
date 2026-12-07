@@ -25,7 +25,8 @@ enum class EulerSpatialMode : std::uint8_t
     Constant,
     Linear,
     LinearRegularAxis,
-    LinearSurfaceCenter
+    LinearSurfaceCenter,
+    PolynomialParity
 };
 
 /// One evaluation of the spatial operator, independent of geometry and stage storage.

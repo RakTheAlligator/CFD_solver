@@ -11,7 +11,7 @@
 namespace cfd
 {
 
-/// Conservative slopes in the axial and radial directions.
+/// Linear gradient, or the scaled basis coefficients in polynomial parity mode.
 struct ConservativeGradient
 {
     ConservativeState dx{};
@@ -21,7 +21,8 @@ struct ConservativeGradient
 enum class EulerAxisReconstruction : std::uint8_t
 {
     Unconstrained,
-    Regular
+    Regular,
+    PolynomialParity
 };
 
 /// Unlimited reconstruction from axisymmetric volume means on a fixed mesh.
@@ -37,6 +38,9 @@ class AxisymmetricEulerReconstruction
     /// when the first ring cannot resolve the gradient.
     /// The Regular choice enforces parity in cells touching r=0, including
     /// triangles touching it at a vertex. It preserves their volume means.
+    /// PolynomialParity fits the even fields in (x,r^2) and the radial
+    /// momentum divided by r in the same basis with r^2-weighted moments.
+    /// This mode uses one basis throughout the mesh.
     explicit AxisymmetricEulerReconstruction(const AxisymmetricGeometry &geometry,
                                              EulerAxisReconstruction axis = EulerAxisReconstruction::Unconstrained);
 
@@ -58,6 +62,10 @@ class AxisymmetricEulerReconstruction
     [[nodiscard]] ConservativeState evaluate(Index cell, const ConservativeState &mean,
                                              const ConservativeGradient &gradient, Point2 point) const;
 
+    /// Physical x and r derivatives of the reconstructed polynomial at point.
+    [[nodiscard]] ConservativeGradient point_gradient(Index cell, const ConservativeState &mean,
+                                                      const ConservativeGradient &coefficients, Point2 point) const;
+
   private:
     struct StencilEntry
     {
@@ -65,10 +73,19 @@ class AxisymmetricEulerReconstruction
         Vector2 coefficient{};
     };
 
+    struct ParityMoments
+    {
+        Point2 even{}, odd{}; ///< (mean x, mean r^2) with the respective measures.
+        double even_scale{}, odd_scale{}, inverse_mean_radius{};
+    };
+
     AxisymmetricReconstructionGeometry geometry_;
     std::vector<Index> offsets_;
     std::vector<StencilEntry> stencil_;
     std::vector<Index> axis_cells_;
+    std::vector<ParityMoments> parity_;
+    std::vector<Index> odd_offsets_;
+    std::vector<StencilEntry> odd_stencil_;
 };
 
 } // namespace cfd
