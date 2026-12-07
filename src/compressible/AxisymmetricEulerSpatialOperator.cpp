@@ -143,11 +143,12 @@ void add_flux(ConservativeField &residual, const Index cell, const IntegratedFac
 
 struct AxisymmetricEulerSpatialOperator::LinearWorkspace
 {
-    LinearWorkspace(const AxisymmetricGeometry &geometry, const EulerSpatialMode mode)
+    LinearWorkspace(const AxisymmetricGeometry &geometry, const EulerSpatialMode mode, const EulerStencilExtent extent)
         : reconstruction(geometry,
                          mode == EulerSpatialMode::PolynomialParity    ? EulerAxisReconstruction::PolynomialParity
                          : mode == EulerSpatialMode::LinearRegularAxis ? EulerAxisReconstruction::Regular
-                                                                       : EulerAxisReconstruction::Unconstrained),
+                                                                       : EulerAxisReconstruction::Unconstrained,
+                         extent),
           quadrature(geometry, mode == EulerSpatialMode::LinearSurfaceCenter ? EulerFaceRule::SurfaceCenter
                                                                              : EulerFaceRule::GaussTwoPoint),
           gradients(geometry.mesh().cell_count())
@@ -185,7 +186,8 @@ struct AxisymmetricEulerSpatialOperator::LinearWorkspace
 
 AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(BorrowedMesh mesh_ref, CaloricallyPerfectGas gas,
                                                                    EulerBoundaryConditions conditions,
-                                                                   const EulerSpatialMode mode)
+                                                                   const EulerSpatialMode mode,
+                                                                   const EulerStencilExtent extent)
     : mesh_(mesh_ref), geometry_(mesh_ref), gas_(gas), boundary_conditions_(std::move(conditions)),
       assembly_(mesh_ref.get().cell_count()), face_areas_(mesh_ref.get().face_count()),
       boundary_group_areas_(mesh_ref.get().boundary_groups().size())
@@ -216,12 +218,14 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(BorrowedMesh 
     switch (mode)
     {
     case EulerSpatialMode::Constant:
+        if (extent != EulerStencilExtent::Minimal)
+            throw std::invalid_argument("Constant Euler reconstruction does not use a least-squares stencil.");
         break;
     case EulerSpatialMode::Linear:
     case EulerSpatialMode::LinearRegularAxis:
     case EulerSpatialMode::LinearSurfaceCenter:
     case EulerSpatialMode::PolynomialParity:
-        linear_ = std::make_unique<LinearWorkspace>(geometry_, mode);
+        linear_ = std::make_unique<LinearWorkspace>(geometry_, mode, extent);
         break;
     default:
         throw std::invalid_argument("Unknown Euler spatial reconstruction mode.");

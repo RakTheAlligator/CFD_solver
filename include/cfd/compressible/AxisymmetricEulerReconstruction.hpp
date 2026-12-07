@@ -25,6 +25,24 @@ enum class EulerAxisReconstruction : std::uint8_t
     PolynomialParity
 };
 
+enum class EulerStencilExtent : std::uint8_t
+{
+    Minimal, ///< Expand only if the first ring fails the rank/conditioning check.
+    TwoRings
+};
+
+struct EulerStencilMetrics
+{
+    Index first_neighbors{}, neighbors{};
+    double first_rcond{}, rcond{}; ///< Reciprocal 2-norm condition of the scaled normal matrix.
+    double coefficient_l1{};       ///< Sum of the lengths of gradient coefficient vectors.
+};
+
+struct EulerReconstructionMetrics
+{
+    EulerStencilMetrics even{}, odd{}; ///< Odd metrics are populated only in polynomial parity mode.
+};
+
 /// Unlimited reconstruction from axisymmetric volume means on a fixed mesh.
 ///
 /// The operator owns its geometry and stencils. All inputs and outputs are in
@@ -34,15 +52,20 @@ enum class EulerAxisReconstruction : std::uint8_t
 class AxisymmetricEulerReconstruction
 {
   public:
-    /// Precomputes inverse-distance weighted stencils, expanding by one ring
-    /// when the first ring cannot resolve the gradient.
+    /// Precomputes inverse-distance weighted stencils. Minimal expands the
+    /// direct face neighbors only when needed for rank. TwoRings always expands once.
+    /// Throws std::runtime_error if the expanded stencil cannot resolve both directions.
+    /// Optional metrics must cover all cells in mesh order and are filled
+    /// during construction. The span is not retained.
     /// The Regular choice enforces parity in cells touching r=0, including
     /// triangles touching it at a vertex. It preserves their volume means.
     /// PolynomialParity fits the even fields in (x,r^2) and the radial
     /// momentum divided by r in the same basis with r^2-weighted moments.
     /// This mode uses one basis throughout the mesh.
     explicit AxisymmetricEulerReconstruction(const AxisymmetricGeometry &geometry,
-                                             EulerAxisReconstruction axis = EulerAxisReconstruction::Unconstrained);
+                                             EulerAxisReconstruction axis = EulerAxisReconstruction::Unconstrained,
+                                             EulerStencilExtent extent = EulerStencilExtent::Minimal,
+                                             std::span<EulerReconstructionMetrics> metrics = {});
 
     [[nodiscard]] const AxisymmetricReconstructionGeometry &geometry() const noexcept
     {

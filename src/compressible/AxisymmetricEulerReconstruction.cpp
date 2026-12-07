@@ -69,6 +69,12 @@ struct NormalMatrix
         const double trace{xx + rr};
         return determinant() > min_relative_determinant * trace * trace;
     }
+
+    [[nodiscard]] double reciprocal_condition() const
+    {
+        const double largest{.5 * (xx + rr + std::hypot(xx - rr, 2 * xr))};
+        return largest > 0 ? std::max(0., determinant() / (largest * largest)) : 0.;
+    }
 };
 
 NormalMatrix append_rows(const std::span<const Point2> centers, const Index cell,
@@ -141,15 +147,23 @@ WeightedCenters parity_centers(const Mesh &mesh, const Index cell, const double 
 } // namespace
 
 AxisymmetricEulerReconstruction::AxisymmetricEulerReconstruction(const AxisymmetricGeometry &geometry,
-                                                                 const EulerAxisReconstruction axis)
+                                                                 const EulerAxisReconstruction axis,
+                                                                 const EulerStencilExtent extent,
+                                                                 const std::span<EulerReconstructionMetrics> metrics)
     : geometry_(geometry)
 {
     const auto &mesh{geometry.mesh()};
+    if (!metrics.empty() && metrics.size() != mesh.cell_count())
+        throw std::invalid_argument("Reconstruction metrics must cover all mesh cells.");
+    if (extent != EulerStencilExtent::Minimal && extent != EulerStencilExtent::TwoRings)
+        throw std::invalid_argument("Unknown Euler stencil extent.");
+    std::ranges::fill(metrics, EulerReconstructionMetrics{});
     const auto volume_centers{geometry_.volume_centers()};
     std::vector<Index> neighbors;
     std::vector<WeightedRow> rows;
     const auto build_stencils = [&](const std::span<const Point2> centers, std::vector<Index> &offsets,
-                                    std::vector<StencilEntry> &stencil, const bool parity_basis) {
+                                    std::vector<StencilEntry> &stencil, const bool parity_basis,
+                                    EulerStencilMetrics EulerReconstructionMetrics::*family) {
         offsets.reserve(mesh.cell_count() + 1);
         offsets.push_back(0);
         stencil.reserve(mesh.cell_faces().size());
@@ -161,7 +175,8 @@ AxisymmetricEulerReconstruction::AxisymmetricEulerReconstruction(const Axisymmet
             append_face_neighbors(mesh, cell, cell, neighbors);
             auto matrix{append_rows(centers, cell, neighbors, rows, {}, scale)};
             const auto first_count{neighbors.size()};
-            if (!matrix.resolves_gradient())
+            const auto first_rcond{metrics.empty() ? 0. : matrix.reciprocal_condition()};
+            if (extent == EulerStencilExtent::TwoRings || !matrix.resolves_gradient())
             {
                 for (Index i = 0; i < first_count; ++i)
                     append_face_neighbors(mesh, cell, neighbors[i], neighbors);
@@ -172,6 +187,7 @@ AxisymmetricEulerReconstruction::AxisymmetricEulerReconstruction(const Axisymmet
                                          std::to_string(cell) + " after two face-neighbor rings.");
 
             const double det{matrix.determinant()};
+            double coefficient_l1{};
             for (Index i = 0; i < rows.size(); ++i)
             {
                 const auto [v, length]{rows[i]};
@@ -180,7 +196,12 @@ AxisymmetricEulerReconstruction::AxisymmetricEulerReconstruction(const Axisymmet
                 if (!std::isfinite(coefficient.x) || !std::isfinite(coefficient.y))
                     throw std::runtime_error("Invalid least-squares coefficient in cell " + std::to_string(cell) + ".");
                 stencil.push_back({neighbors[i], coefficient});
+                if (!metrics.empty())
+                    coefficient_l1 += std::hypot(coefficient.x, coefficient.y);
             }
+            if (!metrics.empty())
+                metrics[cell].*family = {first_count, neighbors.size(), first_rcond, matrix.reciprocal_condition(),
+                                         coefficient_l1};
             offsets.push_back(stencil.size());
         }
     };
@@ -200,11 +221,11 @@ AxisymmetricEulerReconstruction::AxisymmetricEulerReconstruction(const Axisymmet
             odd.push_back(co);
             parity_.push_back({ce, co, 2 * std::sqrt(ce.y), 2 * std::sqrt(co.y), inverse_radius});
         }
-        build_stencils(even, offsets_, stencil_, true);
-        build_stencils(odd, odd_offsets_, odd_stencil_, true);
+        build_stencils(even, offsets_, stencil_, true, &EulerReconstructionMetrics::even);
+        build_stencils(odd, odd_offsets_, odd_stencil_, true, &EulerReconstructionMetrics::odd);
     }
     else
-        build_stencils(volume_centers, offsets_, stencil_, false);
+        build_stencils(volume_centers, offsets_, stencil_, false, &EulerReconstructionMetrics::even);
     if (axis == EulerAxisReconstruction::Regular)
         for (Index cell = 0; cell < mesh.cell_count(); ++cell)
             if (touches_axis(mesh, cell))

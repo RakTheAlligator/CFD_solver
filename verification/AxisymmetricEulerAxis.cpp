@@ -1,4 +1,5 @@
 #include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
+#include "cfd/compressible/EulerFlux.hpp"
 #include "cfd/compressible/detail/AxisymmetricEulerQuadrature.hpp"
 #include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
@@ -110,10 +111,10 @@ FaceReference face_reference(const Mesh &mesh, const Index face, const std::stri
     return ref;
 }
 
-MmsCase fixture(const Index n, const EulerTubeCells topology, const std::string_view field)
+MmsCase fixture(const Index n, const EulerTubeCells topology, const std::string_view field, const bool axis)
 {
     if (field == "mms")
-        return make_axisymmetric_mms_case(n, true, topology);
+        return make_axisymmetric_mms_case(n, axis, topology);
     auto raw{make_euler_tube(n, n, topology)};
     using BC = EulerBoundaryConditionType;
     const bool outer_wall{field != "odd" && field != "mixed"};
@@ -151,6 +152,7 @@ struct CellDefect
     FaceTerms exact_out{};
     long double adv_fit{}, pressure_fit{}, adv_quadrature{}, pressure_quadrature{}, rusanov{}, boundary{};
     long double inner_face{}, outer_face{}, point_error{}, gradient_error{};
+    long double radial_point_error{}, diagonal{}, numerical_quadrature{};
 };
 
 void accumulate_face(CellDefect &c, const FaceReference &ref, const bool boundary, const int sign,
@@ -177,23 +179,65 @@ struct StudyMode
     std::string_view name;
     EulerSpatialMode spatial;
     EulerAxisReconstruction reconstruction;
+    EulerStencilExtent extent{EulerStencilExtent::Minimal};
+};
+
+struct StudyCase
+{
+    std::string_view field;
+    Index n;
+    bool axis;
+    bool stencils;
 };
 
 constexpr std::array modes{
     StudyMode{"linear", EulerSpatialMode::Linear, EulerAxisReconstruction::Unconstrained},
     StudyMode{"regular", EulerSpatialMode::LinearRegularAxis, EulerAxisReconstruction::Regular},
     StudyMode{"parity", EulerSpatialMode::PolynomialParity, EulerAxisReconstruction::PolynomialParity}};
+constexpr std::array stencil_modes{modes[0], modes[2],
+                                   StudyMode{"linear-wide", EulerSpatialMode::Linear,
+                                             EulerAxisReconstruction::Unconstrained, EulerStencilExtent::TwoRings},
+                                   StudyMode{"parity-wide", EulerSpatialMode::PolynomialParity,
+                                             EulerAxisReconstruction::PolynomialParity, EulerStencilExtent::TwoRings}};
+
+long double radial_flux_gauss9(const FaceReference &ref, const CaloricallyPerfectGas &gas, const auto &reconstruct,
+                               const Index owner, const Index neighbor)
+{
+    using axisymmetric_quadrature::nodes;
+    using axisymmetric_quadrature::weights;
+    const auto length{std::hypot(ref.b.x - ref.a.x, ref.b.y - ref.a.y)};
+    long double integrated{};
+    for (Index q = 0; q < nodes.size(); ++q)
+    {
+        const auto s{(1 + static_cast<double>(nodes[q])) / 2};
+        const Point2 p{std::lerp(ref.a.x, ref.b.x, s), std::lerp(ref.a.y, ref.b.y, s)};
+        const auto flux{compute_rusanov_flux(reconstruct(owner, p), reconstruct(neighbor, p), ref.normal, gas)};
+        integrated += pi * length * p.y * weights[q] * flux.flux.momentum_r;
+    }
+    return integrated;
+}
+
+bool same_parent(const Point2 a, const Point2 b, const StudyCase study)
+{
+    const auto n{static_cast<double>(study.n)};
+    const double r0{study.axis ? 0.0 : .25};
+    return std::floor(n * a.x) == std::floor(n * b.x) && std::floor(n * (a.y - r0)) == std::floor(n * (b.y - r0));
+}
 
 void report(const Mesh &mesh, const EulerBoundaryConditions &boundaries, const ConservativeField &means,
             const std::span<const CellReference> cells, const std::span<const FaceReference> faces,
-            const StudyMode mode, const std::string_view field, const Index n)
+            const StudyMode mode, const StudyCase study)
 {
+    const auto field{study.field};
+    const auto n{study.n};
+    const auto stencils{study.stencils};
     const CaloricallyPerfectGas gas{mms_gamma, 1};
-    AxisymmetricEulerSpatialOperator spatial{mesh, gas, boundaries, mode.spatial};
+    AxisymmetricEulerSpatialOperator spatial{mesh, gas, boundaries, mode.spatial, mode.extent};
     EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
     spatial.assemble_traced(means, trace);
     const AxisymmetricEulerQuadrature rule{spatial.geometry(), EulerFaceRule::GaussTwoPoint};
-    const AxisymmetricEulerReconstruction fit{spatial.geometry(), mode.reconstruction};
+    std::vector<EulerReconstructionMetrics> stencil_metrics(stencils ? mesh.cell_count() : 0);
+    const AxisymmetricEulerReconstruction fit{spatial.geometry(), mode.reconstruction, mode.extent, stencil_metrics};
     std::vector<ConservativeGradient> coefficients(mesh.cell_count());
     fit.compute_gradients(means, coefficients);
     const auto reconstruct = [&](const Index cell, const Point2 p) {
@@ -225,6 +269,9 @@ void report(const Mesh &mesh, const EulerBoundaryConditions &boundaries, const C
                 const auto values{components(u)};
                 for (Index k = 0; k < values.size(); ++k)
                     defect[cell].point_error = std::max(defect[cell].point_error, std::abs(values[k] - exact_u[k]));
+                if (stencils)
+                    defect[cell].radial_point_error =
+                        std::max(defect[cell].radial_point_error, std::abs(values[2] - exact_u[2]));
             }
         }
         const auto native{trace.face_fluxes()[face].momentum_r};
@@ -234,6 +281,18 @@ void report(const Mesh &mesh, const EulerBoundaryConditions &boundaries, const C
         {
             accumulate_face(defect[neighbor], ref, false, -1, exact_adv, exact_pressure, fit_adv, fit_pressure, native,
                             mesh.cell_centers()[neighbor].y);
+            if (stencils)
+            {
+                const auto quad_error{radial_flux_gauss9(ref, gas, reconstruct, owner, neighbor) - native};
+                defect[owner].numerical_quadrature += quad_error;
+                defect[neighbor].numerical_quadrature -= quad_error;
+                if (same_parent(mesh.cell_centers()[owner], mesh.cell_centers()[neighbor], study))
+                {
+                    const auto diagonal{ref.exact[2] + ref.exact[4] - native};
+                    defect[owner].diagonal += diagonal;
+                    defect[neighbor].diagonal -= diagonal;
+                }
+            }
         }
     }
     MmsComponents balance{};
@@ -277,7 +336,20 @@ void report(const Mesh &mesh, const EulerBoundaryConditions &boundaries, const C
              {p_coupled, source_error, source_quad, d.pressure_fit, d.pressure_quadrature, d.adv_fit, d.adv_quadrature,
               d.rusanov, d.boundary, d.inner_face, d.outer_face, ref.pressure_divergence})
             std::cout << ',' << value;
-        std::cout << ',' << d.point_error << ',' << d.gradient_error << '\n';
+        std::cout << ',' << d.point_error << ',' << d.gradient_error;
+        if (stencils)
+            std::cout << ',' << d.radial_point_error << ',' << d.diagonal << ',' << d.numerical_quadrature;
+        std::cout << '\n';
+        if (stencils)
+        {
+            std::cout << "stencil," << n << ',' << mode.name << ',' << cell << ',' << center.x << ',' << center.y;
+            const auto &metrics{stencil_metrics[cell]};
+            for (const auto &fit_metrics : {metrics.even, metrics.odd})
+                std::cout << ',' << fit_metrics.first_neighbors << ',' << fit_metrics.neighbors << ','
+                          << fit_metrics.first_rcond << ',' << fit_metrics.rcond << ','
+                          << fit_metrics.coefficient_l1 / static_cast<double>(n);
+            std::cout << '\n';
+        }
         if ((field == "rest" || field == "axial") &&
             std::ranges::any_of(residual, [&](long double value) { return std::abs(value) / ref.volume > tolerance; }))
             throw std::runtime_error("Uniform axis state does not balance.");
@@ -292,9 +364,10 @@ void report(const Mesh &mesh, const EulerBoundaryConditions &boundaries, const C
               << global_defect << '\n';
 }
 
-void study(const Index n, const EulerTubeCells topology, const std::string_view field)
+void run_study(const EulerTubeCells topology, const StudyCase study)
 {
-    auto input{fixture(n, topology, field)};
+    const auto field{study.field};
+    auto input{fixture(study.n, topology, field, study.axis)};
     const auto built{build_mesh(std::move(input.mesh))};
     const auto &mesh{built.mesh};
     ConservativeField means{mesh.cell_count()};
@@ -315,8 +388,9 @@ void study(const Index n, const EulerTubeCells topology, const std::string_view 
     faces.reserve(mesh.face_count());
     for (Index face = 0; face < mesh.face_count(); ++face)
         faces.push_back(face_reference(mesh, face, field));
-    for (const auto mode : modes)
-        report(mesh, input.boundaries, means, cells, faces, mode, field, n);
+    const std::span<const StudyMode> selected{study.stencils ? std::span<const StudyMode>{stencil_modes} : modes};
+    for (const auto mode : selected)
+        report(mesh, input.boundaries, means, cells, faces, mode, study);
 }
 
 } // namespace
@@ -326,24 +400,31 @@ int main(const int argc, char **argv)
     try
     {
         const std::span args{argv, static_cast<Index>(argc)};
-        if (args.size() != 4)
-            throw std::invalid_argument("Usage: cfd_axisymmetric_euler_axis quad|tri|tri-reversed|hybrid N all|mms");
+        if (args.size() != 4 && args.size() != 5)
+            throw std::invalid_argument(
+                "Usage: cfd_axisymmetric_euler_axis quad|tri|tri-reversed|hybrid|hybrid-reversed "
+                "N all|mms|stencils [axis|annulus]");
         const std::string_view name{args[1]}, selection{args[3]};
+        const std::string_view domain{args.size() == 5 ? args[4] : "axis"};
         using Cells = EulerTubeCells;
         constexpr std::array mesh_types{std::pair{"quad", Cells::Quad}, std::pair{"tri", Cells::Triangle},
                                         std::pair{"tri-reversed", Cells::TriangleReversed},
-                                        std::pair{"hybrid", Cells::AxialHybrid}};
+                                        std::pair{"hybrid", Cells::AxialHybrid},
+                                        std::pair{"hybrid-reversed", Cells::AxialHybridReversed}};
         const auto mesh_type{std::ranges::find_if(mesh_types, [name](const auto &item) { return item.first == name; })};
         const auto maximum{std::stoul(args[2])};
         if (mesh_type == mesh_types.end() || std::ranges::find(levels, maximum) == levels.end() ||
-            (selection != "all" && selection != "mms"))
+            (selection != "all" && selection != "mms" && selection != "stencils") ||
+            (domain != "axis" && domain != "annulus") || (domain == "annulus" && selection == "all"))
             throw std::invalid_argument("Invalid axis verification topology, level or field selection.");
         std::cout << std::scientific << std::setprecision(17) << "topology," << name << '\n';
+        if (selection == "stencils")
+            std::cout << "domain," << domain << '\n';
         for (const auto n : levels)
             if (n <= maximum)
                 for (const std::string_view field : {"rest", "axial", "pressure", "odd", "mixed", "even", "mms"})
-                    if (selection == "all" || field == selection)
-                        study(n, mesh_type->second, field);
+                    if (selection == "all" || field == selection || (selection == "stencils" && field == "mms"))
+                        run_study(mesh_type->second, {field, n, domain == "axis", selection == "stencils"});
         return 0;
     }
     catch (const std::exception &error)

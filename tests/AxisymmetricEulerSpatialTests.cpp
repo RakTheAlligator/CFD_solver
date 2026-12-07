@@ -481,7 +481,7 @@ void test_regular_point_convergence()
     }
 }
 
-void test_polynomial_parity()
+void test_polynomial_parity(const EulerStencilExtent extent)
 {
     const CaloricallyPerfectGas gas{gamma, 1};
     const auto exact = [](const long double x, const long double r) {
@@ -492,8 +492,13 @@ void test_polynomial_parity()
     {
         const auto built{build_mesh(tube(topology, true, true))};
         const auto &mesh{built.mesh};
-        AxisymmetricEulerSpatialOperator op{mesh, gas, conditions(true), EulerSpatialMode::PolynomialParity};
-        const AxisymmetricEulerReconstruction fit{op.geometry(), EulerAxisReconstruction::PolynomialParity};
+        AxisymmetricEulerSpatialOperator op{mesh, gas, conditions(true), EulerSpatialMode::PolynomialParity, extent};
+        std::vector<EulerReconstructionMetrics> metrics(mesh.cell_count());
+        const AxisymmetricEulerReconstruction fit{op.geometry(), EulerAxisReconstruction::PolynomialParity, extent,
+                                                  metrics};
+        if (extent == EulerStencilExtent::TwoRings)
+            require(std::ranges::any_of(metrics, [](const auto &m) { return m.odd.neighbors > m.odd.first_neighbors; }),
+                    "Second ring must add neighbors for the odd basis");
         ConservativeField means{mesh.cell_count()};
         std::vector<ConservativeGradient> coefficients(mesh.cell_count());
         for (Index cell = 0; cell < means.size(); ++cell)
@@ -565,7 +570,10 @@ int main()
         run_test("Affine pressure source and unchanged default path", test_affine_source_and_default_path)};
     const int axis{run_test("Conservative axis parity and inadmissibility", test_axis_regularity_and_rejection)};
     const int convergence{run_test("Regular nonaffine face values near the axis", test_regular_point_convergence)};
-    const int parity{run_test("Conservative polynomial parity and coupled quadratic pressure", test_polynomial_parity)};
-    return cfd::test::finish_tests(quadrature + uniform + affine + axis + convergence + parity,
+    const int parity{run_test("Conservative polynomial parity and coupled quadratic pressure",
+                              [] { test_polynomial_parity(EulerStencilExtent::Minimal); })};
+    const int wide{run_test("Conservative polynomial parity with two rings",
+                            [] { test_polynomial_parity(EulerStencilExtent::TwoRings); })};
+    return cfd::test::finish_tests(quadrature + uniform + affine + axis + convergence + parity + wide,
                                    "Axisymmetric Euler spatial operator");
 }

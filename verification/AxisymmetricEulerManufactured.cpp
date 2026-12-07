@@ -690,10 +690,10 @@ int main(const int argc, char **argv)
             throw std::invalid_argument("Unknown MMS diagnostic mode.");
         if (mode == "exact-boundary" && (axis || topology != EulerTubeCells::Quad))
             throw std::invalid_argument("Exact boundary evolution is restricted to the QUAD annulus.");
-        if (mode == "ssprk2" && (axis || topology != EulerTubeCells::Quad))
-            throw std::invalid_argument("SSP-RK2 linear MMS is restricted to the QUAD annulus.");
-        if (mode == "ssprk2-axis" && (!axis || topology != EulerTubeCells::Quad))
-            throw std::invalid_argument("Parity SSP-RK2 MMS evolution is restricted to the QUAD tube.");
+        if (mode == "ssprk2" && axis)
+            throw std::invalid_argument("Use ssprk2-axis for an axisymmetric tube with parity reconstruction.");
+        if (mode == "ssprk2-axis" && !axis)
+            throw std::invalid_argument("Parity SSP-RK2 MMS evolution is restricted to the tube.");
         const auto deadline{Clock::now() + std::chrono::seconds{40}};
         std::cout.imbue(std::locale::classic());
         std::cout << std::scientific << std::setprecision(mode == "standard" ? 10 : 17);
