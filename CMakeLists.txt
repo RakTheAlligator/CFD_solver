@@ -71,6 +71,7 @@ add_library(
     STATIC
 
     src/geometry/AxisymmetricGeometry.cpp
+    src/geometry/AxisymmetricReconstructionGeometry.cpp
 
     src/input/OpenFOAMCaseReader.cpp
 
