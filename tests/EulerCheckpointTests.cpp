@@ -122,6 +122,18 @@ void test_continuous_and_checkpointed_are_identical()
     const auto path{directory.path / "state with spaces.chk"};
     cfd::write_euler_checkpoint(path, config, checkpoint);
     const auto loaded{cfd::read_euler_checkpoint(path, config)};
+    auto experimental{config};
+    experimental.solver.time_integrator = cfd::EulerTimeIntegrator::SspRk2;
+    require_throws_with_message<std::invalid_argument>([&] { (void)cfd::read_euler_checkpoint(path, experimental); },
+                                                       "forward Euler",
+                                                       "Experimental checkpoint read must fail explicitly.");
+    experimental.solver.time_integrator = cfd::EulerTimeIntegrator::ForwardEuler;
+    experimental.solver.spatial_mode = cfd::EulerSpatialDiscretization::Linear;
+    const auto experimental_path{directory.path / "experimental.chk"};
+    require_throws_with_message<std::invalid_argument>(
+        [&] { cfd::write_euler_checkpoint(experimental_path, experimental, checkpoint); }, "constant reconstruction",
+        "Experimental checkpoint write must fail explicitly.");
+    require(!std::filesystem::exists(experimental_path), "Rejected checkpoint created a file.");
     equal_fields(loaded.solver.conservative, interrupted.state());
     require(loaded.history.integrated_boundary == hb.integrated_boundary &&
                 loaded.history.integrated_source == hb.integrated_source,

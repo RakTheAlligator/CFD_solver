@@ -479,6 +479,11 @@ if(BUILD_TESTING)
     target_include_directories(cfd_axisymmetric_euler_spatial_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
     set_tests_properties(axisymmetric_euler_spatial PROPERTIES TIMEOUT 12)
 
+    cfd_add_test(cfd_axisymmetric_euler_time_tests axisymmetric_euler_time tests/AxisymmetricEulerTimeIntegrationTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_time_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_time_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+    set_tests_properties(axisymmetric_euler_time PROPERTIES TIMEOUT 12)
+
     cfd_add_test(cfd_euler_characteristic_boundary_tests euler_characteristic_boundary tests/EulerCharacteristicBoundaryTests.cpp)
     target_link_libraries(cfd_euler_characteristic_boundary_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_euler_characteristic_boundary_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -25,6 +26,28 @@ void validate_options(const AxisymmetricEulerOptions &options)
     if (!std::isfinite(options.cfl) || !(options.cfl > 0.0) || options.cfl > 1.0 ||
         options.maximum_step_attempts == 0 || options.maximum_steps == 0 || options.maximum_rejected_steps == 0)
         throw std::invalid_argument("Euler requires 0 < CFL <= 1 and positive step/attempt limits.");
+    if (options.time_integrator != EulerTimeIntegrator::ForwardEuler &&
+        options.time_integrator != EulerTimeIntegrator::SspRk2)
+        throw std::invalid_argument("Unknown Euler time integrator.");
+}
+
+AxisymmetricEulerOptions checkpoint_options(const AxisymmetricEulerOptions options)
+{
+    if (!options.uses_legacy_discretization())
+        throw std::invalid_argument("Euler restart requires constant reconstruction and forward Euler.");
+    return options;
+}
+
+double cfl_step(const std::span<const double> volumes, const std::span<const double> wave_sums, const double cfl)
+{
+    long double dt{std::numeric_limits<long double>::infinity()};
+    for (Index cell = 0; cell < volumes.size(); ++cell)
+    {
+        if (!(wave_sums[cell] > 0.0))
+            throw std::runtime_error("Euler cell has no finite positive wave scale.");
+        dt = std::min(dt, static_cast<long double>(cfl) * volumes[cell] / wave_sums[cell]);
+    }
+    return finite_value(dt);
 }
 
 std::string invalid_candidate(const Index cell, const std::array<long double, 4> &value, const double dt,
@@ -35,6 +58,57 @@ std::string invalid_candidate(const Index cell, const std::array<long double, 4>
     message << "Euler inadmissible candidate: cell=" << cell << ", dt=" << dt << ", U=[" << value[0] << ", " << value[1]
             << ", " << value[2] << ", " << value[3] << "]: " << reason;
     return message.str();
+}
+
+bool advance_candidate(const ConservativeField &base, const ConservativeField &residual,
+                       const AxisymmetricGeometry &geometry, const CaloricallyPerfectGas &gas, const double dt,
+                       ConservativeField &candidate, std::string &failure,
+                       const ConservativeField *average_with = nullptr)
+{
+    for (Index cell = 0; cell < base.size(); ++cell)
+    {
+        const auto old{base.state(cell)}, rate{residual.state(cell)};
+        const long double scale{static_cast<long double>(dt) / geometry.cell_volumes()[cell]};
+        std::array<long double, 4> attempted{
+            old.density + scale * rate.density, old.momentum_x + scale * rate.momentum_x,
+            old.momentum_r + scale * rate.momentum_r, old.total_energy_density + scale * rate.total_energy_density};
+        if (average_with != nullptr)
+        {
+            const auto u{average_with->state(cell)};
+            attempted = {std::midpoint(static_cast<long double>(u.density), attempted[0]),
+                         std::midpoint(static_cast<long double>(u.momentum_x), attempted[1]),
+                         std::midpoint(static_cast<long double>(u.momentum_r), attempted[2]),
+                         std::midpoint(static_cast<long double>(u.total_energy_density), attempted[3])};
+        }
+        try
+        {
+            const ConservativeState value{finite_value(attempted[0]), finite_value(attempted[1]),
+                                          finite_value(attempted[2]), finite_value(attempted[3])};
+            (void)gas.evaluate(value);
+            candidate.set_state(cell, value);
+        }
+        catch (const std::runtime_error &error)
+        {
+            failure = invalid_candidate(cell, attempted, dt, error.what());
+            return false;
+        }
+    }
+    return true;
+}
+
+struct StepRates
+{
+    EulerIntegralQuantities outflow;
+    double radial_source{};
+};
+
+StepRates midpoint_rates(const StepRates &rates, const detail::EulerSpatialAssembly &second)
+{
+    const auto &a{rates.outflow};
+    const auto &b{second.boundary_outflow()};
+    return {{std::midpoint(a.mass, b.mass), std::midpoint(a.momentum_x, b.momentum_x),
+             std::midpoint(a.momentum_r, b.momentum_r), std::midpoint(a.energy, b.energy)},
+            std::midpoint(rates.radial_source, second.radial_source())};
 }
 
 EulerIntegralQuantities balance_error(const EulerIntegralQuantities &before, const EulerIntegralQuantities &after,
@@ -98,10 +172,14 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Co
                                                  CaloricallyPerfectGas gas, EulerBoundaryConditions boundary_conditions,
                                                  AxisymmetricEulerOptions options,
                                                  const std::span<const EulerIntegralQuantities> additional_cell_sources)
-    : spatial_(mesh_ref, gas, std::move(boundary_conditions)), options_(options),
+    : spatial_(mesh_ref, gas, std::move(boundary_conditions), options.spatial_mode), options_(options),
       states_{ConservativeField{initial_state}, ConservativeField{mesh_ref.get().cell_count()}}
 {
     validate_options(options_);
+    if (options_.time_integrator == EulerTimeIntegrator::SspRk2)
+        first_stage_.emplace(state().size());
+    if (!options_.uses_legacy_discretization())
+        alternate_assembly_.emplace(state().size());
     if (!additional_cell_sources.empty())
     {
         if (additional_cell_sources.size() != mesh_ref.get().cell_count())
@@ -120,6 +198,8 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Co
 
 AxisymmetricEulerRestartState AxisymmetricEulerSolver::restart_state() const
 {
+    if (!options_.uses_legacy_discretization())
+        throw std::logic_error("Euler restart requires constant reconstruction and forward Euler.");
     if (!additional_cell_sources_.empty())
         throw std::logic_error("Euler restart does not store additional cell sources.");
     return {ConservativeField{state()}, result_};
@@ -128,7 +208,7 @@ AxisymmetricEulerRestartState AxisymmetricEulerSolver::restart_state() const
 AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const AxisymmetricEulerRestartState &restart,
                                                  CaloricallyPerfectGas gas, EulerBoundaryConditions conditions,
                                                  AxisymmetricEulerOptions options)
-    : AxisymmetricEulerSolver(mesh_ref, restart.conservative, gas, std::move(conditions), options)
+    : AxisymmetricEulerSolver(mesh_ref, restart.conservative, gas, std::move(conditions), checkpoint_options(options))
 {
     const auto &d{restart.diagnostics};
     for (const double value :
@@ -150,6 +230,53 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Ax
     result_ = d;
 }
 
+const detail::EulerSpatialAssembly &AxisymmetricEulerSolver::accepted_assembly() const
+{
+    if (!accepted_in_alternate_assembly_)
+        return spatial_.assembly();
+    if (!alternate_assembly_.has_value())
+        throw std::logic_error("Missing accepted Euler assembly workspace.");
+    return *alternate_assembly_;
+}
+
+const detail::EulerSpatialAssembly *AxisymmetricEulerSolver::assemble_candidate(const ConservativeField &field,
+                                                                                const char *context,
+                                                                                std::string &failure)
+{
+    if (!alternate_assembly_.has_value())
+        throw std::logic_error("Missing candidate Euler assembly workspace.");
+    auto &alternate{*alternate_assembly_};
+    double *boundary_seconds{options_.collect_timings ? &timings_.boundary_flux_seconds : nullptr};
+    double *reconstruction_seconds{options_.collect_timings ? &timings_.reconstruction_seconds : nullptr};
+    const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
+    const detail::EulerSpatialAssembly *assembled{};
+    try
+    {
+        if (accepted_in_alternate_assembly_)
+        {
+            spatial_.assemble(field, boundary_seconds, additional_cell_sources_, reconstruction_seconds);
+            assembled = &spatial_.assembly();
+        }
+        else
+        {
+            spatial_.assemble_into(field, alternate, boundary_seconds, additional_cell_sources_,
+                                   reconstruction_seconds);
+            assembled = &alternate;
+        }
+    }
+    catch (const EulerStateAdmissibilityError &error)
+    {
+        failure = std::string{context} + ": " + error.what();
+    }
+    catch (const EulerBoundaryCompatibilityError &error)
+    {
+        failure = std::string{context} + ": " + error.what();
+    }
+    if (options_.collect_timings)
+        timings_.assembly_seconds += std::chrono::duration<double>(Clock::now() - start).count();
+    return assembled;
+}
+
 void AxisymmetricEulerSolver::prepare_spatial_residual()
 {
     static_cast<void>(spatial_.mesh());
@@ -157,7 +284,8 @@ void AxisymmetricEulerSolver::prepare_spatial_residual()
     {
         const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
         spatial_.assemble(state(), options_.collect_timings ? &timings_.boundary_flux_seconds : nullptr,
-                          additional_cell_sources_);
+                          additional_cell_sources_,
+                          options_.collect_timings ? &timings_.reconstruction_seconds : nullptr);
         spatial_residual_ready_ = true;
         if (options_.collect_timings)
             timings_.assembly_seconds += std::chrono::duration<double>(Clock::now() - start).count();
@@ -170,15 +298,7 @@ double AxisymmetricEulerSolver::prepare_time_step()
     if (assembled_time_step_)
         return *assembled_time_step_;
     const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
-    long double dt{std::numeric_limits<long double>::infinity()};
-    for (Index cell = 0; cell < state().size(); ++cell)
-    {
-        if (!(spatial_.wave_sums()[cell] > 0.0))
-            throw std::runtime_error("Euler cell has no finite positive wave scale.");
-        dt = std::min(dt, static_cast<long double>(options_.cfl) * geometry().cell_volumes()[cell] /
-                              spatial_.wave_sums()[cell]);
-    }
-    assembled_time_step_ = finite_value(dt);
+    assembled_time_step_ = cfl_step(geometry().cell_volumes(), accepted_assembly().wave_sums(), options_.cfl);
     if (options_.collect_timings)
         timings_.assembly_seconds += std::chrono::duration<double>(Clock::now() - start).count();
     return *assembled_time_step_;
@@ -186,13 +306,13 @@ double AxisymmetricEulerSolver::prepare_time_step()
 
 EulerCflEvaluation AxisymmetricEulerSolver::evaluate_cfl()
 {
-    return {prepare_time_step(), spatial_.wave_sums()};
+    return {prepare_time_step(), accepted_assembly().wave_sums()};
 }
 
 EulerResidualEvaluation AxisymmetricEulerSolver::evaluate_steady_residual()
 {
     prepare_spatial_residual();
-    return spatial_.summarize_residual();
+    return accepted_assembly().summarize_residual();
 }
 
 const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_time)
@@ -208,36 +328,45 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
     const double remaining{final_time - result_.time};
     double dt{std::min(prepare_time_step(), remaining)};
     const auto update_start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
+    const double assembly_before_trials{timings_.assembly_seconds};
     auto &candidate{states_.at(1 - current_)};
+    const auto &accepted{accepted_assembly()};
+    const bool check_trial_assembly{alternate_assembly_.has_value()};
     std::string failure;
     for (Index attempt = 0; attempt < options_.maximum_step_attempts; ++attempt)
     {
         if (!(dt > 0.0) || !std::isfinite(dt) || !(result_.time + dt > result_.time))
             throw std::runtime_error("Euler time step cannot advance physical time. " + failure);
-        bool admissible{true};
-        for (Index cell = 0; cell < state().size(); ++cell)
+        StepRates rates{accepted.boundary_outflow(), accepted.radial_source()};
+        bool admissible{};
+        if (first_stage_.has_value())
         {
-            const auto old{state().state(cell)}, rate{spatial_.residual().state(cell)};
-            const long double scale{static_cast<long double>(dt) / geometry().cell_volumes()[cell]};
-            const std::array<long double, 4> attempted{
-                old.density + scale * rate.density, old.momentum_x + scale * rate.momentum_x,
-                old.momentum_r + scale * rate.momentum_r, old.total_energy_density + scale * rate.total_energy_density};
-            ConservativeState value{};
-            try
+            auto &stage{*first_stage_};
+            if (!advance_candidate(state(), accepted.residual(), geometry(), spatial_.gas(), dt, stage, failure))
+                failure.insert(0, "SSP-RK2 first stage: ");
+            else if (const auto *second{assemble_candidate(stage, "SSP-RK2 second-stage assembly", failure)})
             {
-                value = {finite_value(attempted[0]), finite_value(attempted[1]), finite_value(attempted[2]),
-                         finite_value(attempted[3])};
-                (void)spatial_.gas().evaluate(value);
+                if (dt > cfl_step(geometry().cell_volumes(), second->wave_sums(), options_.cfl))
+                    failure = "SSP-RK2 second-stage CFL bound exceeded.";
+                else
+                {
+                    admissible = advance_candidate(stage, second->residual(), geometry(), spatial_.gas(), dt, candidate,
+                                                   failure, &state());
+                    if (admissible)
+                        rates = midpoint_rates(rates, *second);
+                    else
+                        failure.insert(0, "SSP-RK2 second-stage update: ");
+                }
             }
-            catch (const std::runtime_error &error)
-            {
-                failure = invalid_candidate(cell, attempted, dt, error.what());
-                admissible = false;
-                break;
-            }
-            candidate.set_state(cell, value);
         }
-        if (admissible && candidate_boundaries_compatible(spatial_, candidate, dt, failure))
+        else
+            admissible =
+                advance_candidate(state(), accepted.residual(), geometry(), spatial_.gas(), dt, candidate, failure);
+        if (admissible)
+            admissible = check_trial_assembly
+                             ? assemble_candidate(candidate, "Euler candidate-state assembly", failure) != nullptr
+                             : candidate_boundaries_compatible(spatial_, candidate, dt, failure);
+        if (admissible)
         {
             const auto summary{spatial_.summarize(candidate)};
             AxisymmetricEulerResult next;
@@ -251,16 +380,20 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
             next.cfl = options_.cfl;
             next.accepted_steps = result_.accepted_steps + 1;
             next.rejected_steps = result_.rejected_steps;
-            next.boundary_outflow_rate = spatial_.boundary_outflow();
-            next.radial_pressure_source_rate = spatial_.radial_source();
-            next.balance_error = balance_error(result_.integrals, next.integrals, spatial_.boundary_outflow(),
-                                               spatial_.radial_source(), additional_source_rate_, dt);
+            next.boundary_outflow_rate = rates.outflow;
+            next.radial_pressure_source_rate = rates.radial_source;
+            next.balance_error = balance_error(result_.integrals, next.integrals, rates.outflow, rates.radial_source,
+                                               additional_source_rate_, dt);
             current_ = 1 - current_;
             result_ = next;
-            spatial_residual_ready_ = false;
+            if (check_trial_assembly)
+                accepted_in_alternate_assembly_ = !accepted_in_alternate_assembly_;
+            spatial_residual_ready_ = check_trial_assembly;
             assembled_time_step_.reset();
             if (options_.collect_timings)
-                timings_.time_update_seconds += std::chrono::duration<double>(Clock::now() - update_start).count();
+                timings_.time_update_seconds +=
+                    std::max(0.0, std::chrono::duration<double>(Clock::now() - update_start).count() -
+                                      (timings_.assembly_seconds - assembly_before_trials));
             return result_;
         }
         ++result_.rejected_steps;

@@ -11,6 +11,7 @@ namespace cfd
 /// Configuration borrowed only for an I/O call. Full mesh metadata are compared,
 /// not a cell count/hash. Time/step budgets may be extended on restart; the
 /// physical model, CFL, retry policy and convergence criteria must match exactly.
+/// The file format supports constant reconstruction with forward Euler.
 struct EulerCheckpointConfiguration
 {
     BorrowedMesh mesh;

@@ -246,7 +246,7 @@ void print_norms(const char *label, const double dt, const std::array<VolumeErro
                   << values[n].linf << '\n';
 }
 
-void test_fixed_mesh_time_order()
+void test_fixed_mesh_time_order(const EulerTimeIntegrator integrator, const EulerSpatialDiscretization spatial_mode)
 {
     constexpr Index nx{32}, nr{8};
     const auto prepare_start{Clock::now()};
@@ -266,12 +266,16 @@ void test_fixed_mesh_time_order()
     {
         const Index count{time_steps[level]};
         const double dt{final_time / count};
-        AxisymmetricEulerSolver solver{
-            mesh,
-            initial,
-            {gamma, 1.0},
-            bc,
-            {.cfl = .4, .maximum_step_attempts = 1, .maximum_steps = count, .maximum_rejected_steps = 1}};
+        AxisymmetricEulerSolver solver{mesh,
+                                       initial,
+                                       {gamma, 1.0},
+                                       bc,
+                                       {.cfl = .4,
+                                        .maximum_step_attempts = 1,
+                                        .maximum_steps = count,
+                                        .maximum_rejected_steps = 1,
+                                        .time_integrator = integrator,
+                                        .spatial_mode = spatial_mode}};
         for (Index step = 1; step <= count; ++step)
         {
             require(Clock::now() < deadline, "Entropy wave exceeded its fixed 30-second budget.");
@@ -284,6 +288,9 @@ void test_fixed_mesh_time_order()
         solutions.emplace_back(solver.state());
     }
     const auto report_start{Clock::now()};
+    const bool rk2{integrator == EulerTimeIntegrator::SspRk2};
+    std::cout << "entropy_scheme " << (rk2 ? "ssprk2" : "forward_euler") << ' '
+              << (spatial_mode == EulerSpatialDiscretization::Constant ? "constant" : "linear") << '\n';
     std::cout << "temporal kind dt component l1 rms linf (0=rho 1=rhou 2=rhov 3=energy)\n";
     std::array<double, 4> previous{};
     for (Index level = 0; level < time_steps.size(); ++level)
@@ -292,6 +299,16 @@ void test_fixed_mesh_time_order()
         const auto error{norms(volumes, solutions[level], exact)};
         print_norms("exact_error", dt, error);
         require(error[2].linf < tolerance, "Entropy wave generated radial momentum.");
+        if (rk2)
+        {
+            for (Index cell = 0; cell < initial.size(); ++cell)
+            {
+                const auto u{solutions[level].state(cell)};
+                require_near(u.momentum_x, wave_speed * u.density, tolerance, "Entropy axial momentum relation.");
+                require_near(u.total_energy_density, 1 / (gamma - 1) + .5 * wave_speed * wave_speed * u.density,
+                             tolerance, "Entropy energy relation.");
+            }
+        }
         if (level + 1 == time_steps.size())
             break;
         const auto delta{norms(volumes, solutions[level], solutions[level + 1])};
@@ -299,6 +316,8 @@ void test_fixed_mesh_time_order()
         require(delta[2].linf < tolerance, "Time refinement changed invariant radial momentum.");
         for (const Index n : {Index{0}, Index{1}, Index{3}})
         {
+            if (rk2 && n != 0)
+                continue; // Only density is independent in this entropy mode.
             require(delta[n].rms > 1e-12, "Time differences are below the interpretation floor.");
             if (level > 0)
             {
@@ -306,7 +325,8 @@ void test_fixed_mesh_time_order()
                 if (!p)
                     cfd::test::fail("Time order is not representable.");
                 std::cout << "time_order " << dt << ' ' << n << ' ' << *p << '\n';
-                require(.8 <= *p && *p <= 1.2, "Time order is inconsistent with forward Euler.");
+                const double expected{rk2 ? 2.0 : 1.0};
+                require(std::abs(*p - expected) <= .2, "Observed entropy-wave time order is inconsistent.");
             }
             previous[n] = delta[n].rms;
         }
@@ -329,6 +349,14 @@ int main()
     failures +=
         cfd::test::run_test("nonuniform pressure source near and away from the axis", test_pressure_source_defect);
     failures += cfd::test::run_test("first-ring Rusanov dissipation", test_radial_rusanov_defect);
-    failures += cfd::test::run_test("fixed-mesh Euler time convergence", test_fixed_mesh_time_order);
+    failures += cfd::test::run_test("fixed-mesh Euler time convergence", [] {
+        test_fixed_mesh_time_order(EulerTimeIntegrator::ForwardEuler, EulerSpatialDiscretization::Constant);
+    });
+    failures += cfd::test::run_test("fixed-mesh SSP-RK2 time convergence with constant reconstruction", [] {
+        test_fixed_mesh_time_order(EulerTimeIntegrator::SspRk2, EulerSpatialDiscretization::Constant);
+    });
+    failures += cfd::test::run_test("fixed-mesh SSP-RK2 time convergence with linear reconstruction", [] {
+        test_fixed_mesh_time_order(EulerTimeIntegrator::SspRk2, EulerSpatialDiscretization::Linear);
+    });
     return cfd::test::finish_tests(failures, "axisymmetric Euler verification");
 }

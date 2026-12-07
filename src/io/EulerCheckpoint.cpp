@@ -125,6 +125,8 @@ void get_field(std::istream &in, ConservativeField &field, const CaloricallyPerf
 
 std::string configuration_text(const EulerCheckpointConfiguration &c)
 {
+    if (!c.solver.uses_legacy_discretization())
+        throw std::invalid_argument("Euler checkpoint requires constant reconstruction and forward Euler.");
     std::ostringstream out;
     out.imbue(std::locale::classic());
     out << std::setprecision(std::numeric_limits<double>::max_digits10);

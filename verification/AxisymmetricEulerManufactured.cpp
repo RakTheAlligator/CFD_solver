@@ -40,6 +40,10 @@ enum class Region : std::uint8_t
     interface_strip,
     tri,
     quad,
+    corner_patch,
+    corner_cell,
+    axis_second,
+    axis_third,
     count
 };
 
@@ -51,7 +55,8 @@ constexpr Index region_index(const Region value)
 constexpr Index region_count{region_index(Region::count)};
 
 constexpr std::array<const char *, region_count> regions{
-    "all", "interior", "boundary", "axis_row", "axis_strip", "interface_layer", "interface_strip", "tri", "quad"};
+    "all", "interior", "boundary",     "axis_row",    "axis_strip",  "interface_layer", "interface_strip",
+    "tri", "quad",     "corner_patch", "corner_cell", "axis_second", "axis_third"};
 using RegionMask = std::array<bool, region_count>;
 using RegionalNorms = std::array<std::optional<Norms>, region_count>;
 constexpr std::array equations{"rho", "rhou", "rhov", "rhoE"};
@@ -178,7 +183,8 @@ Reference prepare_reference(const Mesh &mesh, const bool axis)
     return ref;
 }
 
-std::vector<RegionMask> region_masks(const Mesh &mesh, const double h, const bool axis, const bool hybrid)
+std::vector<RegionMask> region_masks(const Mesh &mesh, const double h, const bool axis, const bool hybrid,
+                                     const bool corners)
 {
     constexpr double width{.125}, interface_x{.5};
     const double inner{axis ? 0.0 : .25};
@@ -205,6 +211,10 @@ std::vector<RegionMask> region_masks(const Mesh &mesh, const double h, const boo
             hybrid && xmin >= interface_x - width && xmax <= interface_x + width;
         mask[region_index(Region::tri)] = hybrid && mesh.cell_types()[cell] == CellType::Triangle;
         mask[region_index(Region::quad)] = hybrid && mesh.cell_types()[cell] == CellType::Quadrilateral;
+        mask[region_index(Region::corner_patch)] = corners && xmin >= 1 - width && rmin >= 1 - width;
+        mask[region_index(Region::corner_cell)] = corners && xmax == 1 && rmax == 1;
+        mask[region_index(Region::axis_second)] = corners && axis && rmin == h && rmax == 2 * h;
+        mask[region_index(Region::axis_third)] = corners && axis && rmin == 2 * h && rmax == 3 * h;
     }
     Index joints{};
     for (Index face = 0; face < mesh.face_count(); ++face)
@@ -376,7 +386,8 @@ void frozen_diagnostics(const Mesh &mesh, const EulerBoundaryConditions &bc, con
 }
 
 ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const Reference &ref, const Index nx,
-                      const Index steps, const Clock::time_point deadline)
+                      const Index steps, const Clock::time_point deadline, const bool rk2,
+                      const EulerSpatialDiscretization reconstruction)
 {
     const auto setup_start{Clock::now()};
     const double dt{final_time / steps};
@@ -385,7 +396,13 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
         ref.state,
         gas,
         bc,
-        {.cfl = .4, .maximum_step_attempts = 1, .maximum_steps = steps, .maximum_rejected_steps = 1},
+        {.cfl = .4,
+         .maximum_step_attempts = 1,
+         .maximum_steps = steps,
+         .collect_timings = rk2,
+         .maximum_rejected_steps = 1,
+         .time_integrator = rk2 ? EulerTimeIntegrator::SspRk2 : EulerTimeIntegrator::ForwardEuler,
+         .spatial_mode = reconstruction},
         ref.sources};
     const auto production_source{components(solver.additional_source_rate())};
     for (Index n = 0; n < equations.size(); ++n)
@@ -433,6 +450,13 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
     std::cout << "run," << nx << ',' << steps << ',' << dt << ',' << compute_seconds << ',' << seconds(post_start)
               << ',' << minimum_density << ',' << minimum_pressure << ',' << setup_seconds << ','
               << solver.diagnostics().time << ',' << solver.diagnostics().rejected_steps << '\n';
+    if (rk2)
+    {
+        const auto &cost{solver.timings()};
+        std::cout << "rk_cost," << nx << ',' << steps << ',' << cost.assembly_seconds << ','
+                  << cost.reconstruction_seconds << ',' << cost.boundary_flux_seconds << ',' << cost.time_update_seconds
+                  << '\n';
+    }
     return accepted;
 }
 
@@ -445,8 +469,10 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
     const auto &mesh{built.mesh};
     const double mesh_seconds{seconds(prepare_start)};
     const bool hybrid{topology == EulerTubeCells::AxialHybrid || topology == EulerTubeCells::AxialHybridReversed};
+    const bool rk2{mode == "ssprk2"};
+    const auto reconstruction{rk2 ? EulerSpatialDiscretization::Linear : EulerSpatialDiscretization::Constant};
     const double h{1.0 / nx};
-    const auto masks{region_masks(mesh, h, axis, hybrid)};
+    const auto masks{region_masks(mesh, h, axis, hybrid, rk2)};
     const auto reference_start{Clock::now()};
     const auto ref{prepare_reference(mesh, axis)};
     const double reference_seconds{seconds(reference_start)};
@@ -470,16 +496,26 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
     const auto advance = [&](Index steps) {
         if (mode == "exact-boundary")
             return run_mms_exact_boundary(probe, nx, steps, final_time, deadline);
-        return run(mesh, fixture.boundaries, ref, nx, steps, deadline);
+        return run(mesh, fixture.boundaries, ref, nx, steps, deadline, rk2, reconstruction);
     };
     const Index steps{coarse_steps_per_n * nx};
+    std::optional<ConservativeField> coarsest;
+    if (rk2)
+        coarsest.emplace(advance(steps / 2));
     const auto coarse{advance(steps)};
     const auto fine{advance(2 * steps)};
     const auto post_start{Clock::now()};
-    RegionErrors solution, temporal;
+    RegionErrors solution, temporal, coarser_temporal;
     std::array<double, 4> maxima{};
     std::array<Index, 4> max_cells{};
 
+    struct Peak
+    {
+        Index cell{invalid_index};
+        double value{};
+    };
+
+    std::array<std::array<Peak, 4>, region_count> peaks{};
     for (Index cell = 0; cell < mesh.cell_count(); ++cell)
     {
         const auto &mask{masks[cell]};
@@ -492,6 +528,18 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
                 max_cells[n] = cell;
             }
         temporal.add(mask, ref.volumes[cell], difference(coarse.state(cell), fine.state(cell)));
+        if (coarsest.has_value())
+        {
+            coarser_temporal.add(mask, ref.volumes[cell], difference(coarsest->state(cell), coarse.state(cell)));
+            for (Index region = 0; region < regions.size(); ++region)
+                if (mask[region])
+                    for (Index n = 0; n < error.size(); ++n)
+                    {
+                        auto &winner{peaks[region][n]};
+                        if (winner.cell == invalid_index || std::abs(error[n]) > std::abs(winner.value))
+                            winner = {cell, error[n]};
+                    }
+        }
     }
     for (Index n = 0; n < maxima.size(); ++n)
     {
@@ -504,6 +552,7 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
         std::cout << '\n';
     }
     const auto errors{solution.report("error", nx)}, deltas{temporal.report("time_difference", nx)};
+    const auto coarse_deltas{coarser_temporal.report("coarser_time_difference", nx)};
     for (Index i = 0; i < regions.size(); ++i)
     {
         const auto &error_norms{errors[i]}, &difference_norms{deltas[i]};
@@ -522,6 +571,37 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
                     std::cout << delta / error;
             }
             std::cout << '\n';
+            const auto &old{coarse_deltas[i]};
+            if (!old.has_value())
+                continue;
+            const auto &old_norm{(*old)[n]};
+            const std::array comparisons{std::array{old_norm.l1, d.l1, e.l1}, std::array{old_norm.rms, d.rms, e.rms},
+                                         std::array{old_norm.linf, d.linf, e.linf}};
+            std::array<double, 3> exponents{};
+            constexpr double numerical_floor{64 * std::numeric_limits<double>::epsilon()};
+            std::cout << "mms_time_order," << nx << ',' << regions[i] << ',' << equations[n];
+            for (Index norm = 0; norm < comparisons.size(); ++norm)
+            {
+                std::cout << ',';
+                const auto &v{comparisons[norm]};
+                if (v[0] > numerical_floor && v[1] > numerical_floor)
+                {
+                    exponents[norm] = std::log2(v[0] / v[1]);
+                    std::cout << exponents[norm];
+                }
+            }
+            std::cout << "\nrichardson_ratio," << nx << ',' << regions[i] << ',' << equations[n];
+            for (Index norm = 0; norm < comparisons.size(); ++norm)
+            {
+                std::cout << ',';
+                const auto &v{comparisons[norm]};
+                if (std::abs(exponents[norm] - 2) <= .25 && v[2] > numerical_floor)
+                    std::cout << (v[1] / 3) / v[2];
+            }
+            const auto winner{peaks[i][n]};
+            const auto point{mesh.cell_centers()[winner.cell]};
+            std::cout << "\nregional_maximum," << nx << ',' << regions[i] << ',' << equations[n] << ',' << winner.value
+                      << ',' << point.x << ',' << point.y << '\n';
         }
     }
     std::cout << "norm_seconds," << nx << ',' << seconds(post_start) << std::endl;
@@ -590,7 +670,7 @@ int main(const int argc, char **argv)
             (std::string_view{args[1]} != "axis" && std::string_view{args[1]} != "annulus"))
             throw std::invalid_argument("Usage: cfd_axisymmetric_euler_mms annulus|axis [max_N "
                                         "[quad|tri|hybrid|tri-reversed|hybrid-reversed [min_N [4|8 "
-                                        "[frozen|spatial|exact-boundary]]]]]");
+                                        "[frozen|spatial|exact-boundary|ssprk2]]]]]");
         const bool axis{std::string_view{args[1]} == "axis"};
         const Index maximum{args.size() >= 3 ? parse_level(args[2]) : levels.back()};
         const std::string_view topology_name{args.size() >= 4 ? args[3] : "quad"};
@@ -603,10 +683,12 @@ int main(const int argc, char **argv)
             throw std::invalid_argument("MMS coarse step count must be 4N or 8N.");
         const Index coarse_steps_per_n{step_factor == "4" ? 4U : 8U};
         const std::string_view mode{args.size() == 7 ? args[6] : "standard"};
-        if (mode != "standard" && mode != "frozen" && mode != "spatial" && mode != "exact-boundary")
+        if (mode != "standard" && mode != "frozen" && mode != "spatial" && mode != "exact-boundary" && mode != "ssprk2")
             throw std::invalid_argument("Unknown MMS diagnostic mode.");
         if (mode == "exact-boundary" && (axis || topology != EulerTubeCells::Quad))
             throw std::invalid_argument("Exact boundary evolution is restricted to the QUAD annulus.");
+        if (mode == "ssprk2" && (axis || topology != EulerTubeCells::Quad))
+            throw std::invalid_argument("SSP-RK2 linear MMS is restricted to the QUAD annulus.");
         const auto deadline{Clock::now() + std::chrono::seconds{40}};
         std::cout.imbue(std::locale::classic());
         std::cout << std::scientific << std::setprecision(mode == "standard" ? 10 : 17);
