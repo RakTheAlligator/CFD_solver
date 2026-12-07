@@ -102,6 +102,7 @@ features. The same rank test on the normal matrix,
 \(\det>\!10^{-8}\operatorname{tr}^2\), applies to both fits.
 An insufficient first stencil expands by one real face-neighbor
 ring. A rank-deficient expanded stencil fails explicitly.
+The [axis/end follow-up](AxisymmetricEulerAxisCorner.md) adds an automatic second ring for a parity triangle touching the axis when its first ring has at most two neighbors. The historical minimal-stencil results in this document predate that change.
 The scale and both sets of coefficients are precomputed.
 The extra moments are ratios of meridional integrals through
 \(\int r^4\,dA\) and \(\int xr^2\,dA\). A Gauss-3 product

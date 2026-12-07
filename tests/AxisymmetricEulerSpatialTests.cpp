@@ -1,4 +1,5 @@
 #include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
+#include "cfd/compressible/AxisymmetricEulerSolver.hpp"
 #include "cfd/compressible/EulerCharacteristicBoundaryFlux.hpp"
 #include "cfd/compressible/EulerFlux.hpp"
 #include "cfd/compressible/detail/AxisymmetricEulerQuadrature.hpp"
@@ -14,6 +15,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <ranges>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -559,6 +561,47 @@ void test_polynomial_parity(const EulerStencilExtent extent)
         "Insufficient independent", "Parity stencils must reject rank deficiency");
 }
 
+void test_axis_corner_perturbation()
+{
+    const CaloricallyPerfectGas gas{gamma, 1};
+    constexpr Index n{8}, steps{96};
+    constexpr double h{1.0 / n}, dt{h / 32}, amplitude{1e-7};
+    const auto background{gas.to_conservative({1, .35, 0, 1})};
+    const auto farfield{EulerBoundaryCondition::farfield({1, .35, 0, 1})};
+    for (const auto topology : {EulerTubeCells::Triangle, EulerTubeCells::TriangleReversed})
+    {
+        const auto built{build_mesh(make_euler_tube(n, n, topology))};
+        const auto &mesh{built.mesh};
+        const AxisymmetricGeometry geometry{mesh};
+        const AxisymmetricReconstructionGeometry moments{geometry};
+        ConservativeField initial{mesh.cell_count(), background};
+        const bool reversed{topology == EulerTubeCells::TriangleReversed};
+        for (Index cell = 0; cell < initial.size(); ++cell)
+        {
+            const auto [x, r]{mesh.cell_centers()[cell]};
+            if (r < h && (reversed ? x > 1 - h : x < h))
+                initial.momentum_r()[cell] = amplitude * moments.volume_centers()[cell].y / h;
+        }
+        AxisymmetricEulerSolver solver{mesh,
+                                       initial,
+                                       gas,
+                                       conditions(true, farfield, farfield),
+                                       {.cfl = .4,
+                                        .maximum_step_attempts = 1,
+                                        .maximum_steps = steps,
+                                        .time_integrator = EulerTimeIntegrator::SspRk2,
+                                        .spatial_mode = EulerSpatialDiscretization::PolynomialParity}};
+        for (Index step = 1; step <= steps; ++step)
+        {
+            const auto &result{solver.step(step * dt)};
+            require(result.time_step == dt && result.rejected_steps == 0, "Corner probe must use the fixed time step");
+        }
+        const auto absolute = [](const double q) { return std::abs(q); };
+        const auto radial_max{std::ranges::max(solver.state().momentum_r() | std::views::transform(absolute))};
+        require(radial_max < amplitude, "A small regular perturbation must disperse on the corrected axis stencils");
+    }
+}
+
 } // namespace
 
 int main()
@@ -571,9 +614,11 @@ int main()
     const int axis{run_test("Conservative axis parity and inadmissibility", test_axis_regularity_and_rejection)};
     const int convergence{run_test("Regular nonaffine face values near the axis", test_regular_point_convergence)};
     const int parity{run_test("Conservative polynomial parity and coupled quadratic pressure",
-                              [] { test_polynomial_parity(EulerStencilExtent::Minimal); })};
+                              [] { test_polynomial_parity(EulerStencilExtent::Automatic); })};
     const int wide{run_test("Conservative polynomial parity with two rings",
                             [] { test_polynomial_parity(EulerStencilExtent::TwoRings); })};
-    return cfd::test::finish_tests(quadrature + uniform + affine + axis + convergence + parity + wide,
+    const int corner{
+        run_test("Uniform axial flow with a local regular corner perturbation", test_axis_corner_perturbation)};
+    return cfd::test::finish_tests(quadrature + uniform + affine + axis + convergence + parity + wide + corner,
                                    "Axisymmetric Euler spatial operator");
 }

@@ -155,7 +155,8 @@ AxisymmetricEulerReconstruction::AxisymmetricEulerReconstruction(const Axisymmet
     const auto &mesh{geometry.mesh()};
     if (!metrics.empty() && metrics.size() != mesh.cell_count())
         throw std::invalid_argument("Reconstruction metrics must cover all mesh cells.");
-    if (extent != EulerStencilExtent::Minimal && extent != EulerStencilExtent::TwoRings)
+    if (extent != EulerStencilExtent::Automatic && extent != EulerStencilExtent::Minimal &&
+        extent != EulerStencilExtent::TwoRings)
         throw std::invalid_argument("Unknown Euler stencil extent.");
     std::ranges::fill(metrics, EulerReconstructionMetrics{});
     const auto volume_centers{geometry_.volume_centers()};
@@ -176,7 +177,11 @@ AxisymmetricEulerReconstruction::AxisymmetricEulerReconstruction(const Axisymmet
             auto matrix{append_rows(centers, cell, neighbors, rows, {}, scale)};
             const auto first_count{neighbors.size()};
             const auto first_rcond{metrics.empty() ? 0. : matrix.reciprocal_condition()};
-            if (extent == EulerStencilExtent::TwoRings || !matrix.resolves_gradient())
+            // A just-determined fit on an axis-contact triangle extrapolates
+            // along flux-carrying faces without any redundant neighbor data.
+            const bool axis_support{extent == EulerStencilExtent::Automatic && parity_basis && first_count <= 2 &&
+                                    mesh.cell_types()[cell] == CellType::Triangle && touches_axis(mesh, cell)};
+            if (extent == EulerStencilExtent::TwoRings || axis_support || !matrix.resolves_gradient())
             {
                 for (Index i = 0; i < first_count; ++i)
                     append_face_neighbors(mesh, cell, neighbors[i], neighbors);

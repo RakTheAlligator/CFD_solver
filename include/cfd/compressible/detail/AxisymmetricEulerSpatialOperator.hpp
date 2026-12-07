@@ -106,7 +106,7 @@ class AxisymmetricEulerSpatialOperator
   public:
     AxisymmetricEulerSpatialOperator(BorrowedMesh mesh, CaloricallyPerfectGas gas, EulerBoundaryConditions conditions,
                                      EulerSpatialMode mode = EulerSpatialMode::Constant,
-                                     EulerStencilExtent extent = EulerStencilExtent::Minimal);
+                                     EulerStencilExtent extent = EulerStencilExtent::Automatic);
     AxisymmetricEulerSpatialOperator(const AxisymmetricEulerSpatialOperator &) = delete;
     AxisymmetricEulerSpatialOperator &operator=(const AxisymmetricEulerSpatialOperator &) = delete;
     AxisymmetricEulerSpatialOperator(AxisymmetricEulerSpatialOperator &&) noexcept;

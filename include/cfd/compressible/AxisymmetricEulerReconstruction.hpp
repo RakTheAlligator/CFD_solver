@@ -27,7 +27,8 @@ enum class EulerAxisReconstruction : std::uint8_t
 
 enum class EulerStencilExtent : std::uint8_t
 {
-    Minimal, ///< Expand only if the first ring fails the rank/conditioning check.
+    Automatic, ///< Also oversample just-determined parity fits on axis-contact triangles.
+    Minimal,   ///< Expand only if the first ring fails the rank/conditioning check.
     TwoRings
 };
 
@@ -53,7 +54,9 @@ class AxisymmetricEulerReconstruction
 {
   public:
     /// Precomputes inverse-distance weighted stencils. Minimal expands the
-    /// direct face neighbors only when needed for rank. TwoRings always expands once.
+    /// direct face neighbors only when needed for rank. Automatic additionally
+    /// expands parity fits on triangles touching the axis by a face or vertex
+    /// when the first ring has at most two neighbors. TwoRings always expands once.
     /// Throws std::runtime_error if the expanded stencil cannot resolve both directions.
     /// Optional metrics must cover all cells in mesh order and are filled
     /// during construction. The span is not retained.
@@ -64,7 +67,7 @@ class AxisymmetricEulerReconstruction
     /// This mode uses one basis throughout the mesh.
     explicit AxisymmetricEulerReconstruction(const AxisymmetricGeometry &geometry,
                                              EulerAxisReconstruction axis = EulerAxisReconstruction::Unconstrained,
-                                             EulerStencilExtent extent = EulerStencilExtent::Minimal,
+                                             EulerStencilExtent extent = EulerStencilExtent::Automatic,
                                              std::span<EulerReconstructionMetrics> metrics = {});
 
     [[nodiscard]] const AxisymmetricReconstructionGeometry &geometry() const noexcept

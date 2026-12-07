@@ -246,7 +246,10 @@ if(BUILD_VERIFICATION)
     target_link_libraries(cfd_axisymmetric_euler_radial_expansion PRIVATE cfd_compressible)
 
     cfd_add_verification(cfd_axisymmetric_euler_mms verification/AxisymmetricEulerManufactured.cpp)
-    target_sources(cfd_axisymmetric_euler_mms PRIVATE verification/AxisymmetricEulerDiagnostics.cpp)
+    target_sources(cfd_axisymmetric_euler_mms PRIVATE
+        verification/AxisymmetricEulerDiagnostics.cpp
+        verification/AxisymmetricEulerCorner.cpp
+    )
     target_link_libraries(cfd_axisymmetric_euler_mms PRIVATE cfd_compressible)
 
     cfd_add_verification(cfd_axisymmetric_euler_axis verification/AxisymmetricEulerAxis.cpp)

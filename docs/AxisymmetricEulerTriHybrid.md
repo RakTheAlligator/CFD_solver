@@ -1,5 +1,7 @@
 # Unlimited Euler with SSP-RK2 on TRI and TRI/QUAD
 
+The results below characterize the original minimal stencil. The [axis/end follow-up](AxisymmetricEulerAxisCorner.md) identifies the growing semidiscrete mode and qualifies a targeted stencil extension on the same tube families.
+
 The linear reconstruction remains the experimental reference on the annulus. On the tube, the global parity reconstruction remains the candidate for qualification. Its small frozen radial defect at the axis and its interior solution convergence support retaining the formulation. The growing pointwise errors at the axis/end corners prevent qualifying it as a general second-order smooth-flow reference on these meshes. Retain the previously qualified QUAD references and the constant reconstruction with Forward Euler as the production default.
 
 ## Protocol and evidence

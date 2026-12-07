@@ -218,7 +218,7 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(BorrowedMesh 
     switch (mode)
     {
     case EulerSpatialMode::Constant:
-        if (extent != EulerStencilExtent::Minimal)
+        if (extent != EulerStencilExtent::Automatic && extent != EulerStencilExtent::Minimal)
             throw std::invalid_argument("Constant Euler reconstruction does not use a least-squares stencil.");
         break;
     case EulerSpatialMode::Linear:

@@ -387,7 +387,7 @@ void frozen_diagnostics(const Mesh &mesh, const EulerBoundaryConditions &bc, con
 
 ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const Reference &ref, const Index nx,
                       const Index steps, const Clock::time_point deadline, const bool rk2,
-                      const EulerSpatialDiscretization reconstruction)
+                      const EulerSpatialDiscretization reconstruction, const bool corner_history = false)
 {
     const auto setup_start{Clock::now()};
     const double dt{final_time / steps};
@@ -414,6 +414,8 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
         minimum_pressure{solver.diagnostics().minimum_pressure};
     const double setup_seconds{seconds(setup_start)};
     const auto advance_start{Clock::now()};
+    if (corner_history)
+        report_mms_corner_history(mesh, ref.state, solver.state(), nx, steps, 0);
     for (Index step = 1; step <= steps; ++step)
     {
         if (Clock::now() >= deadline)
@@ -432,6 +434,8 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
             max_step_defect[n] = std::max(max_step_defect[n], std::abs(defect[n]));
         }
         geometric_integral[2] += static_cast<long double>(dt) * result.radial_pressure_source_rate;
+        if (corner_history && step % (steps / 32) == 0)
+            report_mms_corner_history(mesh, ref.state, solver.state(), nx, steps, result.time);
     }
     const double compute_seconds{seconds(advance_start)};
     const auto post_start{Clock::now()};
@@ -469,10 +473,11 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
     const auto &mesh{built.mesh};
     const double mesh_seconds{seconds(prepare_start)};
     const bool hybrid{topology == EulerTubeCells::AxialHybrid || topology == EulerTubeCells::AxialHybridReversed};
-    const bool rk2{mode == "ssprk2" || mode == "ssprk2-axis"};
-    const auto reconstruction{mode == "ssprk2-axis" ? EulerSpatialDiscretization::PolynomialParity
-                              : rk2                 ? EulerSpatialDiscretization::Linear
-                                                    : EulerSpatialDiscretization::Constant};
+    const bool history{mode == "corner-history"};
+    const bool rk2{mode == "ssprk2" || mode == "ssprk2-axis" || history};
+    const auto reconstruction{mode == "ssprk2-axis" || history ? EulerSpatialDiscretization::PolynomialParity
+                              : rk2                            ? EulerSpatialDiscretization::Linear
+                                                               : EulerSpatialDiscretization::Constant};
     const double h{1.0 / nx};
     const auto masks{region_masks(mesh, h, axis, hybrid, rk2)};
     const auto reference_start{Clock::now()};
@@ -480,6 +485,14 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
     const double reference_seconds{seconds(reference_start)};
     const auto frozen_start{Clock::now()};
     const MmsProbe probe{mesh, fixture.boundaries, ref.state, ref.volumes, ref.sources, ref.geometric_source};
+    if (mode.starts_with("corner-"))
+    {
+        if (history)
+            (void)run(mesh, fixture.boundaries, ref, nx, coarse_steps_per_n * nx, deadline, rk2, reconstruction, true);
+        else
+            report_mms_corner_probe(probe, nx, mode);
+        return {};
+    }
     if (mode == "frozen")
         report_mms_frozen_probe(probe, nx);
     else if (mode == "spatial")
@@ -672,7 +685,9 @@ int main(const int argc, char **argv)
             (std::string_view{args[1]} != "axis" && std::string_view{args[1]} != "annulus"))
             throw std::invalid_argument("Usage: cfd_axisymmetric_euler_mms annulus|axis [max_N "
                                         "[quad|tri|hybrid|tri-reversed|hybrid-reversed [min_N [4|8 "
-                                        "[frozen|spatial|exact-boundary|ssprk2|ssprk2-axis]]]]]");
+                                        "[frozen|spatial|exact-boundary|ssprk2|ssprk2-axis|corner-history|"
+                                        "corner-parity|corner-corrected|corner-wide|corner-linear|corner-point|"
+                                        "corner-fixed]]]]]");
         const bool axis{std::string_view{args[1]} == "axis"};
         const Index maximum{args.size() >= 3 ? parse_level(args[2]) : levels.back()};
         const std::string_view topology_name{args.size() >= 4 ? args[3] : "quad"};
@@ -685,9 +700,15 @@ int main(const int argc, char **argv)
             throw std::invalid_argument("MMS coarse step count must be 4N or 8N.");
         const Index coarse_steps_per_n{step_factor == "4" ? 4U : 8U};
         const std::string_view mode{args.size() == 7 ? args[6] : "standard"};
+        const auto corner_modes{
+            std::to_array<std::string_view>({"corner-history", "corner-parity", "corner-corrected", "corner-wide",
+                                             "corner-linear", "corner-point", "corner-fixed"})};
+        const bool corner{std::ranges::find(corner_modes, mode) != corner_modes.end()};
         if (mode != "standard" && mode != "frozen" && mode != "spatial" && mode != "exact-boundary" &&
-            mode != "ssprk2" && mode != "ssprk2-axis")
+            mode != "ssprk2" && mode != "ssprk2-axis" && !corner)
             throw std::invalid_argument("Unknown MMS diagnostic mode.");
+        if (corner && (!axis || minimum < 16 || maximum > 32))
+            throw std::invalid_argument("Corner probes require a tube at N=16 or N=32.");
         if (mode == "exact-boundary" && (axis || topology != EulerTubeCells::Quad))
             throw std::invalid_argument("Exact boundary evolution is restricted to the QUAD annulus.");
         if (mode == "ssprk2" && axis)
