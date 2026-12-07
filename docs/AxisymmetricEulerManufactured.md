@@ -398,8 +398,7 @@ bilan figé vérifie aussi l'annulation des flux internes après agrégation,
 avec un défaut absolu inférieur à (9,1,10^{-16}). Cet essai agrégé
 ne mesure pas une erreur de flux sur chaque face. Les 44 avances sur
 22 maillages ont conservé des états finis et admissibles. Les minima
-sur tous les états acceptés étaient (
-ho=0{,}998579) et (p=0{,}997727).
+sur tous les états acceptés étaient (ho=0{,}998579) et (p=0{,}997727).
 
 Les durées d'avancement incluent les deux pas. Le temps mural inclut
 aussi lecture, lancement et écriture. La construction du solveur
@@ -426,10 +425,7 @@ en normes intégrales. Elle laisse indéterminé le régime asymptotique
 pour chaque composante et chaque norme.
 
 À (N=64), les (L_2) globaux comparés à la référence historique
-sont les suivants, dans l'ordre ((
-ho,
-ho u,
-ho v,mathcal E)).
+sont les suivants, dans l'ordre ((ho,ho u,ho v,mathcal E)).
 
 | Domaine | QUAD | TRI | Hybride |
 |---|---|---|---|
@@ -447,8 +443,7 @@ du QUAD à 32 et ses 4 096 à 64. Ces deux QUAD encadrent leurs
 sur cette subdivision, cette position du raccord et ce champ.
 
 - **Intérieur et bord.** À (N=64), les pentes (L_2) intérieures
-  vont de 0,873 à 0,973, proches des pentes QUAD. Pour (
-ho u),
+  vont de 0,873 à 0,973, proches des pentes QUAD. Pour (ho u),
   elles restent dans [0,969, 0,973], contre [0,442, 0,463] au bord.
   Sur TRI, son maximum est à ((0,95833,0,99479)), légèrement en
   amont du coin aval extérieur. Les deux hybrides retrouvent
@@ -456,12 +451,10 @@ ho u),
   aval. Le (L_infty) axial y vaut (9,365,10^{-3}) et celui du
   TRI (1,095,10^{-2}). La comparaison du défaut figé avec et
   sans l'écart de flux des faces de bord montre une compensation
-  partielle. Pour (
-ho u) sur l'anneau TRI à 64, la RMS au bord
+  partielle. Pour (ho u) sur l'anneau TRI à 64, la RMS au bord
   passe de 0,357 dans le défaut total à 0,373 pour la seule
   divergence des écarts sur faces internes.
-- **Axe.** Sur TRI tube à 64, le maximum de (
-ho) est dans la
+- **Axe.** Sur TRI tube à 64, le maximum de (ho) est dans la
   première couronne à ((0,88542,0,00521)), tandis que celui de
   l'énergie reste au coin aval extérieur. Sur hybride tube,
   les maxima de masse et d'énergie sont près de l'axe du côté
@@ -477,8 +470,7 @@ ho) est dans la
   effet peut rester d'ordre un. Le terme de flux reste dominant
   dans le défaut total. Les normes d'erreur de la solution
   décroissent sur ces mêmes cellules.
-- **Interfaces.** Sur les deux hybrides, le maximum de (
-ho v)
+- **Interfaces.** Sur les deux hybrides, le maximum de (ho v)
   à 64 est dans le premier QUAD après le raccord, à
   ((0,5078125,0,9609375)). Il atteint (2,730,10^{-3})
   et demeure supérieur au maximum QUAD historique
@@ -495,8 +487,7 @@ ho v)
   sans face sur le contour. Les maxima de toutes les composantes
   et de tous les niveaux sont conservés dans `maximum.csv`.
 - **Orientation et défaut intérieur.** À (N=32), inverser
-  la diagonale sur TRI ramène la RMS globale de (
-ho u) à
+  la diagonale sur TRI ramène la RMS globale de (ho u) à
   0,527 / 0,537 fois celle de la diagonale initiale, pour
   anneau / tube. Dans la couronne du tube, la même inversion
   multiplie la RMS axiale par 3,25 et ramène la RMS radiale à
@@ -573,3 +564,264 @@ locale. Une seconde famille hybride ou triangulaire indépendante
 serait nécessaire pour généraliser un classement des topologies.
 Aucun changement des flux de production ou de la source géométrique
 ne découle de ces résultats.
+
+## Targeted checks before second-order reconstruction
+
+These checks use the same steady manufactured field, conservative
+cell averages, integrated manufacturing source and mesh families as
+above. The new driver modes are confined to verification. The default
+run continues to use the production fluxes, sources and time stepping.
+
+### Frozen defects and triangle-pair compensation
+
+Use the integrated rate \(D_C=-\sum_f\Phi_{Cf}^{h}+G_C^h+S_C\)
+on the exact conservative cell averages. The physical face integral
+\(\Phi_{Cf}^{*}\) uses the outward normal and independently integrates
+the analytical flux with \(2\pi r\,ds\). Split \(D_C\) into
+\(\Phi^{*}_{Cf}-\Phi^h_{Cf}\) on the sibling diagonal, other
+interior faces and physical boundaries, plus \(G_C^h-G_C^*\)
+and the analytical balance remainder \(G_C^*+S_C-\sum_f\Phi^*_{Cf}\).
+The last term measures source/flux quadrature and arithmetic closure.
+The maximum absolute discrepancy between the sum of those terms and
+the actual assembled rate was \(1.36\times10^{-16}\).
+
+For a parent square \(P\), sum \(D_P=\sum_{C\subset P}D_C\)
+before dividing by \(V_P=\sum_{C\subset P}V_C\). The reported
+norms over either triangle or parent units are
+\(L_1=\sum |D|/\sum V\),
+\(L_2=(\sum D^2/V\,/\,\sum V)^{1/2}\), and
+\(L_\infty=\max |D|/V\). The tables also retain the integrated
+\(\sum |D|\) and \(\max|D|\), and the fraction
+\(1-\sum_P|D_P|/\sum_C|D_C|\) for each term and component.
+The interior region excludes fixed-width strips of width \(1/8\)
+along all four sides. The axis-strip and first-row results are
+reported separately. Parent membership follows the deterministic
+square grid, with exactly two triangles per split parent.
+
+| Component | Interior cancellation at \(N=64\) | Interior triangle \(L_2\) slope | Interior parent \(L_2\) slope |
+|---|---:|---:|---:|
+| \(\rho\) | 89.6–97.5% | −0.117 to −0.089 | 1.031–1.069 |
+| \(\rho u\) | 88.9–97.5% | −0.064 to −0.057 | 1.012–1.028 |
+| \(\rho v\) | 86.1–89.8% | −0.005 to 0.015 | 1.003–1.004 |
+| \(\rho E\) | 89.4–97.6% | −0.115 to −0.088 | 1.029–1.068 |
+
+Ranges span both diagonal orientations and both domains. Slopes
+are \(\log_2(e_{32}/e_{64})\). Global parent \(L_2\) slopes are
+about 0.49–0.59. The sibling-diagonal term cancels exactly by face
+conservation. The other interior faces survive the sum with the
+sign of the parent exterior. Their errors can compensate across the
+two triangles. Physical boundary and geometric-source contributions
+also survive and have their own cancellation fractions.
+
+At the axis, the two diagonal orientations give first-row
+\(\rho v\) RMS values of 0.2423 and 0.1687 per triangle at \(N=64\),
+and 0.1824 and 0.1613 per parent. The parent slopes are 0.0002 and
+−0.0114, with zero cancellation of the total integrated radial
+component between siblings. For the reversed diagonal at that level,
+the separate parent RMS values are 0.1617 for the other interior
+faces, 0.0206 for the geometric source and 0.0026 for boundary faces.
+The analytical remainder is at roundoff scale. These RMS values
+are norms of signed terms and do not add as scalars. The aggregate
+interior result measures the defect of a frozen state on this
+particular pairing. The previously reported solution errors measure
+the result of time evolution.
+
+### Axisymmetric moments and source measure
+
+For a meridional polygon \(C\), use the planar measure \(dA\),
+the volume measure \(dV=2\pi r\,dA\), and the revolution-face
+measure \(dS=2\pi r\,ds\). Let \(A_C=\int_C dA\),
+\(c_A=A_C^{-1}\int_C(x,r)\,dA\) and
+\(c_V=V_C^{-1}\int_C(x,r)\,dV\). The production
+center is \(c_A\), and the production volume is
+\(2\pi A_C(c_A)_r\). Dividing the axisymmetric radial momentum
+equation by the cylindrical Jacobian gives a geometric source
+\(p/r\) per unit physical volume. The integrated source is
+\(2\pi\int_C p\,dA\), so its quadrature uses **planar pressure
+moments**. The production approximation is \(2\pi A_C\,p(\bar U_C)\).
+
+The oracle integrates \(1,\xi,\eta,\xi^2,\xi\eta,\eta^2\) in
+local coordinates on the parent unit square. For rectangles it
+uses products of one-dimensional integrals. For triangles it uses
+\(\int_C\prod_i\lambda_i^{a_i}\,dA
+=2A_C\prod_i a_i!/(2+\sum_i a_i)!\) in barycentric coordinates.
+The weighted moments follow by multiplying by \(r_i+h\eta\)
+before integration. On a face of length \(\ell\), oriented from
+\(r_a\) to \(r_b\), the exact moments of the segment coordinate
+\(s\in[0,1]\) are
+\(M_k=2\pi\ell[r_a/(k+1)+(r_b-r_a)/(k+2)]\).
+In particular \(M_0\) is the revolution area and all moments
+are zero on the axis face.
+
+Across all checked QUAD, TRI and hybrid levels, both domains
+and the first axis row, the maximum absolute errors in normalized
+planar and volume moments were zero at the reported precision and
+\(1.11\times10^{-16}\), respectively. The maximum relative error
+in the measures and geometric-source coefficient was
+\(2.21\times10^{-16}\), the maximum normalized planar-center error
+was \(2.39\times10^{-15}\), and the maximum relative face-moment
+error was \(4.25\times10^{-16}\). Zero reference measures use an
+absolute error. The independent reductions reject discrepancies
+above \(2\times10^{-13}\). These are checks on straight-sided
+Cartesian parents and their right-triangle subdivisions.
+
+For an affine conservative component \(q\), \(\bar q_V=q(c_V)\)
+and \(c_V-c_A=\operatorname{Cov}_A((x,r),r)/(c_A)_r\).
+The shift can be axial on triangles as well as radial. It is
+\(O(h^2/r)\) at fixed positive radius and \(O(h)\) in the first
+row. An axis-adjacent square has radial shift \(h/6\) and zero
+axial shift. In the first-row triangles the maximum absolute axial
+shift is \(h/12\) and the maximum radial shift is \(h/6\).
+Using an exact gradient with the mean assigned to \(c_A\) would
+already miss the affine field by the constant
+\(\nabla q\cdot(c_V-c_A)\). For even regular fields the leading
+radial variation is quadratic, and a radial momentum proportional
+to \(r\) still exposes the full linear shift.
+
+### Boundary isolation on the QUAD annulus
+
+The frozen comparison retains internal fluxes and both sources
+and subtracts the numerical-minus-analytical boundary discrepancy
+from the outward flux. At \(N=64\), the flux-density RMS of the
+axial-momentum error at the right boundary is \(2.95\times10^{-3}\),
+compared with \(1.87\times10^{-4}\) at the inner wall and
+\(9.93\times10^{-5}\) at the left boundary. The outer wall has
+zero axial momentum flux in both evaluations for this field.
+Its radial-pressure flux still contributes. In the outer right
+corner the signed axial residual per volume is −0.253 with
+the native boundary flux and −0.490 with the analytical flux.
+The respective radial residuals are 0.175 and 0.364. Across the
+four components the corner's interior and boundary flux errors
+cancel by 60.5–68.3%, using
+\(1-|D_{\rm int}+D_{\rm bdry}|/(|D_{\rm int}|+|D_{\rm bdry}|)\).
+The breakdown by side and the fixed-width corner patch are in
+the result tables.
+
+The evolution check uses the same quadrature, sources and cell
+averages for both modes, on \(N=32,64\) with \(4N\) and \(8N\)
+steps to \(t=1/8\). In the verification variant only, the
+integrated native boundary flux is removed and the analytical
+outflow is inserted at every explicit step. The tighter-step global
+errors are below. The native values agree with the historical QUAD
+reference to its published precision.
+
+| Component | Native \(L_2\), 32 → 64 | Native \(L_\infty\), 32 → 64 | Analytical-flux \(L_2\), 32 → 64 | Analytical-flux \(L_\infty\), 32 → 64 |
+|---|---:|---:|---:|---:|
+| \(\rho\) | 0.00251 → 0.00131 | 0.00741 → 0.00443 | 0.00418 → 0.00280 | 0.0476 → 0.0633 |
+| \(\rho u\) | 0.00335 → 0.00190 | 0.0131 → 0.00936 | 0.00633 → 0.00430 | 0.0798 → 0.0972 |
+| \(\rho v\) | 0.00199 → 0.00107 | 0.00427 → 0.00244 | 0.00355 → 0.00236 | 0.0213 → 0.0497 |
+| \(\rho E\) | 0.00997 → 0.00521 | 0.0311 → 0.0191 | 0.0175 → 0.0118 | 0.210 → 0.276 |
+
+The largest time-step difference divided by the finer-step error
+was 0.63% across the reported comparisons. The analytical-flux
+variant reached the common final time with positive densities
+and pressures (minima 1.0063 and 1.0086), a maximum production CFL
+diagnostic of 0.190 and an absolute inventory defect below
+\(2.7\times10^{-16}\). Its maxima occur in the outer downstream
+corner. Removing dependence on the interior state also removes
+the boundary feedback for perturbations. The native CFL diagnostic
+does not certify stability of this different evolution problem.
+The experiment isolates an effect that depends on the discrete
+closure. It gives no general stability or convergence guarantee
+for imposed analytical fluxes. The two levels suffice for this
+comparison and no \(N=128\) run was needed.
+
+### Requirements for second order
+
+- Anchor a linear conservative reconstruction at \(c_V\), or
+  correct the intercept at \(c_A\) by the exact first moment,
+  so that reconstruction preserves the input mean. Verify affine
+  reproduction on interior, boundary, interface and first-row
+  stencils with well-conditioned rank two geometry.
+- Enforce axis parity in reconstruction: density, axial momentum
+  and total energy are even in \(r\); radial momentum is odd.
+  At a regular axis the radial momentum vanishes and the even
+  fields have vanishing radial derivatives. Verify affine fields
+  where compatible with parity, and use even quadratic/odd linear
+  manufactured data for axis stencils. Any reflected stencil must
+  also reflect the location representing the interior mean.
+- Evaluate a shared oriented numerical flux at common face
+  quadrature points and use its integrated contribution with
+  opposite signs in the two neighbors. Choose quadrature consistent
+  with \(2\pi r\,ds\) and with the order of the reconstructed flux.
+- Integrate reconstructed pressure against \(2\pi\,dA\). Preserve
+  the constant-pressure identity
+  \(\sum_f (\int_f 2\pi r\,ds)n_{f,r}=2\pi A_C\).
+  Check constant pressure, the affine pressure contribution to the
+  residual, and regular fields in the first row before any claim
+  of full second-order convergence. The pressure of a conservative
+  mean does not generally equal the planar mean of pressure.
+- Build boundary traces compatible with incoming characteristics
+  or wall impermeability and check downstream corners separately.
+  Verify positive density and pressure at the reconstructed states
+  used by flux/source quadrature. Higher-order robustness and any
+  limiting strategy need their own tests. Keep temporal error
+  subdominant in spatial verification, and keep conservation
+  checks separate from accuracy norms and maxima.
+
+The existing least-squares gradient offers a candidate as a small
+weighted linear solve and provides a rank check and mesh
+connectivity traversal. Its present API uses planar centers and
+scalar boundary data. Direct use with volume means would break the
+affine test. Start with moment, rank and affine reconstruction
+tests on the existing meshes before deciding whether to reuse part
+of that implementation. The choice of stored versus computed
+moment geometry and additional independent mesh families can be
+deferred. The evidence supports beginning second-order
+reconstruction development, with these local tests as its first
+acceptance gate. It establishes no general ranking of mesh
+topologies and demonstrates no defect requiring a production
+first-order change.
+
+### Reproduction and validation
+
+The detailed record is in the local, ignored directory
+`output/verification/euler-order-two-prerequisites.PnbBMtuw/`.
+`SHA256SUMS` covers the raw and reduced CSVs, logs and run scripts.
+`compensation.csv`, `moments_check.csv`, `boundary_comparison.csv`
+and `boundary_sides.csv` are the reduced scientific tables.
+`budget.csv` contains each command, elapsed duration, status and
+external guard. The two scripts there capture the full bounded run
+and the static-analysis scope. To reproduce the experiments after
+building the Release verification target as above, use a fresh
+result directory from the repository root.
+
+```bash
+evidence=output/verification/euler-order-two-prerequisites.PnbBMtuw
+out=$(mktemp -d output/verification/euler-order-two-recheck.XXXXXXXX)
+cp "$evidence/run-campaign.py" "$out/"
+timeout --kill-after=.25s 110s python3 "$out/run-campaign.py"
+timeout --kill-after=.25s 7s python3 verification/analyze_axisymmetric_euler_diagnostics.py "$out"
+```
+
+The main run took 29.41 s elapsed and 32.19 s across guarded
+commands, including four targeted Release CTest checks and the
+repository-wide format check. The analytical reductions took 6.35 s.
+Final-build sentinels, repeat formatting and Python syntax took
+3.45 s combined, for about 42.0 s cumulative excluding builds and
+static analysis. At most three independent frozen jobs ran at
+once. Each temporal job was serial with explicit step limits.
+The two final numerical sentinels reproduce the earlier data
+byte-for-byte after excluding timing, and a default TRI run matches
+the historical numerical rows.
+
+Targeted clang-tidy with LLVM 23.1.7 and the pinned policy passed
+on all 22 translation units affected by the TRI, hybrid and new
+diagnostic changes. The two updated driver units were rechecked
+after corrections. The cumulative wall time was 66.63 s under
+the separate 120 s allocation, with at most four concurrent jobs.
+This result supersedes the earlier interrupted scope. The complete
+C++ format and Python syntax checks passed. The full clang-tidy
+scope, full CTest suite, sanitizers, historical MMS campaigns and
+F4 were outside this validation.
+
+To recheck the same static scope, prepare the documented GCC Debug
+compilation database with tests and verification targets enabled
+(`BUILD_RPA_PARAMETRIC_TESTS=OFF` for this scope), then copy the
+qualification script into the fresh result directory and invoke it
+from the repository root.
+
+```bash
+cp "$evidence/tidy-targeted.py" "$out/"
+timeout --kill-after=.25s 119s python3 "$out/tidy-targeted.py" > "$out/tidy-summary.log"
+```

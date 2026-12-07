@@ -1,8 +1,8 @@
-#include "support/AxisymmetricEulerManufactured.hpp"
 #include "cfd/compressible/AxisymmetricEulerSolver.hpp"
 #include "cfd/compressible/EulerFarfieldBoundaryFlux.hpp"
 #include "cfd/compressible/EulerSlipWallFlux.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
+#include "support/AxisymmetricEulerDiagnostics.hpp"
 #include "support/VerificationStatistics.hpp"
 #include "support/VolumeErrorNorms.hpp"
 
@@ -437,7 +437,7 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
 }
 
 RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells topology,
-                          const Index coarse_steps_per_n, const Clock::time_point deadline)
+                          const Index coarse_steps_per_n, const Clock::time_point deadline, const std::string_view mode)
 {
     const auto prepare_start{Clock::now()};
     auto fixture{make_axisymmetric_mms_case(nx, axis, topology)};
@@ -451,7 +451,11 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
     const auto ref{prepare_reference(mesh, axis)};
     const double reference_seconds{seconds(reference_start)};
     const auto frozen_start{Clock::now()};
-    frozen_diagnostics(mesh, fixture.boundaries, ref, nx, axis, masks);
+    const MmsProbe probe{mesh, fixture.boundaries, ref.state, ref.volumes, ref.sources, ref.geometric_source};
+    if (mode == "frozen")
+        report_mms_frozen_probe(probe, nx);
+    else if (mode == "standard")
+        frozen_diagnostics(mesh, fixture.boundaries, ref, nx, axis, masks);
     const Index triangles{static_cast<Index>(std::ranges::count(mesh.cell_types(), CellType::Triangle))};
     const double mean_size{std::sqrt((axis ? 1.0 : .75) / mesh.cell_count())};
     std::cout << "mesh," << nx << ',' << mesh.cell_count() << ',' << mesh.face_count() << ',' << triangles << ','
@@ -459,9 +463,16 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
     std::cout << "prepare," << nx << ',' << mesh.cell_count() << ',' << mesh_seconds << ',' << reference_seconds << ','
               << seconds(frozen_start) << '\n';
 
+    if (mode == "frozen")
+        return {};
+    const auto advance = [&](Index steps) {
+        if (mode == "exact-boundary")
+            return run_mms_exact_boundary(probe, nx, steps, final_time, deadline);
+        return run(mesh, fixture.boundaries, ref, nx, steps, deadline);
+    };
     const Index steps{coarse_steps_per_n * nx};
-    const auto coarse{run(mesh, fixture.boundaries, ref, nx, steps, deadline)};
-    const auto fine{run(mesh, fixture.boundaries, ref, nx, 2 * steps, deadline)};
+    const auto coarse{advance(steps)};
+    const auto fine{advance(2 * steps)};
     const auto post_start{Clock::now()};
     RegionErrors solution, temporal;
     std::array<double, 4> maxima{};
@@ -573,10 +584,11 @@ int main(const int argc, char **argv)
     try
     {
         const std::span<char *> args{argv, static_cast<Index>(argc)};
-        if (args.size() < 2 || args.size() > 6 ||
+        if (args.size() < 2 || args.size() > 7 ||
             (std::string_view{args[1]} != "axis" && std::string_view{args[1]} != "annulus"))
             throw std::invalid_argument("Usage: cfd_axisymmetric_euler_mms annulus|axis [max_N "
-                                        "[quad|tri|hybrid|tri-reversed|hybrid-reversed [min_N [4|8]]]]");
+                                        "[quad|tri|hybrid|tri-reversed|hybrid-reversed [min_N [4|8 "
+                                        "[frozen|exact-boundary]]]]]");
         const bool axis{std::string_view{args[1]} == "axis"};
         const Index maximum{args.size() >= 3 ? parse_level(args[2]) : levels.back()};
         const std::string_view topology_name{args.size() >= 4 ? args[3] : "quad"};
@@ -588,9 +600,14 @@ int main(const int argc, char **argv)
         if (step_factor != "4" && step_factor != "8")
             throw std::invalid_argument("MMS coarse step count must be 4N or 8N.");
         const Index coarse_steps_per_n{step_factor == "4" ? 4U : 8U};
+        const std::string_view mode{args.size() == 7 ? args[6] : "standard"};
+        if (mode != "standard" && mode != "frozen" && mode != "exact-boundary")
+            throw std::invalid_argument("Unknown MMS diagnostic mode.");
+        if (mode == "exact-boundary" && (axis || topology != EulerTubeCells::Quad))
+            throw std::invalid_argument("Exact boundary evolution is restricted to the QUAD annulus.");
         const auto deadline{Clock::now() + std::chrono::seconds{40}};
         std::cout.imbue(std::locale::classic());
-        std::cout << std::scientific << std::setprecision(10);
+        std::cout << std::scientific << std::setprecision(mode == "standard" ? 10 : 17);
         std::cout << "domain," << args[1] << "\ntopology," << topology_name << '\n';
         RegionalNorms previous{};
         Index old_nx{};
@@ -598,7 +615,7 @@ int main(const int argc, char **argv)
         {
             if (nx < minimum || nx > maximum)
                 continue;
-            const auto current{study_level(nx, axis, topology, coarse_steps_per_n, deadline)};
+            const auto current{study_level(nx, axis, topology, coarse_steps_per_n, deadline, mode)};
             if (old_nx != 0)
                 report_orders(previous, current, old_nx, nx);
             previous = current;
