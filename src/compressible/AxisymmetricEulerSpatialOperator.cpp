@@ -40,6 +40,10 @@ template <typename Calculate, typename Context> auto with_point_context(Calculat
     {
         throw EulerBoundaryCompatibilityError(context() + ": " + error.what());
     }
+    catch (const EulerHllcModelError &error)
+    {
+        throw EulerHllcModelError(context() + ": " + error.what());
+    }
     catch (const std::runtime_error &error)
     {
         throw std::runtime_error(context() + ": " + error.what());
@@ -77,9 +81,9 @@ void validate_boundary_geometry(const Mesh &mesh, const EulerBoundaryConditions 
     }
 }
 
-RusanovFluxResult boundary_flux(const ConservativeState &inside, const Vector2 normal,
-                                const EulerBoundaryCondition &condition, const CaloricallyPerfectGas &gas,
-                                const double group_area)
+EulerNumericalFluxResult boundary_flux(const ConservativeState &inside, const Vector2 normal,
+                                       const EulerBoundaryCondition &condition, const CaloricallyPerfectGas &gas,
+                                       const double group_area)
 {
     switch (condition.type())
     {
@@ -107,9 +111,9 @@ RusanovFluxResult boundary_flux(const ConservativeState &inside, const Vector2 n
     throw std::runtime_error("Unexpected zero-area Axis flux evaluation.");
 }
 
-RusanovFluxResult timed_boundary_flux(const ConservativeState &inside, const Vector2 normal,
-                                      const EulerBoundaryCondition &condition, const CaloricallyPerfectGas &gas,
-                                      const double group_area, double *seconds)
+EulerNumericalFluxResult timed_boundary_flux(const ConservativeState &inside, const Vector2 normal,
+                                             const EulerBoundaryCondition &condition, const CaloricallyPerfectGas &gas,
+                                             const double group_area, double *seconds)
 {
     const auto start{seconds != nullptr ? Clock::now() : Clock::time_point{}};
     const auto flux{boundary_flux(inside, normal, condition, gas, group_area)};
@@ -122,7 +126,7 @@ struct IntegratedFaceFlux
 {
     long double mass{}, momentum_x{}, momentum_r{}, energy{}, wave{};
 
-    void add(const RusanovFluxResult &numerical, const double area)
+    void add(const EulerNumericalFluxResult &numerical, const double area)
     {
         mass += static_cast<long double>(area) * numerical.flux.mass;
         momentum_x += static_cast<long double>(area) * numerical.flux.momentum_x;
@@ -193,10 +197,12 @@ struct AxisymmetricEulerSpatialOperator::LinearWorkspace
 
 AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(
     BorrowedMesh mesh_ref, CaloricallyPerfectGas gas, EulerBoundaryConditions conditions, const EulerSpatialMode mode,
-    const EulerStencilExtent extent, const EulerReconstructionLimiterOptions limiter, const EulerPositivity positivity)
+    const EulerStencilExtent extent, const EulerReconstructionLimiterOptions limiter, const EulerPositivity positivity,
+    const EulerFluxOptions flux, const bool collect_hllc_fallback_points)
     : mesh_(mesh_ref), geometry_(mesh_ref), gas_(gas), boundary_conditions_(std::move(conditions)),
       assembly_(mesh_ref.get().cell_count()), face_areas_(mesh_ref.get().face_count()),
-      boundary_group_areas_(mesh_ref.get().boundary_groups().size()), positivity_(positivity)
+      boundary_group_areas_(mesh_ref.get().boundary_groups().size()), positivity_(positivity),
+      interior_flux_(select_euler_flux(flux)), collect_hllc_fallback_points_(collect_hllc_fallback_points)
 {
     const Mesh &mesh{mesh_ref.get()};
     if (limiter.method != ReconstructionLimiter::None &&
@@ -343,6 +349,10 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
     if (!additional_cell_sources.empty() && additional_cell_sources.size() != field.size())
         throw std::invalid_argument("Euler additional sources must match Mesh cells.");
     output.positivity_ = {};
+    output.hllc_fallback_ = {};
+    output.hllc_fallback_points_.clear();
+    if constexpr (Traced)
+        trace->hllc_fallback_points_.clear();
     if constexpr (Linear)
     {
         const auto start{reconstruction_seconds != nullptr ? Clock::now() : Clock::time_point{}};
@@ -407,9 +417,20 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
                 return timed_boundary_flux(left, normal, boundary_conditions_.condition(group), gas_,
                                            boundary_group_areas_[group], boundary_seconds);
             }
-            return compute_rusanov_flux(left, right(), normal, gas_);
+            return interior_flux_(left, right(), normal, gas_);
         };
         IntegratedFaceFlux flux;
+        const auto add_point = [&](const EulerNumericalFluxResult &value, const double weight, const Index point) {
+            flux.add(value, weight);
+            if (value.fallback_reason != EulerHllcFailure::None)
+            {
+                ++output.hllc_fallback_.count.at(static_cast<Index>(value.fallback_reason) - 1);
+                if (collect_hllc_fallback_points_)
+                    output.hllc_fallback_points_.push_back({face, point, value.fallback_reason});
+                if constexpr (Traced)
+                    trace->hllc_fallback_points_.push_back({face, point, value.fallback_reason});
+            }
+        };
         if constexpr (Linear)
         {
             const auto points{linear_->quadrature.face_points(face)};
@@ -428,11 +449,21 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
                             context += ", neighbor cell " + std::to_string(adjacency.neighbor);
                         return context;
                     })};
-                flux.add(point_flux, weight);
+                add_point(point_flux, weight, q);
             }
         }
         else
-            flux.add(numerical(field.state(adjacency.owner), [&] { return field.state(adjacency.neighbor); }), area);
+        {
+            try
+            {
+                add_point(numerical(field.state(adjacency.owner), [&] { return field.state(adjacency.neighbor); }),
+                          area, 0);
+            }
+            catch (const EulerHllcModelError &error)
+            {
+                throw EulerHllcModelError("Euler flux on face " + std::to_string(face) + ": " + error.what());
+            }
+        }
 
         if constexpr (Traced)
             trace->face_fluxes_[face] = {finite_value(flux.mass), finite_value(flux.momentum_x),

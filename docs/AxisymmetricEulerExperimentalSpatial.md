@@ -19,7 +19,7 @@ For each cell \(C\), the integrated rate is
 \(S_C^{MMS}\) is the existing caller-supplied integrated conservative
 rate. The residual, fluxes and spectral sums are integrated quantities.
 The experimental modes share the cell and face assembly with the
-constant mode. The latter uses one Rusanov or boundary evaluation per
+constant mode. The latter uses one numerical flux or boundary evaluation per
 nonzero-area face and does not allocate gradients or quadrature storage.
 Only the selected linear modes own a workspace of reconstruction
 coefficients, gradients, face samples and pressure-source samples.
@@ -27,7 +27,9 @@ Setup is mesh-dependent. Repeated assemblies reuse that storage.
 
 The owner normal comes from the oriented meridional edge vector
 divided by its length. At each face quadrature point, use the two
-reconstructed conservative traces in the unchanged Rusanov formula.
+reconstructed conservative traces in the selected numerical flux. The
+default is Rusanov. The transient solver also supports experimental
+[HLLC](EulerHllc.md) with an independently selected fallback policy.
 With a boundary, use the reconstructed owner trace and the existing
 boundary closure. The numerical flux and the wave speed are both
 integrated with the same weights. One signed flux integral is added
@@ -143,7 +145,8 @@ Source-point failures report the cell and sample. Targeted
 tests reject a negative reconstructed pressure at a source sample,
 a negative reconstructed face density with admissible source
 samples, and a nonfinite input mean. Optional slope limiting and
-conservative contraction act before flux evaluation. Pointwise admissibility does not imply
+conservative contraction act before flux evaluation. HLLC fallback
+requires admissible input traces. Pointwise admissibility does not imply
 admissibility of a subsequent time-integration stage.
 
 ## Frozen manufactured-solution evidence

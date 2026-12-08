@@ -106,6 +106,7 @@ SodErrors solve_level(const cfd::Index nx, const std::filesystem::path &root,
     std::array<long double, 4> integrated_rates{};
     double maximum_step_defect{}, maximum_radial_velocity{};
     cfd::EulerPositivityDiagnostics positivity;
+    cfd::EulerHllcDiagnostics fallback;
     double minimum_density{solver.diagnostics().minimum_density},
         minimum_pressure{solver.diagnostics().minimum_pressure};
     for (cfd::Index snapshot = 0; snapshot < times.size(); ++snapshot)
@@ -114,6 +115,7 @@ SodErrors solve_level(const cfd::Index nx, const std::filesystem::path &root,
         {
             const auto &result{solver.step(std::min(times[snapshot], solver.diagnostics().time + maximum_dt))};
             positivity.accumulate(result.positivity);
+            fallback.accumulate(result.hllc_fallback);
             minimum_density = std::min(minimum_density, result.minimum_density);
             minimum_pressure = std::min(minimum_pressure, result.minimum_pressure);
             const long double dt{result.time_step};
@@ -173,6 +175,13 @@ SodErrors solve_level(const cfd::Index nx, const std::filesystem::path &root,
     std::cout << "  max per-step balance defect=" << maximum_step_defect << " max|ur|=" << maximum_radial_velocity
               << "\n  global defects (mass,mx,mr,energy)=" << global_defects[0] << ',' << global_defects[1] << ','
               << global_defects[2] << ',' << global_defects[3] << "\n  ParaView: " << (directory / "sod.pvd") << '\n';
+    if (options.flux.method == cfd::EulerNumericalFlux::Hllc)
+    {
+        std::cout << "  HLLC fallback (wave fan, model pressure, star state, representation):";
+        for (const auto count : fallback.count)
+            std::cout << ' ' << count;
+        std::cout << '\n';
+    }
     if (maximum_step_defect > balance_tolerance)
         throw std::runtime_error("Sod per-step conservation verification failed.");
     for (const auto defect : global_defects)
@@ -193,12 +202,14 @@ int main(int argc, char **argv)
         if (positions.size() > 5)
             throw std::invalid_argument("Usage: cfd_axisymmetric_euler_sod [output_directory [constant|linear|parity "
                                         "[forward-euler|ssprk2 [short]]]] [--limiter none|nishikawa-r3] "
-                                        "[--limiter-bounds face|wls|vertex] [--positivity none|contraction]");
+                                        "[--limiter-bounds face|wls|vertex] [--positivity none|contraction] "
+                                        "[--flux rusanov|hllc] [--hllc-fallback reject|rusanov]");
         const std::filesystem::path output{positions.size() > 1 ? positions[1] : "euler_sod_results"};
         cfd::AxisymmetricEulerOptions options;
         const auto controls{cfd::verification::parse_euler_reconstruction(arguments.subspan(positions.size()))};
         options.limiter = controls.limiter;
         options.positivity = controls.positivity;
+        options.flux = controls.flux;
         options.collect_timings = options.positivity != cfd::EulerPositivity::None;
         using Spatial = cfd::EulerSpatialDiscretization;
         const std::string_view reconstruction{positions.size() > 2 ? positions[2] : "constant"};

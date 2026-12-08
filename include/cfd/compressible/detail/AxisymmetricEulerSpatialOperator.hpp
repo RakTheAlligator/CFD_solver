@@ -31,6 +31,12 @@ enum class EulerSpatialMode : std::uint8_t
     PolynomialParity
 };
 
+struct EulerHllcFallbackPoint
+{
+    Index face{}, point{};
+    EulerHllcFailure reason{EulerHllcFailure::None};
+};
+
 /// One evaluation of the spatial operator, independent of geometry and stage storage.
 class EulerSpatialAssembly
 {
@@ -66,6 +72,16 @@ class EulerSpatialAssembly
         return positivity_;
     }
 
+    [[nodiscard]] const EulerHllcDiagnostics &hllc_fallback() const noexcept
+    {
+        return hllc_fallback_;
+    }
+
+    [[nodiscard]] std::span<const EulerHllcFallbackPoint> hllc_fallback_points() const noexcept
+    {
+        return hllc_fallback_points_;
+    }
+
   private:
     ConservativeField residual_;
     std::vector<double> wave_sums_;
@@ -74,6 +90,8 @@ class EulerSpatialAssembly
     double mass_flow_in_{};
     double mass_flow_out_{};
     EulerPositivityDiagnostics positivity_;
+    EulerHllcDiagnostics hllc_fallback_;
+    std::vector<EulerHllcFallbackPoint> hllc_fallback_points_;
     friend class AxisymmetricEulerSpatialOperator;
 };
 
@@ -97,9 +115,15 @@ class EulerSpatialAssemblyTrace
         return cell_radial_sources_;
     }
 
+    [[nodiscard]] std::span<const EulerHllcFallbackPoint> hllc_fallback_points() const noexcept
+    {
+        return hllc_fallback_points_;
+    }
+
   private:
     std::vector<EulerIntegralQuantities> face_fluxes_;
     std::vector<double> cell_radial_sources_;
+    std::vector<EulerHllcFallbackPoint> hllc_fallback_points_;
     friend class AxisymmetricEulerSpatialOperator;
 };
 
@@ -116,7 +140,8 @@ class AxisymmetricEulerSpatialOperator
                                      EulerSpatialMode mode = EulerSpatialMode::Constant,
                                      EulerStencilExtent extent = EulerStencilExtent::Automatic,
                                      EulerReconstructionLimiterOptions limiter = {},
-                                     EulerPositivity positivity = EulerPositivity::None);
+                                     EulerPositivity positivity = EulerPositivity::None, EulerFluxOptions flux = {},
+                                     bool collect_hllc_fallback_points = false);
     AxisymmetricEulerSpatialOperator(const AxisymmetricEulerSpatialOperator &) = delete;
     AxisymmetricEulerSpatialOperator &operator=(const AxisymmetricEulerSpatialOperator &) = delete;
     AxisymmetricEulerSpatialOperator(AxisymmetricEulerSpatialOperator &&) noexcept;
@@ -220,5 +245,7 @@ class AxisymmetricEulerSpatialOperator
     std::vector<Index> characteristic_faces_;
     std::unique_ptr<LinearWorkspace> linear_;
     EulerPositivity positivity_;
+    EulerFluxKernel interior_flux_;
+    bool collect_hllc_fallback_points_;
 };
 } // namespace cfd::detail

@@ -180,7 +180,7 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Co
                                                  AxisymmetricEulerOptions options,
                                                  const std::span<const EulerIntegralQuantities> additional_cell_sources)
     : spatial_(mesh_ref, gas, std::move(boundary_conditions), options.spatial_mode, EulerStencilExtent::Automatic,
-               options.limiter, options.positivity),
+               options.limiter, options.positivity, options.flux, options.collect_hllc_fallback_points),
       options_(options), states_{ConservativeField{initial_state}, ConservativeField{mesh_ref.get().cell_count()}}
 {
     validate_options(options_);
@@ -283,6 +283,10 @@ const detail::EulerSpatialAssembly *AxisymmetricEulerSolver::assemble_candidate(
     {
         failure = std::string{context} + ": " + error.what();
     }
+    catch (const EulerHllcModelError &error)
+    {
+        failure = std::string{context} + ": " + error.what();
+    }
     catch (const EulerBoundaryCompatibilityError &error)
     {
         failure = std::string{context} + ": " + error.what();
@@ -332,6 +336,16 @@ EulerResidualEvaluation AxisymmetricEulerSolver::evaluate_steady_residual()
     return accepted_assembly().summarize_residual();
 }
 
+std::span<const detail::EulerHllcFallbackPoint> AxisymmetricEulerSolver::hllc_fallback_points(const Index stage) const
+{
+    const std::span<const detail::EulerHllcFallbackPoint> points{fallback_points_};
+    if (stage == 0)
+        return points.first(first_stage_fallback_count_);
+    if (stage == 1)
+        return points.subspan(first_stage_fallback_count_);
+    throw std::invalid_argument("Expected Euler stage 0 or 1.");
+}
+
 const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_time)
 {
     if (!std::isfinite(final_time) || final_time < result_.time)
@@ -348,6 +362,7 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
     const double assembly_before_trials{timings_.assembly_seconds};
     auto &candidate{states_.at(1 - current_)};
     const auto &accepted{accepted_assembly()};
+    const auto first_points{accepted.hllc_fallback_points()};
     const bool check_trial_assembly{alternate_assembly_.has_value()};
     std::string failure;
     for (Index attempt = 0; attempt < options_.maximum_step_attempts; ++attempt)
@@ -356,6 +371,8 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
             throw std::runtime_error("Euler time step cannot advance physical time. " + failure);
         StepRates rates{accepted.boundary_outflow(), accepted.radial_source()};
         auto positivity{accepted.positivity()};
+        auto hllc_fallback{accepted.hllc_fallback()};
+        trial_fallback_points_.assign(first_points.begin(), first_points.end());
         bool admissible{};
         if (first_stage_.has_value())
         {
@@ -375,6 +392,9 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
                     {
                         rates = midpoint_rates(rates, *second);
                         positivity.accumulate(second->positivity());
+                        hllc_fallback.accumulate(second->hllc_fallback());
+                        const auto points{second->hllc_fallback_points()};
+                        trial_fallback_points_.insert(trial_fallback_points_.end(), points.begin(), points.end());
                     }
                     else
                         failure.insert(0, "SSP-RK2 second-stage update: ");
@@ -407,8 +427,11 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
             next.balance_error = balance_error(result_.integrals, next.integrals, rates.outflow, rates.radial_source,
                                                additional_source_rate_, dt);
             next.positivity = positivity;
+            next.hllc_fallback = hllc_fallback;
             current_ = 1 - current_;
             result_ = next;
+            fallback_points_.swap(trial_fallback_points_);
+            first_stage_fallback_count_ = first_points.size();
             if (check_trial_assembly)
                 accepted_in_alternate_assembly_ = !accepted_in_alternate_assembly_;
             spatial_residual_ready_ = check_trial_assembly;

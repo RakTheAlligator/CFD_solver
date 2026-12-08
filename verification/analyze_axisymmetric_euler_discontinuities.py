@@ -137,8 +137,11 @@ def read_run(path):
                 rows.setdefault(float(row[1]), []).append(row)
             elif kind == "trace":
                 trace.setdefault(float(row[1]), {})[int(row[2])] = list(map(float, row[3:]))
-            elif kind in {"case", "run", "cost", "repair", "failed"}:
+            elif kind in {"case", "run", "cost", "repair", "failed", "flux", "hllc_fallback"}:
                 data[kind] = row[1:]
+            elif kind == "fallback_point":
+                counts = data.setdefault("fallback_point_counts", [0] * 4)
+                counts[int(row[5]) - 1] += 1
             elif kind == "balance":
                 data.setdefault(kind, []).append(row[2:])
             elif kind == "mass_viscosity":
@@ -146,6 +149,9 @@ def read_run(path):
     snapshots = [Snapshot.from_rows(t, vals, trace.get(t, {})) for t, vals in rows.items()]
     if "run" in data and len(snapshots[-1].states) != int(data["case"][6]):
         raise ValueError(f"{path}: incomplete final snapshot")
+    if "hllc_fallback" in data and data["flux"] == ["hllc", "rusanov"]:
+        if list(map(int, data["hllc_fallback"])) != data.get("fallback_point_counts", [0] * 4):
+            raise ValueError(f"{path}: HLLC fallback counts disagree with accepted-stage locations")
     return data, snapshots
 
 
@@ -303,6 +309,8 @@ def measure(data, snapshots, references, tables, name):
     minimum_internal = float(data["run"][7]) / (GAMMA - 1)
     tables["runs"].writerow((*key, *data["case"][6:], *data["run"], minimum_internal, min(internal), max_radial))
     tables["repairs"].writerow((*key, *data["repair"]))
+    if "hllc_fallback" in data:
+        tables["fallback"].writerow((*key, *data["flux"], *data["hllc_fallback"]))
     if "cost" in data:
         tables["costs"].writerow((*key, *data["cost"]))
         for component, balance in enumerate(data["balance"]):
@@ -344,6 +352,10 @@ def plot_profiles(folder, baseline):
 
     with (folder / "analysis-profiles.csv").open() as stream:
         rows = list(csv.DictReader(stream))
+    with (folder / "analysis-fallback.csv").open() as stream:
+        fluxes = {(r["fixture"], r["method"], r["nx"], r["mesh"], r["cap_divisor"]): r
+                  for r in csv.DictReader(stream)}
+    historical = []
     if baseline:
         with (baseline / "analysis-profiles.csv").open() as stream:
             historical = list(csv.DictReader(stream))
@@ -366,7 +378,12 @@ def plot_profiles(folder, baseline):
                 for method, color in zip("ABCD", ("#4169A1", "#877493", "#CB7236", "#308059"), strict=True):
                     r = [r for r in selected if r["method"] == method]
                     if r:
-                        label = f"Rusanov {method}" if baseline else method
+                        flux = fluxes.get((fixture, method, "100", "quad", "1"))
+                        label = method
+                        if flux:
+                            label = f"HLLC {method}" + (" + fallback" if flux["policy"] == "rusanov" else "")
+                        elif baseline:
+                            label = f"Rusanov {method}"
                         axis.step([float(a["x"]) for a in r], [float(a[field]) for a in r], where="mid",
                                   linewidth=1, color=color, label=label)
                 axis.set(xlabel="Axial coordinate", ylabel=field, xlim=(.22, .76))
@@ -404,6 +421,7 @@ def main():
         "norms": "region field L1 L2 Linf",
         "transverse": "region max_ur",
         "repairs": "cells faces sources roots theta",
+        "fallback": "flux policy wave_fan star_pressure star_state representation",
         "balances": "field max_step final",
         "costs": "assembly reconstruction r3 positivity boundary time_update",
         "waves": ("number type field exact_x x numerical_minus_exact width undershoot overshoot core_width "

@@ -220,7 +220,8 @@ void snapshot(const AxisymmetricEulerSolver &solver, const Mesh &mesh, const Axi
     std::cout << "snapshot_positivity," << time << ',' << corrected << ',' << redistributed << ','
               << check.invalid_face_traces << ',' << check.invalid_source_traces << ',' << check.root_searches << ','
               << check.minimum_coefficient << '\n';
-    axial_mass_viscosity(mesh, fit, rule, state, slopes, time);
+    if (options.flux.method == EulerNumericalFlux::Rusanov)
+        axial_mass_viscosity(mesh, fit, rule, state, slopes, time);
 }
 
 void advance(AxisymmetricEulerSolver &solver, const Mesh &mesh, const AxisymmetricEulerOptions &options,
@@ -229,6 +230,7 @@ void advance(AxisymmetricEulerSolver &solver, const Mesh &mesh, const Axisymmetr
     const auto inventory{components(solver.diagnostics().integrals)};
     std::array<long double, 4> integrated_rates{}, maximum_defect{};
     EulerPositivityDiagnostics repairs;
+    EulerHllcDiagnostics fallback;
     double min_dt{std::numeric_limits<double>::infinity()}, max_dt{}, min_rho{solver.diagnostics().minimum_density},
         min_pressure{solver.diagnostics().minimum_pressure};
     Index below_cap{}, next_snapshot{};
@@ -260,9 +262,19 @@ void advance(AxisymmetricEulerSolver &solver, const Mesh &mesh, const Axisymmetr
         integrated_rates[2] -= static_cast<long double>(dt) * step.radial_pressure_source_rate;
         const auto &p{step.positivity};
         repairs.accumulate(p);
+        fallback.accumulate(step.hllc_fallback);
         std::cout << "step," << step.time << ',' << dt << ',' << step.rejected_steps << ',' << step.minimum_density
                   << ',' << step.minimum_pressure << ',' << p.corrected_cells << ',' << p.invalid_face_traces << ','
                   << p.invalid_source_traces << ',' << p.root_searches << ',' << p.minimum_coefficient << '\n';
+        if (options.collect_hllc_fallback_points)
+            for (const auto stage : std::array<Index, 2>{0, 1})
+                for (const auto &point : solver.hllc_fallback_points(stage))
+                {
+                    const auto adjacent{mesh.face_adjacencies()[point.face]};
+                    std::cout << "fallback_point," << step.time << ',' << stage << ',' << point.face << ','
+                              << point.point << ',' << static_cast<int>(point.reason) << ',' << adjacent.owner << ','
+                              << adjacent.neighbor << '\n';
+                }
         if (step.time >= triggers.at(next_snapshot))
         {
             snapshot(solver, mesh, options);
@@ -279,6 +291,13 @@ void advance(AxisymmetricEulerSolver &solver, const Mesh &mesh, const Axisymmetr
     std::cout << "repair," << repairs.corrected_cells << ',' << repairs.invalid_face_traces << ','
               << repairs.invalid_source_traces << ',' << repairs.root_searches << ',' << repairs.minimum_coefficient
               << '\n';
+    if (options.flux.method == EulerNumericalFlux::Hllc)
+    {
+        std::cout << "hllc_fallback";
+        for (const auto count : fallback.count)
+            std::cout << ',' << count;
+        std::cout << '\n';
+    }
     for (Index k = 0; k < final.size(); ++k)
         std::cout << "balance," << k << ',' << maximum_defect[k] << ','
                   << (static_cast<long double>(final[k]) - inventory[k] + integrated_rates[k]) << '\n';
@@ -293,7 +312,7 @@ int main(const int argc, char **argv)
         if (positional_euler_arguments(args).size() != 7 || args.size() % 2 == 0)
             throw std::invalid_argument(
                 "Usage: cfd_axisymmetric_euler_discontinuities fixture A|B|C|D nx nr topology cap_divisor "
-                "[--snapshots matched]");
+                "[--flux rusanov|hllc] [--hllc-fallback reject|rusanov] [--snapshots matched]");
         const auto start{Clock::now()};
         const std::string_view name{args[1]};
         const auto data{problem(name)};
@@ -302,8 +321,9 @@ int main(const int argc, char **argv)
         for (Index i = 7; i < args.size(); i += 2)
             if (std::string_view{args[i]} == "--snapshots" && std::string_view{args[i + 1]} == "matched")
                 matched_snapshots = true;
-            else
+            else if (!parse_euler_flux_option(args[i], args[i + 1], options.flux))
                 throw std::invalid_argument("Unknown discontinuity study option.");
+        options.collect_hllc_fallback_points = options.flux.fallback == EulerHllcFallback::Rusanov;
         const auto nx{positive_index(args[3])}, nr{positive_index(args[4])}, divisor{positive_index(args[6])};
         const auto shape{topology(args[5])};
         if (nx > 400 || nr > 40 || divisor > 4 || (name == "radial" && shape != EulerTubeCells::Quad))
@@ -344,6 +364,8 @@ int main(const int argc, char **argv)
         std::cout << "case," << name << ',' << args[2] << ',' << nx << ',' << nr << ',' << args[5] << ',' << divisor
                   << ',' << mesh.cell_count() << ',' << mesh.face_count() << ',' << data.end << ',' << options.cfl
                   << ',' << cap << ',' << seconds(start) << '\n';
+        if (options.flux.method == EulerNumericalFlux::Hllc)
+            std::cout << "flux,hllc," << (options.collect_hllc_fallback_points ? "rusanov" : "reject") << '\n';
         try
         {
             advance(solver, mesh, options, data.end, cap, matched_snapshots);

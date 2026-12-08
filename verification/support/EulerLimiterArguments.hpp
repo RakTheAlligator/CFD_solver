@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
+#include "cfd/compressible/EulerFlux.hpp"
 #include "cfd/compressible/EulerPositivity.hpp"
 #include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
 
@@ -41,6 +42,7 @@ struct EulerReconstructionArguments
 {
     EulerReconstructionLimiterOptions limiter;
     EulerPositivity positivity{EulerPositivity::None};
+    EulerFluxOptions flux{};
 };
 
 inline detail::EulerSpatialMode parse_euler_spatial_mode(const std::string_view value)
@@ -55,6 +57,31 @@ inline detail::EulerSpatialMode parse_euler_spatial_mode(const std::string_view 
     throw std::invalid_argument("Expected constant, linear or parity Euler reconstruction.");
 }
 
+inline bool parse_euler_flux_option(const std::string_view key, const std::string_view value, EulerFluxOptions &flux)
+{
+    if (key == "--flux")
+    {
+        if (value == "rusanov")
+            flux.method = EulerNumericalFlux::Rusanov;
+        else if (value == "hllc")
+            flux.method = EulerNumericalFlux::Hllc;
+        else
+            throw std::invalid_argument("Unknown Euler flux: " + std::string{value});
+        return true;
+    }
+    if (key == "--hllc-fallback")
+    {
+        if (value == "reject")
+            flux.fallback = EulerHllcFallback::Reject;
+        else if (value == "rusanov")
+            flux.fallback = EulerHllcFallback::Rusanov;
+        else
+            throw std::invalid_argument("Unknown HLLC fallback: " + std::string{value});
+        return true;
+    }
+    return false;
+}
+
 template <typename Argument>
 EulerReconstructionArguments parse_euler_reconstruction(const std::span<Argument> arguments)
 {
@@ -66,6 +93,8 @@ EulerReconstructionArguments parse_euler_reconstruction(const std::span<Argument
     for (std::size_t i = 0; i < arguments.size(); i += 2)
     {
         const std::string_view key{arguments[i]}, value{arguments[i + 1]};
+        if (parse_euler_flux_option(key, value, result.flux))
+            continue;
         if (key == "--positivity")
         {
             if (value == "none")

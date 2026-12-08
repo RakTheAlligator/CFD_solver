@@ -32,12 +32,15 @@ struct AxisymmetricEulerOptions
     EulerSpatialDiscretization spatial_mode{EulerSpatialDiscretization::Constant};
     EulerReconstructionLimiterOptions limiter{};
     EulerPositivity positivity{EulerPositivity::None};
+    EulerFluxOptions flux{};
+    bool collect_hllc_fallback_points{false}; ///< Store face and quadrature IDs for the last accepted step.
 
     [[nodiscard]] bool uses_legacy_discretization() const noexcept
     {
         return time_integrator == EulerTimeIntegrator::ForwardEuler &&
                spatial_mode == EulerSpatialDiscretization::Constant && limiter.method == ReconstructionLimiter::None &&
-               positivity == EulerPositivity::None;
+               positivity == EulerPositivity::None && flux.method == EulerNumericalFlux::Rusanov &&
+               flux.fallback == EulerHllcFallback::Reject;
     }
 };
 
@@ -59,6 +62,7 @@ struct AxisymmetricEulerResult
     /// I_new - I_old + dt*(boundary_outflow - geometric_source - additional_source).
     EulerIntegralQuantities balance_error;
     EulerPositivityDiagnostics positivity; ///< Spatial evaluations used to advance the last accepted step.
+    EulerHllcDiagnostics hllc_fallback;    ///< Same advancing-stage scope as positivity.
     bool operator==(const AxisymmetricEulerResult &) const = default;
 };
 
@@ -137,6 +141,10 @@ class AxisymmetricEulerSolver
         return timings_;
     }
 
+    /// Points from the last accepted step, separated by advancing stage (zero or one).
+    /// Empty when collection is disabled. A successful step or move invalidates the view.
+    [[nodiscard]] std::span<const detail::EulerHllcFallbackPoint> hllc_fallback_points(Index stage) const;
+
     /// Domain sum of the time-independent additional rates, excluding radial pressure.
     [[nodiscard]] EulerIntegralQuantities additional_source_rate() const noexcept
     {
@@ -163,7 +171,7 @@ class AxisymmetricEulerSolver
     /// committing. SSP-RK2 checks the CFL bound at its second evaluation state.
     /// With contraction enabled, both Euler updates inside SSP-RK2 must be
     /// admissible before the final convex average is checked.
-    /// Candidate admissibility and typed reference/boundary failures halve dt. Failures
+    /// Candidate admissibility and typed reference/boundary/HLLC model failures halve dt. Failures
     /// on the already accepted state, and other assembly errors, propagate.
     /// On failure the last accepted state/time are preserved; rejected-step counts
     /// include all tested invalid candidates. Diagnostics describe accepted steps.
@@ -190,6 +198,8 @@ class AxisymmetricEulerSolver
     bool accepted_in_alternate_assembly_{};
     Index current_{};
     AxisymmetricEulerResult result_;
+    std::vector<detail::EulerHllcFallbackPoint> fallback_points_, trial_fallback_points_;
+    Index first_stage_fallback_count_{};
     bool spatial_residual_ready_{};
     std::optional<double> assembled_time_step_; ///< Valid only for the current accepted state and steady BCs.
     AxisymmetricEulerTimings timings_;

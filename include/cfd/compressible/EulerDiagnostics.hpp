@@ -1,9 +1,25 @@
 #pragma once
 
+#include "cfd/mesh/Types.hpp"
+
 #include <array>
 
 namespace cfd
 {
+/// Rusanov fallback counts by HLLC failure reason in enum order (excluding None).
+struct EulerHllcDiagnostics
+{
+    std::array<Index, 4> count{};
+
+    void accumulate(const EulerHllcDiagnostics &other) noexcept
+    {
+        for (Index reason = 0; reason < count.size(); ++reason)
+            count[reason] += other.count[reason];
+    }
+
+    bool operator==(const EulerHllcDiagnostics &) const = default;
+};
+
 struct AxisymmetricEulerTimings
 {
     double assembly_seconds{};       ///< Source, face fluxes, BCs and CFL; includes explicit residual preparation.

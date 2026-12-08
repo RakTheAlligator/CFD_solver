@@ -194,16 +194,19 @@ void test_axial_pressure_balance()
             // momentum and varying density make pressure rational in x.
             field.set_state(cell, {1 + .8 * x, .15 + .9 * x, 0, 3 + .2 * x});
         }
-        for (const auto mode : {EulerSpatialMode::Linear, EulerSpatialMode::PolynomialParity})
-        {
-            AxisymmetricEulerSpatialOperator op{mesh, gas, conditions(axis), mode};
-            EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
-            op.assemble_traced(field, trace);
-            for (Index cell = 0; cell < field.size(); ++cell)
-                require_near(op.residual().momentum_r()[cell] / op.geometry().cell_volumes()[cell], 0, tolerance,
-                             "Axially varying nonlinear pressure must have zero transverse rate");
-            check_balance(op, trace);
-        }
+        for (const auto flux : {EulerNumericalFlux::Rusanov, EulerNumericalFlux::Hllc})
+            for (const auto mode : {EulerSpatialMode::Linear, EulerSpatialMode::PolynomialParity})
+            {
+                AxisymmetricEulerSpatialOperator op{
+                    mesh,  gas, conditions(axis), mode, EulerStencilExtent::Automatic, {}, EulerPositivity::None,
+                    {flux}};
+                EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
+                op.assemble_traced(field, trace);
+                for (Index cell = 0; cell < field.size(); ++cell)
+                    require_near(op.residual().momentum_r()[cell] / op.geometry().cell_volumes()[cell], 0, tolerance,
+                                 "Axially varying nonlinear pressure must have zero transverse rate");
+                check_balance(op, trace);
+            }
     }
 }
 
@@ -225,17 +228,20 @@ void test_uniform_and_boundaries()
             const auto built{build_mesh(tube(topology, axis))};
             const auto &mesh{built.mesh};
             EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
-            for (const auto mode : modes)
-            {
-                AxisymmetricEulerSpatialOperator op{mesh, gas, conditions(axis), mode};
-                for (const double u : {0.0, .4})
+            for (const auto flux : {EulerNumericalFlux::Rusanov, EulerNumericalFlux::Hllc})
+                for (const auto mode : modes)
                 {
-                    const ConservativeField field{mesh.cell_count(), gas.to_conservative({1, u, 0, 1})};
-                    op.assemble_traced(field, trace);
-                    require_uniform(op);
-                    check_balance(op, trace);
+                    AxisymmetricEulerSpatialOperator op{
+                        mesh,  gas, conditions(axis), mode, EulerStencilExtent::Automatic, {}, EulerPositivity::None,
+                        {flux}};
+                    for (const double u : {0.0, .4})
+                    {
+                        const ConservativeField field{mesh.cell_count(), gas.to_conservative({1, u, 0, 1})};
+                        op.assemble_traced(field, trace);
+                        require_uniform(op);
+                        check_balance(op, trace);
+                    }
                 }
-            }
         }
     }
 
@@ -596,7 +602,7 @@ void test_polynomial_parity(const EulerStencilExtent extent)
         "Insufficient independent", "Parity stencils must reject rank deficiency");
 }
 
-void test_axis_corner_perturbation()
+void test_axis_corner_perturbation(const EulerNumericalFlux flux)
 {
     const CaloricallyPerfectGas gas{gamma, 1};
     constexpr Index n{8}, steps{96};
@@ -625,7 +631,8 @@ void test_axis_corner_perturbation()
                                         .maximum_step_attempts = 1,
                                         .maximum_steps = steps,
                                         .time_integrator = EulerTimeIntegrator::SspRk2,
-                                        .spatial_mode = EulerSpatialDiscretization::PolynomialParity}};
+                                        .spatial_mode = EulerSpatialDiscretization::PolynomialParity,
+                                        .flux = {flux}}};
         for (Index step = 1; step <= steps; ++step)
         {
             const auto &result{solver.step(step * dt)};
@@ -635,6 +642,79 @@ void test_axis_corner_perturbation()
         const auto radial_max{std::ranges::max(solver.state().momentum_r() | std::views::transform(absolute))};
         require(radial_max < amplitude, "A small regular perturbation must disperse on the corrected axis stencils");
     }
+}
+
+void test_hllc_fallback_on_shared_faces()
+{
+    const CaloricallyPerfectGas gas{gamma, 1};
+    constexpr Index nx{4}, nr{2};
+    const auto built{build_mesh(make_euler_tube(nx, nr))};
+    const auto &mesh{built.mesh};
+    const auto left{gas.to_conservative({1, -2.5, 0, .4})};
+    const auto right{gas.to_conservative({1, 2.5, 0, .4})};
+    ConservativeField field{mesh.cell_count()};
+    for (Index cell = 0; cell < field.size(); ++cell)
+        field.set_state(cell, mesh.cell_centers()[cell].x < .5 ? left : right);
+    auto options{AxisymmetricEulerOptions{.time_integrator = EulerTimeIntegrator::SspRk2,
+                                          .flux = {EulerNumericalFlux::Hllc, EulerHllcFallback::Reject}}};
+    AxisymmetricEulerSolver strict{mesh, field, gas, conditions(true), options};
+    require_throws_with_message<EulerHllcModelError>([&] { (void)strict.step(.001); }, "model star pressure",
+                                                     "An unusable current-state model must fail before retry.");
+    require(strict.diagnostics().time == 0 && strict.diagnostics().rejected_steps == 0,
+            "Failure on the accepted state must preserve the state and skip retries.");
+    options.flux.fallback = EulerHllcFallback::Rusanov;
+    options.collect_hllc_fallback_points = true;
+    AxisymmetricEulerSolver rescued{mesh, field, gas, conditions(true), options};
+    const auto &result{rescued.step(.001)};
+    const auto first{rescued.hllc_fallback_points(0)}, second{rescued.hllc_fallback_points(1)};
+    require(first.size() == nr, "There must be one fallback per diaphragm face in the constant first stage.");
+    require(result.hllc_fallback.count[1] == first.size() + second.size(),
+            "Accepted counters must agree with the advancing-stage locations.");
+    for (const auto &point : first)
+    {
+        require(point.reason == EulerHllcFailure::StarPressure && point.point == 0,
+                "Unexpected constant-mode fallback point.");
+        require(!mesh.face_adjacencies()[point.face].is_boundary(), "Fallback must use a shared interior face.");
+    }
+    for (const auto residual : values(result.balance_error))
+        require_near(static_cast<double>(residual), 0, tolerance, "Fallback must preserve the shared flux balance.");
+}
+
+void test_hllc_rejects_an_unusable_rk_stage()
+{
+    const CaloricallyPerfectGas gas{gamma, 1};
+    const auto built{build_mesh(make_euler_tube(4, 2))};
+    const auto &mesh{built.mesh};
+    const AxisymmetricGeometry geometry{mesh};
+    const auto rest{gas.to_conservative({1, 0, 0, .4})};
+    const ConservativeField field{mesh.cell_count(), rest};
+    constexpr double dt{.001}, speed{2.5};
+    std::vector<EulerIntegralQuantities> sources(field.size());
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        const double scale{geometry.cell_volumes()[cell] / dt};
+        const double direction{mesh.cell_centers()[cell].x < .5 ? -1. : 1.};
+        sources[cell] = {0, direction * speed * scale, 0, .5 * speed * speed * scale};
+    }
+    // At dt, the first update creates the admissible opposing streams of
+    // the double rarefaction. Their HLLC model fails in the second assembly.
+    AxisymmetricEulerOptions options{
+        .maximum_step_attempts = 1, .time_integrator = EulerTimeIntegrator::SspRk2, .flux = {EulerNumericalFlux::Hllc}};
+    AxisymmetricEulerSolver strict{mesh, field, gas, conditions(true), options, sources};
+    auto expected{strict.diagnostics()};
+    expected.rejected_steps = 1;
+    require_throws_with_message<std::runtime_error>([&] { (void)strict.step(dt); }, "SSP-RK2 second-stage assembly",
+                                                    "HLLC model failure must reject the entire RK trial.");
+    require(strict.diagnostics() == expected, "A rejected HLLC trial changed accepted diagnostics.");
+    for (Index cell = 0; cell < field.size(); ++cell)
+        require(values(strict.state().state(cell)) == values(rest), "A rejected HLLC trial modified the state.");
+    options.maximum_step_attempts = 8;
+    AxisymmetricEulerSolver retry{mesh, field, gas, conditions(true), options, sources};
+    const auto &result{retry.step(dt)};
+    require(result.time > 0 && result.time < dt && result.rejected_steps > 0 && result.accepted_steps == 1,
+            "The same trial must recover with a reduced global step.");
+    for (const auto residual : values(result.balance_error))
+        require_near(static_cast<double>(residual), 0, tolerance, "The accepted retry must close its source budget.");
 }
 
 } // namespace
@@ -653,8 +733,13 @@ int main()
                               [] { test_polynomial_parity(EulerStencilExtent::Automatic); })};
     const int wide{run_test("Conservative polynomial parity with two rings",
                             [] { test_polynomial_parity(EulerStencilExtent::TwoRings); })};
-    const int corner{run_test("Axis-corner regular perturbation", test_axis_corner_perturbation)};
+    const int corner{run_test("Rusanov and HLLC with a local regular corner perturbation", [] {
+        for (const auto flux : {EulerNumericalFlux::Rusanov, EulerNumericalFlux::Hllc})
+            test_axis_corner_perturbation(flux);
+    })};
+    const int fallback{run_test("HLLC accepted-stage fallback on shared faces", test_hllc_fallback_on_shared_faces)};
+    const int rejected{run_test("HLLC rejects and retries an SSP-RK2 trial", test_hllc_rejects_an_unusable_rk_stage)};
     return cfd::test::finish_tests(quadrature + axial_balance + uniform + affine + axis + convergence + parity + wide +
-                                       corner,
+                                       corner + fallback + rejected,
                                    "Axisymmetric Euler spatial operator");
 }

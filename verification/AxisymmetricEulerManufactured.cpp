@@ -407,7 +407,8 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
          .time_integrator = rk2 ? EulerTimeIntegrator::SspRk2 : EulerTimeIntegrator::ForwardEuler,
          .spatial_mode = reconstruction,
          .limiter = controls.limiter,
-         .positivity = controls.positivity},
+         .positivity = controls.positivity,
+         .flux = controls.flux},
         ref.sources};
     const auto production_source{components(solver.additional_source_rate())};
     for (Index n = 0; n < equations.size(); ++n)
@@ -418,6 +419,7 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
     double minimum_density{solver.diagnostics().minimum_density},
         minimum_pressure{solver.diagnostics().minimum_pressure};
     EulerPositivityDiagnostics positivity;
+    EulerHllcDiagnostics fallback;
     const double setup_seconds{seconds(setup_start)};
     const auto advance_start{Clock::now()};
     if (corner_history)
@@ -434,6 +436,7 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
         minimum_density = std::min(minimum_density, result.minimum_density);
         minimum_pressure = std::min(minimum_pressure, result.minimum_pressure);
         positivity.accumulate(result.positivity);
+        fallback.accumulate(result.hllc_fallback);
         const auto outflow{components(result.boundary_outflow_rate)}, defect{components(result.balance_error)};
         for (Index n = 0; n < equations.size(); ++n)
         {
@@ -474,6 +477,13 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
                       << positivity.corrected_cells << ',' << positivity.invalid_face_traces << ','
                       << positivity.invalid_source_traces << ',' << positivity.root_searches << ','
                       << positivity.minimum_coefficient << '\n';
+    }
+    if (controls.flux.method == EulerNumericalFlux::Hllc)
+    {
+        std::cout << "hllc_fallback," << nx << ',' << steps;
+        for (const auto count : fallback.count)
+            std::cout << ',' << count;
+        std::cout << '\n';
     }
     return accepted;
 }
@@ -713,7 +723,8 @@ int main(const int argc, char **argv)
                                         "[frozen|spatial|exact-boundary|ssprk2|ssprk2-axis|corner-history|"
                                         "corner-parity|corner-corrected|corner-wide|corner-linear|corner-point|"
                                         "corner-fixed|limiter-frozen]]]]] [--limiter none|nishikawa-r3] "
-                                        "[--limiter-bounds face|wls|vertex] [--positivity none|contraction]");
+                                        "[--limiter-bounds face|wls|vertex] [--positivity none|contraction] "
+                                        "[--flux rusanov|hllc] [--hllc-fallback reject|rusanov]");
         const bool axis{std::string_view{args[1]} == "axis"};
         const Index maximum{args.size() >= 3 ? parse_level(args[2]) : levels.back()};
         const std::string_view topology_name{args.size() >= 4 ? args[3] : "quad"};
@@ -739,6 +750,10 @@ int main(const int argc, char **argv)
         if (controls.positivity != EulerPositivity::None && mode != "ssprk2" && mode != "ssprk2-axis" &&
             mode != "corner-history")
             throw std::invalid_argument("MMS positivity requires an evolving reconstructed mode.");
+        (void)select_euler_flux(controls.flux);
+        if (controls.flux.method == EulerNumericalFlux::Hllc && mode != "ssprk2" && mode != "ssprk2-axis" &&
+            mode != "corner-history")
+            throw std::invalid_argument("HLLC requires an evolving MMS mode; the frozen decomposition is for Rusanov.");
         if (corner && (!axis || minimum < 16 || maximum > 32))
             throw std::invalid_argument("Corner probes require a tube at N=16 or N=32.");
         if (mode == "exact-boundary" && (axis || topology != EulerTubeCells::Quad))
@@ -757,6 +772,9 @@ int main(const int argc, char **argv)
                       << euler_limiter_bounds_name(limiter.bounds) << '\n';
         if (controls.positivity != EulerPositivity::None)
             std::cout << "positivity,contraction\n";
+        if (controls.flux.method == EulerNumericalFlux::Hllc)
+            std::cout << "flux,hllc," << (controls.flux.fallback == EulerHllcFallback::Reject ? "reject" : "rusanov")
+                      << '\n';
         RegionalNorms previous{};
         Index old_nx{};
         for (const Index nx : levels)
