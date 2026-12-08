@@ -186,8 +186,7 @@ void diagonal_bounds()
         require(face.count[0] == 0 && face.count[2] > 0 && source.count[2] > 0,
                 "Both point families see sufficient support for some affine slopes");
         if (policy == EulerLimiterBounds::VertexNeighbors)
-            require(face.count[2] == 8 && source.count[2] == rule.source_points(interior).size() &&
-                        r.coefficient[0] == 1,
+            require(face.count[2] == 8 && source.count[2] == 4 && r.coefficient[0] == 1,
                     "Real diagonal neighbors saturate the interior affine slopes");
         else
             require(face.count[1] > 0 && r.coefficient[0] < .95,

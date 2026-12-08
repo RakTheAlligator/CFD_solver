@@ -5,6 +5,7 @@
 #include "cfd/geometry/AxisymmetricReconstructionGeometry.hpp"
 #include "cfd/mesh/Mesh.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
@@ -18,6 +19,28 @@ namespace
 Point2 interpolate(const Point2 a, const Point2 b, const double s)
 {
     return {std::lerp(a.x, b.x, s), std::lerp(a.y, b.y, s)};
+}
+
+bool append_rectangular_source(std::vector<WeightedEulerPoint> &points, const Mesh &mesh,
+                               const std::span<const Index> nodes, const double gauss_offset)
+{
+    const auto a{mesh.nodes()[nodes[0]]}, b{mesh.nodes()[nodes[1]]}, c{mesh.nodes()[nodes[2]]},
+        d{mesh.nodes()[nodes[3]]};
+    // Product bounds in x and r give source abscissae shared by both radial faces.
+    const bool axial_first{a.y == b.y && c.y == d.y && a.x == d.x && b.x == c.x};
+    const bool radial_first{a.x == b.x && c.x == d.x && a.y == d.y && b.y == c.y};
+    if (!axial_first && !radial_first)
+        return false;
+    const auto [x_min, x_max]{std::minmax(a.x, c.x)};
+    const auto [r_min, r_max]{std::minmax(a.y, c.y)};
+    const auto dx{static_cast<long double>(x_max) - x_min}, dr{static_cast<long double>(r_max) - r_min};
+    const double weight{finite_value(std::numbers::pi_v<long double> * dx * dr / 2)};
+    if (!(weight > 0))
+        throw std::runtime_error("Euler rectangular pressure-source quadrature has zero weight.");
+    for (const double s : {.5 - gauss_offset, .5 + gauss_offset})
+        for (const double t : {.5 - gauss_offset, .5 + gauss_offset})
+            points.push_back({{std::lerp(x_min, x_max, s), std::lerp(r_min, r_max, t)}, weight});
+    return true;
 }
 
 void append_source_triangle(std::vector<WeightedEulerPoint> &points, const Point2 a, const Point2 b, const Point2 c,
@@ -77,9 +100,14 @@ AxisymmetricEulerQuadrature::AxisymmetricEulerQuadrature(const AxisymmetricGeome
     for (Index cell = 0; cell < mesh.cell_count(); ++cell)
     {
         const auto nodes{mesh.cell_nodes().subspan(offsets[cell], offsets[cell + 1] - offsets[cell])};
-        const auto a{mesh.nodes()[nodes.front()]};
-        for (Index i = 1; i + 1 < nodes.size(); ++i)
-            append_source_triangle(source_points_, a, mesh.nodes()[nodes[i]], mesh.nodes()[nodes[i + 1]], cell);
+        const bool product{rule == EulerFaceRule::GaussTwoPoint && nodes.size() == 4 &&
+                           append_rectangular_source(source_points_, mesh, nodes, gauss_offset)};
+        if (!product)
+        {
+            const auto a{mesh.nodes()[nodes.front()]};
+            for (Index i = 1; i + 1 < nodes.size(); ++i)
+                append_source_triangle(source_points_, a, mesh.nodes()[nodes[i]], mesh.nodes()[nodes[i + 1]], cell);
+        }
         source_offsets_.push_back(source_points_.size());
     }
 }

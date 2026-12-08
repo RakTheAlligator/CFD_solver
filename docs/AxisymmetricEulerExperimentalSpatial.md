@@ -58,11 +58,18 @@ comparison uses the area and weighted surface centroid of the
 same geometry. It integrates affine flux densities exactly.
 
 The geometric source is \(G_C^h=2\pi\int_C p(U^{rec})\,dA\).
-Integrate on each triangle of the cell's convex fan, with the
+For two-point face quadrature on rectangles aligned with the
+axial and radial coordinates, the source uses a two-by-two
+Gauss product. The common axial abscissae preserve the discrete
+radial pressure balance for axially varying, radially invariant
+traces. The [pressure quadrature qualification](EulerPressureQuadratureAndR3Frontiers.md)
+gives the derivation and the scope of this property. On other
+cells and in the one-point face comparison, integrate on each
+triangle of the cell's convex fan, with the
 three permutations of barycentric coordinates
 \((2/3,1/6,1/6)\) and equal weights \(2\pi A_T/3\).
-This positive rule is exact for planar polynomials of degree two.
-It is exact for constant and affine representable pressures;
+Both rules have positive weights and are exact for planar polynomials of degree two.
+This includes constant and affine representable pressures;
 pressure from a general linear conservative state is nonlinear.
 The weight \(r\) belongs to the conservative volume means and
 the face integration. The pressure source uses planar weights

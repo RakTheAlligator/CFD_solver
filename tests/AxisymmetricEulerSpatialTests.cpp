@@ -172,6 +172,41 @@ void test_quadrature()
     }
 }
 
+void test_axial_pressure_balance()
+{
+    const CaloricallyPerfectGas gas{gamma, 1};
+    for (const bool axis : {false, true})
+    {
+        auto raw{tube(EulerTubeCells::Quad, axis)};
+        if (axis)
+            for (Index first = 0; first < raw.cell_nodes.size(); first += 4)
+            {
+                const auto nodes{std::span{raw.cell_nodes}.subspan(first, 4)};
+                std::ranges::rotate(nodes, std::ranges::next(nodes.begin()));
+            }
+        const auto built{build_mesh(std::move(raw))};
+        const auto &mesh{built.mesh};
+        ConservativeField field{mesh.cell_count()};
+        for (Index cell = 0; cell < field.size(); ++cell)
+        {
+            const auto x{mesh.cell_centers()[cell].x};
+            // These are exact means for each rectangular cell. Nonzero axial
+            // momentum and varying density make pressure rational in x.
+            field.set_state(cell, {1 + .8 * x, .15 + .9 * x, 0, 3 + .2 * x});
+        }
+        for (const auto mode : {EulerSpatialMode::Linear, EulerSpatialMode::PolynomialParity})
+        {
+            AxisymmetricEulerSpatialOperator op{mesh, gas, conditions(axis), mode};
+            EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
+            op.assemble_traced(field, trace);
+            for (Index cell = 0; cell < field.size(); ++cell)
+                require_near(op.residual().momentum_r()[cell] / op.geometry().cell_volumes()[cell], 0, tolerance,
+                             "Axially varying nonlinear pressure must have zero transverse rate");
+            check_balance(op, trace);
+        }
+    }
+}
+
 void require_uniform(const AxisymmetricEulerSpatialOperator &op)
 {
     for (Index cell = 0; cell < op.residual().size(); ++cell)
@@ -608,6 +643,7 @@ int main()
 {
     using cfd::test::run_test;
     const int quadrature{run_test("Independent flux and source quadrature moments", test_quadrature)};
+    const int axial_balance{run_test("Radial balance with nonpolynomial axial pressure", test_axial_pressure_balance)};
     const int uniform{run_test("Uniform residual, balances and Euler boundaries", test_uniform_and_boundaries)};
     const int affine{
         run_test("Affine pressure source and unchanged default path", test_affine_source_and_default_path)};
@@ -617,8 +653,8 @@ int main()
                               [] { test_polynomial_parity(EulerStencilExtent::Automatic); })};
     const int wide{run_test("Conservative polynomial parity with two rings",
                             [] { test_polynomial_parity(EulerStencilExtent::TwoRings); })};
-    const int corner{
-        run_test("Uniform axial flow with a local regular corner perturbation", test_axis_corner_perturbation)};
-    return cfd::test::finish_tests(quadrature + uniform + affine + axis + convergence + parity + wide + corner,
+    const int corner{run_test("Axis-corner regular perturbation", test_axis_corner_perturbation)};
+    return cfd::test::finish_tests(quadrature + axial_balance + uniform + affine + axis + convergence + parity + wide +
+                                       corner,
                                    "Axisymmetric Euler spatial operator");
 }

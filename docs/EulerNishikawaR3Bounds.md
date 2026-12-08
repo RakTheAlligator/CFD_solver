@@ -2,6 +2,7 @@
 
 This note qualifies the construction of bounds for the opt-in R3 limiter. [EulerNishikawaR3.md](EulerNishikawaR3.md) defines the scalar function, conservative application, and reference face-neighbor results. The three neighborhoods use the same scalar function, quadrature points, increments, and conservative contraction.
 
+The results here use the historical six-point source rule on QUAD. The [pressure quadrature and boundary follow-up](EulerPressureQuadratureAndR3Frontiers.md) incorporates the compatible rectangular rule and measures boundary forcing in short limited evolutions.
 
 ## Analytic check on square cells
 

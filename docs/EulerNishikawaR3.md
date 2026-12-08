@@ -4,6 +4,7 @@ R3 is an opt-in slope limiter. The production default is unlimited constant reco
 
 The [bounds qualification](EulerNishikawaR3Bounds.md) compares the original face envelope with the complete WLS support and the vertex envelope. It explains the current default vertex policy and records the follow-up Sod experiment. The scientific series on this page use face neighbors explicitly.
 
+Those series predate the [compatible rectangular pressure rule](EulerPressureQuadratureAndR3Frontiers.md), which now restores radial invariance on the short Sod tube in the native executable.
 
 ## Published function and regularization
 
