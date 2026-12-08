@@ -31,11 +31,13 @@ struct AxisymmetricEulerOptions
     EulerTimeIntegrator time_integrator{EulerTimeIntegrator::ForwardEuler};
     EulerSpatialDiscretization spatial_mode{EulerSpatialDiscretization::Constant};
     EulerReconstructionLimiterOptions limiter{};
+    EulerPositivity positivity{EulerPositivity::None};
 
     [[nodiscard]] bool uses_legacy_discretization() const noexcept
     {
         return time_integrator == EulerTimeIntegrator::ForwardEuler &&
-               spatial_mode == EulerSpatialDiscretization::Constant && limiter.method == ReconstructionLimiter::None;
+               spatial_mode == EulerSpatialDiscretization::Constant && limiter.method == ReconstructionLimiter::None &&
+               positivity == EulerPositivity::None;
     }
 };
 
@@ -56,6 +58,7 @@ struct AxisymmetricEulerResult
     double radial_pressure_source_rate{};          ///< Last accepted step's stage-weighted mean.
     /// I_new - I_old + dt*(boundary_outflow - geometric_source - additional_source).
     EulerIntegralQuantities balance_error;
+    EulerPositivityDiagnostics positivity; ///< Spatial evaluations used to advance the last accepted step.
     bool operator==(const AxisymmetricEulerResult &) const = default;
 };
 
@@ -158,7 +161,9 @@ class AxisymmetricEulerSolver
     /// theorem. Inadmissible candidates halve dt, with a bounded attempt count.
     /// Experimental schemes also check the candidate spatial assembly before
     /// committing. SSP-RK2 checks the CFL bound at its second evaluation state.
-    /// Candidate admissibility and typed boundary failures halve dt. Failures
+    /// With contraction enabled, both Euler updates inside SSP-RK2 must be
+    /// admissible before the final convex average is checked.
+    /// Candidate admissibility and typed reference/boundary failures halve dt. Failures
     /// on the already accepted state, and other assembly errors, propagate.
     /// On failure the last accepted state/time are preserved; rejected-step counts
     /// include all tested invalid candidates. Diagnostics describe accepted steps.

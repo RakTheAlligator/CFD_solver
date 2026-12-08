@@ -406,7 +406,8 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
          .maximum_rejected_steps = 1,
          .time_integrator = rk2 ? EulerTimeIntegrator::SspRk2 : EulerTimeIntegrator::ForwardEuler,
          .spatial_mode = reconstruction,
-         .limiter = controls.limiter},
+         .limiter = controls.limiter,
+         .positivity = controls.positivity},
         ref.sources};
     const auto production_source{components(solver.additional_source_rate())};
     for (Index n = 0; n < equations.size(); ++n)
@@ -416,6 +417,7 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
     MmsComponents outflow_integral{}, geometric_integral{}, max_step_defect{};
     double minimum_density{solver.diagnostics().minimum_density},
         minimum_pressure{solver.diagnostics().minimum_pressure};
+    EulerPositivityDiagnostics positivity;
     const double setup_seconds{seconds(setup_start)};
     const auto advance_start{Clock::now()};
     if (corner_history)
@@ -431,6 +433,7 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
             throw std::runtime_error("MMS did not accept exactly the requested fixed step.");
         minimum_density = std::min(minimum_density, result.minimum_density);
         minimum_pressure = std::min(minimum_pressure, result.minimum_pressure);
+        positivity.accumulate(result.positivity);
         const auto outflow{components(result.boundary_outflow_rate)}, defect{components(result.balance_error)};
         for (Index n = 0; n < equations.size(); ++n)
         {
@@ -466,6 +469,11 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
                   << '\n';
         if (controls.limiter.method != ReconstructionLimiter::None)
             std::cout << "limiter_cost," << nx << ',' << steps << ',' << cost.limiting_seconds << '\n';
+        if (controls.positivity != EulerPositivity::None)
+            std::cout << "positivity_cost," << nx << ',' << steps << ',' << cost.positivity_seconds << ','
+                      << positivity.corrected_cells << ',' << positivity.invalid_face_traces << ','
+                      << positivity.invalid_source_traces << ',' << positivity.root_searches << ','
+                      << positivity.minimum_coefficient << '\n';
     }
     return accepted;
 }
@@ -705,7 +713,7 @@ int main(const int argc, char **argv)
                                         "[frozen|spatial|exact-boundary|ssprk2|ssprk2-axis|corner-history|"
                                         "corner-parity|corner-corrected|corner-wide|corner-linear|corner-point|"
                                         "corner-fixed|limiter-frozen]]]]] [--limiter none|nishikawa-r3] "
-                                        "[--limiter-bounds face|wls|vertex]");
+                                        "[--limiter-bounds face|wls|vertex] [--positivity none|contraction]");
         const bool axis{std::string_view{args[1]} == "axis"};
         const Index maximum{args.size() >= 3 ? parse_level(args[2]) : levels.back()};
         const std::string_view topology_name{args.size() >= 4 ? args[3] : "quad"};
@@ -728,6 +736,9 @@ int main(const int argc, char **argv)
         if (limiter.method != ReconstructionLimiter::None && mode != "ssprk2" && mode != "ssprk2-axis" &&
             mode != "limiter-frozen" && mode != "corner-history")
             throw std::invalid_argument("This MMS mode does not support a reconstruction limiter.");
+        if (controls.positivity != EulerPositivity::None && mode != "ssprk2" && mode != "ssprk2-axis" &&
+            mode != "corner-history")
+            throw std::invalid_argument("MMS positivity requires an evolving reconstructed mode.");
         if (corner && (!axis || minimum < 16 || maximum > 32))
             throw std::invalid_argument("Corner probes require a tube at N=16 or N=32.");
         if (mode == "exact-boundary" && (axis || topology != EulerTubeCells::Quad))
@@ -744,6 +755,8 @@ int main(const int argc, char **argv)
             std::cout << "limiter,nishikawa-r3," << limiter.regularization << ',' << limiter.reference_length << ','
                       << limiter.reference_density << ',' << limiter.reference_speed << ','
                       << euler_limiter_bounds_name(limiter.bounds) << '\n';
+        if (controls.positivity != EulerPositivity::None)
+            std::cout << "positivity,contraction\n";
         RegionalNorms previous{};
         Index old_nx{};
         for (const Index nx : levels)

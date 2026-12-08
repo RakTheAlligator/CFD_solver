@@ -160,6 +160,7 @@ add_library(
     src/compressible/AxisymmetricEulerQuadrature.cpp
     src/compressible/AxisymmetricEulerReconstruction.cpp
     src/compressible/AxisymmetricEulerLimiter.cpp
+    src/compressible/AxisymmetricEulerPositivity.cpp
     src/compressible/AxisymmetricEulerSpatialOperator.cpp
     src/compressible/AxisymmetricEulerSolver.cpp
     src/compressible/AxisymmetricEulerSteadySolver.cpp
@@ -492,6 +493,9 @@ if(BUILD_TESTING)
     target_link_libraries(cfd_axisymmetric_euler_limiter_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_axisymmetric_euler_limiter_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
 
+    cfd_add_test(cfd_axisymmetric_euler_positivity_tests axisymmetric_euler_positivity tests/AxisymmetricEulerPositivityTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_positivity_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_positivity_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
 
     cfd_add_test(cfd_axisymmetric_euler_time_tests axisymmetric_euler_time tests/AxisymmetricEulerTimeIntegrationTests.cpp)
     target_link_libraries(cfd_axisymmetric_euler_time_tests PRIVATE cfd_compressible)

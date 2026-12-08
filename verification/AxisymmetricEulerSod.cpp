@@ -105,6 +105,7 @@ SodErrors solve_level(const cfd::Index nx, const std::filesystem::path &root,
     // Independent time integration of measured boundary rates and radial source.
     std::array<long double, 4> integrated_rates{};
     double maximum_step_defect{}, maximum_radial_velocity{};
+    cfd::EulerPositivityDiagnostics positivity;
     double minimum_density{solver.diagnostics().minimum_density},
         minimum_pressure{solver.diagnostics().minimum_pressure};
     for (cfd::Index snapshot = 0; snapshot < times.size(); ++snapshot)
@@ -112,6 +113,7 @@ SodErrors solve_level(const cfd::Index nx, const std::filesystem::path &root,
         while (solver.diagnostics().time < times[snapshot])
         {
             const auto &result{solver.step(std::min(times[snapshot], solver.diagnostics().time + maximum_dt))};
+            positivity.accumulate(result.positivity);
             minimum_density = std::min(minimum_density, result.minimum_density);
             minimum_pressure = std::min(minimum_pressure, result.minimum_pressure);
             const long double dt{result.time_step};
@@ -162,6 +164,12 @@ SodErrors solve_level(const cfd::Index nx, const std::filesystem::path &root,
     const auto energy{energy_error.finish()};
     std::cout << "  rhoE RMS=" << energy.area_weighted_rms_error << " Linf=" << energy.linf_error << '\n'
               << "  minimum over accepted states: rho=" << minimum_density << " p=" << minimum_pressure << '\n';
+    if (options.positivity != cfd::EulerPositivity::None)
+        std::cout << "  positivity: cell-stage corrections=" << positivity.corrected_cells
+                  << " invalid face/source traces=" << positivity.invalid_face_traces << '/'
+                  << positivity.invalid_source_traces << " searches=" << positivity.root_searches
+                  << " minimum theta=" << positivity.minimum_coefficient
+                  << " seconds=" << solver.timings().positivity_seconds << '\n';
     std::cout << "  max per-step balance defect=" << maximum_step_defect << " max|ur|=" << maximum_radial_velocity
               << "\n  global defects (mass,mx,mr,energy)=" << global_defects[0] << ',' << global_defects[1] << ','
               << global_defects[2] << ',' << global_defects[3] << "\n  ParaView: " << (directory / "sod.pvd") << '\n';
@@ -185,11 +193,13 @@ int main(int argc, char **argv)
         if (positions.size() > 5)
             throw std::invalid_argument("Usage: cfd_axisymmetric_euler_sod [output_directory [constant|linear|parity "
                                         "[forward-euler|ssprk2 [short]]]] [--limiter none|nishikawa-r3] "
-                                        "[--limiter-bounds face|wls|vertex]");
+                                        "[--limiter-bounds face|wls|vertex] [--positivity none|contraction]");
         const std::filesystem::path output{positions.size() > 1 ? positions[1] : "euler_sod_results"};
         cfd::AxisymmetricEulerOptions options;
         const auto controls{cfd::verification::parse_euler_reconstruction(arguments.subspan(positions.size()))};
         options.limiter = controls.limiter;
+        options.positivity = controls.positivity;
+        options.collect_timings = options.positivity != cfd::EulerPositivity::None;
         using Spatial = cfd::EulerSpatialDiscretization;
         const std::string_view reconstruction{positions.size() > 2 ? positions[2] : "constant"};
         if (reconstruction == "linear")
@@ -210,7 +220,7 @@ int main(int argc, char **argv)
         if (short_run)
         {
             options.maximum_steps = 1500;
-            options.maximum_step_attempts = 1;
+            options.maximum_step_attempts = options.positivity == cfd::EulerPositivity::None ? 1 : 12;
             options.maximum_rejected_steps = 1500;
             const auto nx{grid_levels.front()};
             (void)solve_level(nx, output, options, std::span{snapshot_times}.first(2), .01 / nx);

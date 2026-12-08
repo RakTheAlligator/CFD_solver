@@ -15,6 +15,7 @@ namespace cfd
 namespace detail
 {
 class AxisymmetricEulerLimiter;
+class AxisymmetricEulerPositivity;
 } // namespace detail
 
 enum class EulerLimiterBounds : std::uint8_t
@@ -119,6 +120,7 @@ class AxisymmetricEulerReconstruction
 
   private:
     friend class detail::AxisymmetricEulerLimiter;
+    friend class detail::AxisymmetricEulerPositivity;
 
     struct StencilEntry
     {

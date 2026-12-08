@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
+#include "cfd/compressible/EulerPositivity.hpp"
 #include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
 
 #include <algorithm>
@@ -39,6 +40,7 @@ inline std::span<char *> positional_euler_arguments(const std::span<char *> argu
 struct EulerReconstructionArguments
 {
     EulerReconstructionLimiterOptions limiter;
+    EulerPositivity positivity{EulerPositivity::None};
 };
 
 inline detail::EulerSpatialMode parse_euler_spatial_mode(const std::string_view value)
@@ -64,6 +66,16 @@ EulerReconstructionArguments parse_euler_reconstruction(const std::span<Argument
     for (std::size_t i = 0; i < arguments.size(); i += 2)
     {
         const std::string_view key{arguments[i]}, value{arguments[i + 1]};
+        if (key == "--positivity")
+        {
+            if (value == "none")
+                result.positivity = EulerPositivity::None;
+            else if (value == "contraction")
+                result.positivity = EulerPositivity::ConservativeContraction;
+            else
+                throw std::invalid_argument("Unknown Euler positivity mechanism: " + std::string{value});
+            continue;
+        }
         if (key == "--limiter")
         {
             if (value == "none")

@@ -1,5 +1,7 @@
 #include "cfd/compressible/CaloricallyPerfectGas.hpp"
 
+#include "EulerInternalEnergy.hpp"
+
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -68,8 +70,7 @@ EvaluatedGasState CaloricallyPerfectGas::evaluate(const ConservativeState &state
     const long double ux{mx / rho}, ur{mr / rho};
     const double velocity_x{checked_value(ux, "x velocity")}, velocity_r{checked_value(ur, "radial velocity")};
     // Multiplying momentum by velocity avoids squaring momenta in double.
-    const long double kinetic{0.5L * (mx * ux + mr * ur)};
-    const long double internal{static_cast<long double>(state.total_energy_density) - kinetic};
+    const long double internal{detail::internal_energy_density(state, ux, ur)};
     if (!std::isfinite(internal) || !(internal > 0.0L))
         throw EulerStateAdmissibilityError(
             "Perfect gas: internal energy density must be finite and strictly positive.");

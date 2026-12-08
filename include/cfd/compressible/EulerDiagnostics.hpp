@@ -11,6 +11,7 @@ struct AxisymmetricEulerTimings
     double time_update_seconds{};    ///< Candidates, cell checks, accepted-state summary and commit; excludes assembly.
     double reconstruction_seconds{}; ///< Gradient preparation subset of assembly_seconds.
     double limiting_seconds{};       ///< Reconstruction limiting subset of assembly_seconds.
+    double positivity_seconds{};     ///< Conservative contraction subset of assembly_seconds.
 };
 
 /// Full-revolution integrals: mass [kg], momenta [kg*m/s], energy [J].
