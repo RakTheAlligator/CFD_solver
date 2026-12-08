@@ -1,0 +1,238 @@
+# File-based axisymmetric Euler cases
+
+`cfd_euler_case` runs an axisymmetric, no-swirl perfect-gas Euler case.
+`CFD_solver` remains the SIMPLE application. Existing RPA and verification
+executables retain their own input and checkpoint contracts.
+
+## Run and inspect
+
+```bash
+b=.quality-tools/build/gcc-release
+.quality-tools/cmake-4.5.1/bin/cmake --build "$b" --target cfd_euler_case
+
+"$b/cfd_euler_case" --list-options
+"$b/cfd_euler_case" --list-options --json > euler-catalogue.json
+"$b/cfd_euler_case" --case cases/eulerTubeTransient --dry-run
+"$b/cfd_euler_case" --case cases/eulerTubeTransient --print-config --modified
+"$b/cfd_euler_case" --case cases/eulerTubeTransient --dry-run --json
+"$b/cfd_euler_case" --case cases/eulerTubeSteady --prepare
+```
+
+`--dry-run` and `--print-config` validate configuration, including the existence
+of a selected checkpoint file. They never generate a mesh or iterate. `--prepare`
+creates the mesh, resolves boundary names, loads the initial state or checkpoint,
+and evaluates the initial residual without advancing Euler. Except for an
+explicit `--archive NEW_DIR`, these modes leave the case and result directories
+untouched. `--active` filters to applicable settings. `--modified` filters to
+explicit values that differ from software defaults. Required inputs have no
+software default and retain their source line in the complete view.
+
+Use a new archive directory to save the terminal summary and effective JSON before execution.
+
+```bash
+out=$(mktemp -d output/verification/euler-case-demo.XXXXXXXX)
+"$b/cfd_euler_case" --case cases/eulerTubeTransient --prepare --archive "$out/preview"
+
+"$b/cfd_euler_case" --case cases/eulerTubeTransient --output "$out/transient"
+"$b/cfd_euler_case" --case cases/eulerTubeSteady --output "$out/steady"
+# Use the run directory printed by each invocation.
+```
+
+The transient example uses parity, SSP-RK2, HLLC with Rusanov fallback, R3 and
+positivity contraction. The stationary example uses parity, Rusanov and
+explicit local pseudo-time. Its convergence scales use 1.2 kg/m³, 300 m/s
+and 1 m so that the residual units are meaningful for the dimensional gas
+state. Both examples are small uniform-flow checks and do not qualify
+methods on shocks, near vacuum, or under mesh refinement.
+
+## Input responsibilities
+
+Every file uses the existing `FoamFile` dictionary header, with `class dictionary`
+and the matching basename in `object`. The lexer understands the existing
+comments, numbers, words and quoted strings. The Euler subset uses one value
+per entry, decimal integers for counts, explicit `true`/`false` values and SI
+units. Preprocessing, dimension tuples, unit expressions and compound values
+have no meaning in this subset. The diagnostic includes the file and line for
+an offending value, the entry path, and the expected domain when applicable.
+Use number literals in SI, including absolute pressures and temperatures.
+
+| File | Responsibility |
+|---|---|
+| `system/meshDict` | Existing mesh reader and options for TRI/QUAD rectangles and backward-facing steps. The new axisymmetric application splits geometric wall edges at `r=0` into the `axis` group before topology construction. |
+| `constant/thermophysicalProperties` | `physics` block with equations, geometry, gas, gamma and specific gas constant. Defaults select Euler, Axisymmetric, CaloricallyPerfect, `1.4` and `287.05 J/(kg·K)`. |
+| `constant/boundaryConditions` | One condition in each of `boundaries/axis`, `wall`, `inlet`, `outlet`. |
+| `system/fvSchemes` | `convection` block for numerical flux, fallback, reconstruction, `limiter` and positivity. |
+| `system/fvSolution` | `solver/regime`, `timeIntegration` for physical time, or `pseudoTime` and `convergence` for local steady iterations. |
+| `system/controlDict` | `initialization`, `output` and `monitoring`. |
+| `0/initialConditions` | Required for `Uniform`. `uniform` holds density, both velocity components and absolute pressure. A uniform state on an axis-touching mesh requires zero radial velocity. |
+
+Boundary `type` accepts `Axis`, `SlipWall`, `Transmissive`, `Farfield`,
+`SupersonicInlet`, `TotalConditionsInlet`, `MassFlowInlet`, `PressureOutlet`
+and `SupersonicOutlet`. `Axis` is required on the geometric axis. Farfield
+and supersonic inlets require a `state` block with `density`, `velocityX`,
+`velocityR` and `pressure`. Total-conditions inlets require `totalPressure`
+and `totalTemperature`. Mass-flow inlets use `inwardMassFlow` and
+`totalTemperature`. Both require `directionX` and `directionR` to define a
+nonzero vector. The effective unit
+direction appears separately as derived data. Pressure outlets require
+`pressure`. The solver checks the local flow regime at the boundary. Values
+for a different closure are rejected.
+
+## Selection, defaulting and qualification
+
+Use `--list-options --json` for the complete machine-readable catalogue. It
+lists names, types, defaults, required entries, units, domains, dependencies
+and scientific qualification. A resolved JSON supplies activity, input line,
+provenance and modification status for each row.
+
+- **Reference** designates a baseline method or setting of the project.
+- **Verified** denotes a method tested within a documented scope, such as
+  smooth-field convergence, parity or SSP-RK2. The label does not extend to
+  arbitrary combinations or physical applications.
+- **Experimental** denotes a selectable method with a restricted scientific
+  evidence base. HLLC, the fallback policy, R3, its bounds and contraction
+  retain their previous limitations.
+- **Unsupported** denotes a choice explicitly rejected by this entry point.
+  **Inactive** denotes a setting that does not apply to the selected case.
+
+`Constant`, `Linear` and `AxisParity` are exposed. Weighted least squares
+is the fixed gradient method for the reconstructed modes. Internal spatial
+comparison modes used by verification pilots remain in those pilots.
+`Rusanov` applies to both regimes. `HLLC` applies to transient Euler and
+can use `Reject` or `Rusanov` fallback. Constant reconstruction disables
+limiting and contraction controls. The `None` limiter disables R3-only
+parameters, including `Face`, `WLS` and `Vertex` bounds. The C++ defaults
+for the active solver and limiter options come from their existing option
+structs. The file layer supplies the documented gas defaults and requires
+`timeIntegration/finalTime` for a transient run.
+
+Steady convergence uses the same four-equation residual, reduction,
+field change, flow change and balance criteria as the local monitor.
+`residualTolerance` is dimensionless, not an absolute physical residual.
+`monitoring/every` samples physical-time diagnostics by accepted step count
+and does not stop transient runs. Steady observations use
+`convergence/observationInterval`; file output adds no convergence checks.
+`maximumWallSeconds` is a local-steadiness budget per process. All other
+steady convergence controls and lifetime limits participate in v2 identity.
+
+Only CLI output location and presentation choices can override the file
+workflow. Physical and numerical choices always come from the case. A
+known inactive setting is rejected if explicitly provided. A retained
+`0/initialConditions` file is the intentional exception for a checkpoint
+start. Its inactive entries are recorded with their source, and the
+configuration and terminal summary explain why the checkpoint field takes precedence.
+
+## Results and continuation
+
+Each actual run uses a newly reserved `results/euler/runs/run-*` directory
+under the case, or `--output ROOT`. Existing successful runs are preserved.
+Only a steady run that reached `CONVERGED` can update this root's `latest`
+link. Metadata records the actual stop status and accepted/rejected counters.
+A preflight error can occur before any run directory is created. Controlled
+pause is available through `output/stopAfter N` with `finalCheckpoint true`.
+A process killed before graceful shutdown can leave its last recorded status
+as `RUNNING`; that marker is not a liveness check.
+
+```text
+run-…/
+├── configuration/
+│   ├── input/                  # exact captured dictionary bytes and relative paths
+│   └── resolvedConfig.json     # typed effective values, defaults and metadata
+├── metadata.json              # last recorded execution state
+├── summary.txt
+├── convergence/                # residuals.csv and balances.csv
+├── fields/                     # conservative cellwise VTU, if enabled
+├── checkpoints/                # v2 accepted snapshots if enabled
+└── performance/                # solver timing CSV if requested
+```
+
+The configured `fieldEvery` and `checkpointEvery` are accepted-step strides.
+They do not change physical step targets or the steady observation schedule.
+Transient `balances.csv` contains the cumulative four-equation conservation
+ledger with the stage-weighted flux and geometric radial source, including
+contributions before an exact restart. The steady balance CSV records the
+last observed normalization and its observation iteration. Observation and
+VTU/checkpoint filenames are separate from physical integration times.
+
+- `Uniform` constructs a new conservative field from SI primitives.
+- `Restart` uses the matching v2 solver and restores the accepted state and
+  applicable histories. Transient exact continuation requires the original
+  physical target and the accumulated balance ledger produced by this
+  driver. Local steady restarts preserve terminal status. Future budgets
+  such as local wall time, `stopAfter` and output strides can change without
+  shortening a step or changing a convergence decision.
+- `InitializeFrom` reads the accepted field from v1 or v2. The ordered mesh,
+  gas and boundary definitions must match. A new scheme, time, counters
+  and convergence criteria form a separate campaign.
+
+Checkpoint framing and compatibility checks are delegated to the existing
+[Euler checkpoint APIs](EulerContinuationCheckpoint.md). This entry point
+sets its own physical-context identity to protect its time target and history
+contract. Other pilots can continue using their existing exact restart APIs.
+The archived fingerprint uses the same ordered mesh and boundary definitions
+as the checkpoint representation. It is an informational FNV-1a identifier;
+exact restart compares complete metadata. Build provenance is labelled with
+its collection point at CMake configuration. It is not a runtime measurement
+of the working tree or a guarantee about source changes after configuration.
+
+## Code and extension points
+
+- `src/input/OpenFOAMCaseReader.cpp` supplies reusable dictionary syntax and
+  precise source locations. The mesh reader consumes the exact same captured
+  bytes that the archive retains.
+- `include/cfd/configuration/EulerCase.hpp` describes the owning resolved case.
+  `src/configuration/EulerCase.cpp` maps keys to typed solver options, defines
+  compatibility rules and generates read-only catalogue rows during resolution.
+- `src/app/EulerCaseMain.cpp` prepares the domain, restores or constructs a
+  solver and owns accepted-step scheduling, result status and publication.
+  The numerical code receives the existing option types.
+- `src/configuration/EulerCaseReport.cpp` produces the terminal and schema v1
+  JSON views.
+
+To expose a new solver method after independent verification, add it to the
+owning numerical enum and binding, then add a single typed choice and scope
+check in the relevant configuration family. If it affects exact continuation,
+update and qualify checkpoint compatibility in its owning module. To expose
+an existing field, register the key, type, existing default and constraints
+at its assignment in the resolver. Add a test proving the value reaches the
+solver and the archived row. The terminal and JSON pick up registered
+rows without a second parser or a second set of defaults. A future GUI can
+use the catalogue and resolved schema. Qualify or version schema changes
+before changing their meaning.
+
+`euler_case_workflow` is a CTest integration check with temporary copies of
+the two public cases. It checks validation, reporting, configuration identity,
+conservation and both the steady and transient stop logic. The C++ reference
+builds the same public cases from independently assigned option structs and
+checks bitwise conservative fields, exact diagnostics and balances. Paused
+then resumed runs reproduce the uninterrupted checkpoints and VTU bytes.
+
+```bash
+ctest=.quality-tools/cmake-4.5.1/bin/ctest
+timeout --kill-after=.5s 25s "$ctest" --test-dir .quality-tools/build/gcc-release \
+  --output-on-failure -R '^(euler_case_workflow|openfoam_case_reader|euler_checkpoint)$'
+bash tools/check-format.sh
+bash tools/quality.sh python
+```
+
+Use the same CTest filter in the configured `clang-sanitizers` build.
+The pinned CI policy for static analysis is documented by `tools/quality.sh tidy`.
+
+The new workflow covers perfect-gas Euler on axis-touching TRI/QUAD built-in
+geometries. External RPA geometry remains in the historical application;
+there is no automatic conversion of private RPA cases or MMS forcing data.
+Curves, detailed spatial
+post-processing and a graphical case editor remain separate future work.
+
+## Interface references
+
+The file roles follow the visible OpenFOAM case layout. The typed catalogue
+is informed by the SU2 option template. The separate default/modified views
+follow Fluent's Input Summary. The report sections and standalone validation
+reflect the visible reporting and setup/run workflows of STAR-CCM+ and CFX.
+
+- [OpenFOAM case file structure](https://doc.cfd.direct/openfoam/user-guide-v11/case-file-structure)
+- [SU2 configuration template](https://github.com/su2code/SU2/blob/master/config_template.cfg)
+- [Ansys Fluent summary reports](https://ansyshelp.ansys.com/public/views/secured/corp/v252/en/flu_ug/flu_ug_SummaryReport.html)
+- [Siemens Simcenter simulation tree and monitors](https://blogs.sw.siemens.com/simcenter/simcenter-star-ccm-2306-released/)
+- [Ansys CFX-Pre setup and Solver Manager](https://ansyshelp.ansys.com/public/views/secured/corp/v251/en/cfx_pre/pre_ins_solve.html)

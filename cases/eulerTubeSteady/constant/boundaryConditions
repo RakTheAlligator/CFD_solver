@@ -1,0 +1,25 @@
+FoamFile
+{
+    version 2.0;
+    format ascii;
+    class dictionary;
+    object boundaryConditions;
+}
+
+boundaries
+{
+    axis { type Axis; }
+    wall { type SlipWall; }
+    inlet
+    {
+        type Farfield;
+        state
+        {
+            density 1.2;
+            velocityX 10;
+            velocityR 0;
+            pressure 101325;
+        }
+    }
+    outlet { type Transmissive; }
+}

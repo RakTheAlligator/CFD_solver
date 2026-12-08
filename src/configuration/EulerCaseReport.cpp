@@ -1,0 +1,253 @@
+#include "EulerCaseReport.hpp"
+
+#include <array>
+#include <charconv>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <ostream>
+#include <ranges>
+#include <stdexcept>
+#include <type_traits>
+
+namespace cfd::configuration
+{
+namespace
+{
+std::string_view name(const Qualification status)
+{
+    switch (status)
+    {
+    case Qualification::Reference:
+        return "Reference";
+    case Qualification::Verified:
+        return "Verified";
+    case Qualification::Experimental:
+        return "Experimental";
+    case Qualification::Unsupported:
+        return "Unsupported";
+    }
+    return "Unknown";
+}
+
+bool modified(const Parameter &p)
+{
+    return p.active && p.input_line != 0 && !p.required && p.value != p.default_value;
+}
+
+void value(std::ostream &out, const ParameterValue &data, const bool json)
+{
+    std::visit(
+        [&](const auto &v) {
+            using T = std::remove_cvref_t<decltype(v)>;
+            if constexpr (std::is_same_v<T, std::monostate>)
+                out << (json ? "null" : "—");
+            else if constexpr (std::is_same_v<T, bool>)
+                out << (v ? "true" : "false");
+            else if constexpr (std::is_same_v<T, std::string>)
+            {
+                if (json)
+                    write_json_string(out, v);
+                else
+                    out << v;
+            }
+            else if constexpr (std::is_same_v<T, double>)
+            {
+                std::array<char, 32> digits{};
+                const auto result{std::to_chars(digits.data(), digits.data() + digits.size(), v)};
+                if (result.ec != std::errc{})
+                    throw std::runtime_error("Unable to format an Euler configuration value.");
+                out.write(digits.data(), result.ptr - digits.data());
+            }
+            else
+                out << v;
+        },
+        data);
+}
+
+void key_string(std::ostream &out, const std::string_view key, const std::string_view text)
+{
+    write_json_string(out, key);
+    out << ':';
+    write_json_string(out, text);
+}
+
+std::string_view origin(const Parameter &p)
+{
+    if (p.derived)
+        return "derived";
+    if (p.input_line != 0)
+        return "input";
+    return p.active ? "default" : "none";
+}
+
+bool uses_ignored_input(const Parameter &p)
+{
+    return !p.active && p.input_line > 0;
+}
+} // namespace
+
+void write_json_string(std::ostream &out, const std::string_view text)
+{
+    constexpr std::string_view hex{"0123456789abcdef"};
+    out.put('"');
+    for (const unsigned char ch : text)
+    {
+        if (ch == '"' || ch == '\\')
+            out.put('\\').put(static_cast<char>(ch));
+        else if (ch < 32)
+            out << "\\u00" << hex.at(ch / 16U) << hex.at(ch % 16U);
+        else
+            out.put(static_cast<char>(ch));
+    }
+    out.put('"');
+}
+
+void print_euler_parameters(std::ostream &out, const std::span<const Parameter> parameters, const bool catalogue,
+                            const ParameterView view)
+{
+    std::string_view previous;
+    for (const auto &p : parameters)
+    {
+        if (!catalogue &&
+            ((view == ParameterView::Active && !p.active) || (view == ParameterView::Modified && !modified(p))))
+            continue;
+        if (p.file != previous)
+        {
+            out << '\n' << p.file << '\n';
+            previous = p.file;
+        }
+        out << "  " << std::left << std::setw(39) << p.key;
+        if (catalogue)
+        {
+            if (p.required)
+                out << "required";
+            else
+                value(out, p.default_value, false);
+            if (!p.active_when.empty())
+                out << " (requires " << p.active_when << ')';
+            for (const auto &choice : p.choices)
+                out << "  " << choice.name << " [" << name(choice.qualification) << ']';
+        }
+        else if (!p.active)
+            out << "Inactive";
+        else
+        {
+            value(out, p.value, false);
+            if (!p.units.empty())
+                out << ' ' << p.units;
+            out << "  [" << origin(p) << (modified(p) ? ", modified" : "") << ']';
+            if (p.qualification == Qualification::Experimental)
+                out << "  Experimental";
+        }
+        out << '\n';
+    }
+}
+
+void write_euler_config_json(std::ostream &out, const std::span<const Parameter> parameters,
+                             const std::string_view case_name, const PreparedMeshReport *mesh, const bool catalogue)
+{
+    out.imbue(std::locale::classic());
+    out << std::setprecision(std::numeric_limits<double>::max_digits10) << std::boolalpha;
+    out << "{\n\"schemaVersion\":1,";
+    key_string(out, "kind", catalogue ? "catalogue" : "resolved");
+    out << ',';
+    key_string(out, "case", case_name);
+    out << ",\n\"build\":{";
+    key_string(out, "version", CFD_CASE_VERSION);
+    out << ',';
+    key_string(out, "configureGitRevision", CFD_CASE_REVISION);
+    out << ',';
+    key_string(out, "configureGitWorktree", CFD_CASE_GIT_STATE);
+    out << ',';
+    key_string(out, "configuration", CFD_CASE_BUILD_CONFIGURATION);
+    out << ',';
+    key_string(out, "compiler", CFD_CASE_COMPILER);
+    out << "},\n\"mesh\":";
+    if (mesh != nullptr)
+    {
+        const auto &s{mesh->statistics};
+        out << "{\"nodes\":" << mesh->nodes << ",\"cells\":" << mesh->cells << ",\"faces\":" << mesh->faces
+            << ",\"triangles\":" << s.triangle_cell_count << ",\"quadrilaterals\":" << s.quadrilateral_cell_count
+            << ",\"internalFaces\":" << s.internal_face_count << ",\"boundaryFaces\":" << s.boundary_face_count
+            << ",\"meridionalArea\":" << s.total_cell_area << ",\"minimumQuality\":" << s.cell_quality.minimum
+            << ",\"meanQuality\":" << s.cell_quality.mean << ',';
+        key_string(out, "orderedMeshAndBoundaryFingerprint", mesh->identity);
+        out << '}';
+    }
+    else
+        out << "null";
+    out << ",\n\"warnings\":[";
+    if (!catalogue && std::ranges::any_of(parameters, uses_ignored_input))
+        write_json_string(
+            out, "The retained 0/initialConditions entries are inactive because a checkpoint supplies the field.");
+    out << "],\n\"parameters\":[";
+    bool first{true};
+    for (const auto &p : parameters)
+    {
+        out << (first ? "\n{" : ",\n{");
+        first = false;
+        key_string(out, "file", p.file);
+        out << ',';
+        key_string(out, "key", p.key);
+        out << ',';
+        key_string(out, "type", p.type);
+        out << ',';
+        key_string(out, "description", p.description);
+        out << ',';
+        key_string(out, "units", p.units);
+        out << ',';
+        key_string(out, "constraint", p.constraint);
+        out << ',';
+        key_string(out, "activeWhen", p.active_when);
+        out << ',';
+        key_string(out, "qualification", name(p.qualification));
+        out << ",\"required\":" << p.required << ",\"default\":";
+        value(out, p.default_value, true);
+        if (!catalogue)
+        {
+            out << ",\"active\":" << p.active << ",\"modified\":" << modified(p) << ",\"inputLine\":" << p.input_line
+                << ',';
+            key_string(out, "origin", origin(p));
+            out << ",\"value\":";
+            value(out, p.value, true);
+        }
+        out << ",\"choices\":[";
+        bool first_choice{true};
+        for (const auto &choice : p.choices)
+        {
+            out << (first_choice ? "{" : ",{");
+            first_choice = false;
+            key_string(out, "value", choice.name);
+            out << ',';
+            key_string(out, "qualification", name(choice.qualification));
+            out << '}';
+        }
+        out << "]}";
+    }
+    out << "\n]}\n";
+}
+
+void write_euler_summary(std::ostream &out, const EulerCase &configuration, const PreparedMeshReport *mesh,
+                         const ParameterView view)
+{
+    out.imbue(std::locale::classic());
+    out << "============================================================\n"
+        << " CFD SOLVER — EULER CASE\n"
+        << " " << configuration.directory().filename().string() << " | " << CFD_CASE_BUILD_CONFIGURATION << " | "
+        << CFD_CASE_REVISION << " (at configure time)\n"
+        << "============================================================\n";
+    if (mesh != nullptr)
+    {
+        out << "Prepared mesh    " << mesh->cells << " cells, " << mesh->faces << " faces, " << mesh->nodes
+            << " nodes\nMinimum quality  ";
+        value(out, mesh->statistics.cell_quality.minimum, false);
+        out << '\n';
+    }
+    else
+        out << "Configuration validated. Mesh and checkpoint compatibility pending preparation.\n";
+    if (std::ranges::any_of(configuration.parameters(), uses_ignored_input))
+        out << "The retained uniform initial field is inactive because a checkpoint supplies the field.\n";
+    print_euler_parameters(out, configuration.parameters(), false, view);
+}
+} // namespace cfd::configuration

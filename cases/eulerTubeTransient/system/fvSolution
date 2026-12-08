@@ -1,0 +1,15 @@
+FoamFile
+{
+    version 2.0;
+    format ascii;
+    class dictionary;
+    object fvSolution;
+}
+
+solver { regime Transient; }
+timeIntegration
+{
+    scheme SSP-RK2;
+    CFL 0.4;
+    finalTime 0.0002;
+}
