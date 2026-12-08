@@ -42,6 +42,28 @@ EulerLimiterValues reference_scales(const EulerReconstructionLimiterOptions opti
     return {rho, momentum, parity ? momentum / length : momentum, momentum * speed};
 }
 
+/// Reverse the mesh's cell-to-node connectivity at setup time. Distinct cells
+/// are collected from this index once, before entering the reconstruction loop.
+struct VertexIncidence
+{
+    std::vector<Index> offsets, cells;
+};
+
+VertexIncidence vertex_incidence(const Mesh &mesh)
+{
+    VertexIncidence incidence{std::vector<Index>(mesh.nodes().size() + 1),
+                              std::vector<Index>(mesh.cell_nodes().size())};
+    for (const auto node : mesh.cell_nodes())
+        ++incidence.offsets[node + 1];
+    std::partial_sum(incidence.offsets.begin(), incidence.offsets.end(), incidence.offsets.begin());
+    auto next{incidence.offsets};
+    const auto offsets{mesh.cell_node_offsets()};
+    for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+        for (const auto node : mesh.cell_nodes().subspan(offsets[cell], offsets[cell + 1] - offsets[cell]))
+            incidence.cells[next[node]++] = cell;
+    return incidence;
+}
+
 void record_ratio(EulerLimiterRatios &record, const Index point, const long double allowance,
                   const long double increment, const double coefficient)
 {
@@ -86,6 +108,8 @@ AxisymmetricEulerLimiter::AxisymmetricEulerLimiter(const AxisymmetricGeometry &g
     cells_.reserve(mesh.cell_count() + 1);
     neighbors_.reserve(mesh.cell_faces().size());
     const auto offsets{mesh.cell_node_offsets()};
+    const auto incidence{options.bounds == EulerLimiterBounds::VertexNeighbors ? vertex_incidence(mesh)
+                                                                               : VertexIncidence{}};
     for (Index cell = 0; cell < mesh.cell_count(); ++cell)
     {
         const auto h{2 *
@@ -117,13 +141,42 @@ AxisymmetricEulerLimiter::AxisymmetricEulerLimiter(const AxisymmetricGeometry &g
             }
         };
         const auto face_ids{mesh.cell_faces().subspan(offsets[cell], offsets[cell + 1] - offsets[cell])};
-        if (options.bounds != EulerLimiterBounds::FaceNeighbors)
-            throw std::invalid_argument("Unknown Euler limiter bounds policy.");
-        for (const auto face : face_ids)
+        switch (options.bounds)
         {
-            const auto adjacency{mesh.face_adjacencies()[face]};
-            if (!adjacency.is_boundary())
-                neighbors_.push_back(adjacency.owner == cell ? adjacency.neighbor : adjacency.owner);
+        case EulerLimiterBounds::FaceNeighbors:
+            for (const auto face : face_ids)
+            {
+                const auto adjacency{mesh.face_adjacencies()[face]};
+                if (!adjacency.is_boundary())
+                    neighbors_.push_back(adjacency.owner == cell ? adjacency.neighbor : adjacency.owner);
+            }
+            break;
+        case EulerLimiterBounds::ReconstructionStencil:
+            for (const auto &entry :
+                 std::span{fit.stencil_}.subspan(fit.offsets_[cell], fit.offsets_[cell + 1] - fit.offsets_[cell]))
+                neighbors_.push_back(entry.cell);
+            if (parity)
+            {
+                data.odd_neighbor_start = neighbors_.size();
+                for (const auto &entry : std::span{fit.odd_stencil_}.subspan(
+                         fit.odd_offsets_[cell], fit.odd_offsets_[cell + 1] - fit.odd_offsets_[cell]))
+                    neighbors_.push_back(entry.cell);
+            }
+            break;
+        case EulerLimiterBounds::VertexNeighbors: {
+            for (const auto node : mesh.cell_nodes().subspan(offsets[cell], offsets[cell + 1] - offsets[cell]))
+                for (const auto neighbor : std::span{incidence.cells}.subspan(
+                         incidence.offsets[node], incidence.offsets[node + 1] - incidence.offsets[node]))
+                    if (neighbor != cell)
+                        neighbors_.push_back(neighbor);
+            auto unique{std::span{neighbors_}.subspan(first_neighbor)};
+            std::ranges::sort(unique);
+            const auto used{std::ranges::unique(unique).begin() - unique.begin()};
+            neighbors_.resize(first_neighbor + static_cast<Index>(used));
+            break;
+        }
+        default:
+            throw std::invalid_argument("Unknown Euler limiter bounds policy.");
         }
 
         for (const auto face : face_ids)

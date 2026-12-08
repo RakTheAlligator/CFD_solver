@@ -20,6 +20,10 @@ inline std::string_view euler_limiter_bounds_name(const EulerLimiterBounds bound
     {
     case EulerLimiterBounds::FaceNeighbors:
         return "face";
+    case EulerLimiterBounds::ReconstructionStencil:
+        return "wls";
+    case EulerLimiterBounds::VertexNeighbors:
+        return "vertex";
     }
     throw std::invalid_argument("Unknown Euler limiter bounds policy.");
 }
@@ -74,6 +78,10 @@ EulerReconstructionArguments parse_euler_reconstruction(const std::span<Argument
         {
             if (value == "face")
                 limiter.bounds = EulerLimiterBounds::FaceNeighbors;
+            else if (value == "wls")
+                limiter.bounds = EulerLimiterBounds::ReconstructionStencil;
+            else if (value == "vertex")
+                limiter.bounds = EulerLimiterBounds::VertexNeighbors;
             else
                 throw std::invalid_argument("Unknown Euler limiter bounds policy: " + std::string{value});
             parameters = true;

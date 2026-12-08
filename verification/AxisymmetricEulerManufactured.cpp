@@ -705,7 +705,7 @@ int main(const int argc, char **argv)
                                         "[frozen|spatial|exact-boundary|ssprk2|ssprk2-axis|corner-history|"
                                         "corner-parity|corner-corrected|corner-wide|corner-linear|corner-point|"
                                         "corner-fixed|limiter-frozen]]]]] [--limiter none|nishikawa-r3] "
-                                        "[--limiter-bounds face]");
+                                        "[--limiter-bounds face|wls|vertex]");
         const bool axis{std::string_view{args[1]} == "axis"};
         const Index maximum{args.size() >= 3 ? parse_level(args[2]) : levels.back()};
         const std::string_view topology_name{args.size() >= 4 ? args[3] : "quad"};

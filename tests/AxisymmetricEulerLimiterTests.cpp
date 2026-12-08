@@ -149,7 +149,8 @@ void polynomial_contract()
         for (const bool parity : {false, true})
         {
             const auto built{build_mesh(distorted(topology, parity))};
-            for (const auto policy : {EulerLimiterBounds::FaceNeighbors})
+            for (const auto policy : {EulerLimiterBounds::FaceNeighbors, EulerLimiterBounds::ReconstructionStencil,
+                                      EulerLimiterBounds::VertexNeighbors})
                 for (const auto shape : {Profile::Affine, Profile::Extremum, Profile::Jump})
                     check_reconstruction(built.mesh, parity, shape, policy);
         }
@@ -172,7 +173,8 @@ void diagonal_bounds()
     }
 
     auto options{strict};
-    for (const auto policy : {EulerLimiterBounds::FaceNeighbors})
+    for (const auto policy : {EulerLimiterBounds::FaceNeighbors, EulerLimiterBounds::ReconstructionStencil,
+                              EulerLimiterBounds::VertexNeighbors})
     {
         options.bounds = policy;
         const AxisymmetricEulerLimiter limiter{geometry, fit, rule, options};
@@ -183,7 +185,13 @@ void diagonal_bounds()
         const auto &face{r.face_ratios[0]}, &source{r.source_ratios[0]};
         require(face.count[0] == 0 && face.count[2] > 0 && source.count[2] > 0,
                 "Both point families see sufficient support for some affine slopes");
-        require(face.count[1] > 0 && r.coefficient[0] < .95, "Face-only support contracts the exact diagonal gradient");
+        if (policy == EulerLimiterBounds::VertexNeighbors)
+            require(face.count[2] == 8 && source.count[2] == rule.source_points(interior).size() &&
+                        r.coefficient[0] == 1,
+                    "Real diagonal neighbors saturate the interior affine slopes");
+        else
+            require(face.count[1] > 0 && r.coefficient[0] < .95,
+                    "Face-only support contracts the exact diagonal gradient");
         require(diagnostics.front().face_ratios[0].count[0] > 0 && diagnostics.front().coefficient[0] == 0,
                 "The unilateral axis corner has no support for the negative affine excursion");
     }

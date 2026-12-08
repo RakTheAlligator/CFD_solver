@@ -19,7 +19,9 @@ class AxisymmetricEulerLimiter;
 
 enum class EulerLimiterBounds : std::uint8_t
 {
-    FaceNeighbors, ///< Real cells sharing a face.
+    FaceNeighbors,         ///< Real cells sharing a face.
+    ReconstructionStencil, ///< Real cells used by the fit, separately for each parity.
+    VertexNeighbors        ///< Real cells sharing at least one vertex.
 };
 
 /// Scales for regularizing conservative increments. The default unit scales
@@ -31,7 +33,7 @@ struct EulerReconstructionLimiterOptions
     double reference_length{1};  ///< m, finite and strictly positive.
     double reference_density{1}; ///< kg/m^3, finite and strictly positive.
     double reference_speed{1};   ///< m/s, finite and strictly positive.
-    EulerLimiterBounds bounds{EulerLimiterBounds::FaceNeighbors};
+    EulerLimiterBounds bounds{EulerLimiterBounds::VertexNeighbors};
 };
 
 /// Linear gradient, or the scaled basis coefficients in polynomial parity mode.

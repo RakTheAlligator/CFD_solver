@@ -2,6 +2,7 @@
 
 R3 is an opt-in slope limiter. The production default is unlimited constant reconstruction with Forward Euler. Linear reconstruction and conservative polynomial parity are the supported experimental bases. The limiter can be combined with Forward Euler or SSP-RK2. The reference for the unlimited Euler development is commit `db6a607`. The [axis-contact stencil correction](AxisymmetricEulerAxisCorner.md) remains in use.
 
+The [bounds qualification](EulerNishikawaR3Bounds.md) compares the original face envelope with the complete WLS support and the vertex envelope. It explains the current default vertex policy and records the follow-up Sod experiment. The scientific series on this page use face neighbors explicitly.
 
 
 ## Published function and regularization
@@ -27,7 +28,7 @@ The [official SU2 documentation](https://su2code.github.io/docs_v7/Slope-Limiter
 
 ## Application and bounds
 
-For each cell, component and sign, the interval is the minimum and maximum among the cell and its face neighbors. The physical closure computes the boundary flux from the limited interior trace by its existing rule.
+For each cell \(C\), component and sign, the interval is the minimum and maximum among the cell and its real neighbors in the selected bounds policy. The face policy uses only the immediate flux neighborhood. The independent WLS policy uses the full reconstruction stencil, which can include a second ring at a first-ring rank deficiency or on corrected axis-contact triangles. The default vertex policy also includes cells that meet only at a vertex. All three use real cells inside the domain. The physical closure computes the boundary flux from the limited interior trace by its existing rule.
 
 For linear reconstruction, the bounded variables are the four conservative components, and the anchor is the corresponding volume mean. This gives independent contractions of the two slopes of each component and keeps the existing representation. Primitive or characteristic bounds would define different intervals; independent primitive contractions would also require solving to recover the original conservative means. Component-wise conservative bounds alone do not ensure positive pressure or density after regularization, nor do they give a discrete maximum principle for a coupled Euler update.
 
@@ -140,7 +141,7 @@ timeout --kill-after=.25s 7s "$build/cfd_axisymmetric_euler_sod" \
   "$out/sod" parity ssprk2 short --limiter nishikawa-r3 --limiter-bounds face
 ```
 
-The optional switches are `--limiter-bounds face`, `--limiter-k`, `--limiter-length`, `--limiter-density` and `--limiter-speed`. Place limiter switches after the positional arguments. Use `--limiter none` for the same unlimited results as the selected reconstruction and integrator without the switch.
+The optional switches are `--limiter-bounds face|wls|vertex`, `--limiter-k`, `--limiter-length`, `--limiter-density` and `--limiter-speed`. Place limiter switches after the positional arguments. Use `--limiter none` for the same unlimited results as the selected reconstruction and integrator without the switch.
 
 The finest-step runs at \(N=32\) took 2.82 s on annulus QUAD, 2.65 s on tube QUAD and 6.27 s on tube TRI, with 0.264, 0.346 and 1.047 s respectively spent limiting. Gradient calculation itself took 0.011, 0.015 and 0.052 s. Per-run initialization after reference preparation was 0.00049, 0.00089 and 0.00157 s. The finest \(N=64\) tube QUAD run used 15.18 s for the advance, with 2.76 s in limiting. The complete \(N=64\) triplet took 26.75 s. These stopwatch portions are inclusive where appropriate; assembly includes limiting, reconstruction and flux computations. The archive's `prepare`, `run`, `rk_cost` and `limiter_cost` rows separate the timed operations.
 

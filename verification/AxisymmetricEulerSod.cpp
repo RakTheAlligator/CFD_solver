@@ -185,7 +185,7 @@ int main(int argc, char **argv)
         if (positions.size() > 5)
             throw std::invalid_argument("Usage: cfd_axisymmetric_euler_sod [output_directory [constant|linear|parity "
                                         "[forward-euler|ssprk2 [short]]]] [--limiter none|nishikawa-r3] "
-                                        "[--limiter-bounds face]");
+                                        "[--limiter-bounds face|wls|vertex]");
         const std::filesystem::path output{positions.size() > 1 ? positions[1] : "euler_sod_results"};
         cfd::AxisymmetricEulerOptions options;
         const auto controls{cfd::verification::parse_euler_reconstruction(arguments.subspan(positions.size()))};
