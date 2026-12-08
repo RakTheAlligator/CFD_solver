@@ -1,4 +1,5 @@
 #include "cfd/compressible/AxisymmetricEulerSolver.hpp"
+#include "cfd/compressible/AxisymmetricEulerSteadySolver.hpp"
 #include "cfd/compressible/EulerFarfieldBoundaryFlux.hpp"
 #include "cfd/compressible/EulerSlipWallFlux.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
@@ -706,6 +707,228 @@ EulerTubeCells parse_topology(const std::string_view token)
     throw std::invalid_argument("Unknown MMS topology.");
 }
 
+template <typename Number> Number parse_steady_number(const std::string_view token)
+{
+    Number value{};
+    const auto parsed{std::from_chars(token.data(), token.data() + token.size(), value)};
+    if (parsed.ec != std::errc{} || parsed.ptr != token.data() + token.size())
+        throw std::invalid_argument("Invalid stationary MMS numeric argument.");
+    return value;
+}
+
+void report_steady_mms(const Mesh &mesh, const AxisymmetricEulerSteadySolver &solver, const Reference &ref,
+                       const std::span<const RegionMask> masks, const Index nx)
+{
+    RegionErrors errors;
+    std::array<double, 4> magnitude{};
+    std::array<Index, 4> peaks{};
+    for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+    {
+        const auto actual{solver.state().state(cell)};
+        const auto exact{ref.state.state(cell)};
+        const auto error{difference(actual, exact)};
+        const auto point{mesh.cell_centers()[cell]};
+        errors.add(masks[cell], ref.volumes[cell], error);
+        std::cout << "steady_cell," << cell << ',' << point.x << ',' << point.y << ',' << ref.volumes[cell];
+        for (const auto value : components(actual))
+            std::cout << ',' << value;
+        std::cout << ',';
+        for (const bool in_region : masks[cell])
+            std::cout << static_cast<int>(in_region);
+        std::cout << '\n';
+        for (Index k = 0; k < error.size(); ++k)
+            if (std::abs(error.at(k)) > std::abs(magnitude.at(k)))
+            {
+                magnitude.at(k) = error.at(k);
+                peaks.at(k) = cell;
+            }
+    }
+    (void)errors.report("steady_error", nx);
+    for (Index k = 0; k < peaks.size(); ++k)
+    {
+        const auto p{mesh.cell_centers()[peaks.at(k)]};
+        std::cout << "steady_peak," << equations.at(k) << ',' << peaks.at(k) << ',' << p.x << ',' << p.y << ','
+                  << magnitude.at(k) << '\n';
+    }
+}
+
+void report_steady_mms_balance(const Mesh &mesh, const EulerBoundaryConditions &boundaries,
+                               const EulerLocalSteadyOptions &options, const AxisymmetricEulerSteadySolver &solver,
+                               const Reference &ref)
+{
+    detail::AxisymmetricEulerSpatialOperator op{mesh,
+                                                gas,
+                                                boundaries,
+                                                options.spatial_mode,
+                                                EulerStencilExtent::Automatic,
+                                                options.limiter,
+                                                options.positivity,
+                                                options.flux};
+    detail::EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
+    op.assemble_traced(solver.state(), trace, ref.sources);
+    MmsComponents residual{}, boundary{};
+    long double geometric_source{};
+    for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+    {
+        const auto rate{components(op.residual().state(cell))};
+        for (Index k = 0; k < residual.size(); ++k)
+            residual.at(k) += rate.at(k);
+        geometric_source += trace.cell_radial_sources()[cell];
+    }
+    for (Index face = 0; face < mesh.face_count(); ++face)
+        if (mesh.face_adjacencies()[face].is_boundary())
+        {
+            const auto flux{components(trace.face_fluxes()[face])};
+            for (Index k = 0; k < boundary.size(); ++k)
+                boundary.at(k) += flux.at(k);
+        }
+    const auto &d{solver.diagnostics()};
+    const auto forcing{components(solver.additional_source_rate())};
+    const auto observed_boundary{components(d.boundary_outflow_rate)};
+    for (Index k = 0; k < equations.size(); ++k)
+    {
+        const auto geometric{k == 2 ? geometric_source : 0.0L};
+        const auto signed_balance{boundary.at(k) - ref.total_source.at(k) - geometric};
+        const auto closure{residual.at(k) + signed_balance};
+        if (std::abs(closure) > balance_tolerance ||
+            std::abs(std::abs(signed_balance) - d.stationary_balance.at(k)) > balance_tolerance ||
+            std::abs(forcing.at(k) - ref.total_source.at(k)) > balance_tolerance ||
+            std::abs(observed_boundary.at(k) - boundary.at(k)) > balance_tolerance ||
+            std::abs(geometric_source - d.radial_pressure_source_rate) > balance_tolerance)
+            throw std::runtime_error("Stationary MMS ledger does not close on the accepted state.");
+        std::cout << "steady_balance," << equations.at(k) << ',' << boundary.at(k) << ',' << ref.total_source.at(k)
+                  << ',' << geometric << ',' << signed_balance << ',' << closure << '\n';
+    }
+}
+
+int steady_mms(const std::span<char *> args, const std::span<char *> switches)
+{
+    if (args.size() != 11)
+        throw std::invalid_argument("Usage: cfd_axisymmetric_euler_mms steady annulus|axis N quad|tri "
+                                    "constant|linear|parity CFL TOL MAX_ITER WALL_SECONDS exact|perturbed "
+                                    "[--positivity none|contraction] [--limiter none|nishikawa-r3]");
+    const auto controls{parse_euler_reconstruction(switches)};
+    const std::string_view domain{args[2]}, mesh_type{args[4]}, initialization{args[10]};
+    if ((domain != "axis" && domain != "annulus") || (mesh_type != "quad" && mesh_type != "tri") ||
+        (initialization != "exact" && initialization != "perturbed"))
+        throw std::invalid_argument("Invalid stationary MMS domain, mesh or initialization.");
+    const bool axis{domain == "axis"};
+    const auto nx{parse_level(args[3])};
+    const auto mode{parse_euler_spatial_mode(args[5])};
+    const double tolerance{parse_steady_number<double>(args[7])};
+    const Index iterations{parse_steady_number<Index>(args[8])};
+    const double wall{parse_steady_number<double>(args[9])};
+    if (iterations > 100000 || wall > 45.0)
+        throw std::invalid_argument("Stationary MMS limits: at most 100000 iterations and 45 s.");
+    const EulerLocalSteadyOptions options{.cfl = parse_steady_number<double>(args[6]),
+                                          .maximum_iterations = iterations,
+                                          .check_interval = 25,
+                                          .minimum_iterations = std::min<Index>(25, iterations),
+                                          .maximum_wall_seconds = wall,
+                                          .residual_tolerance = tolerance,
+                                          .field_change_tolerance = tolerance,
+                                          .flow_change_tolerance = tolerance,
+                                          .balance_tolerance = tolerance,
+                                          .collect_timings = true,
+                                          .spatial_mode = mode,
+                                          .limiter = controls.limiter,
+                                          .positivity = controls.positivity,
+                                          .flux = controls.flux};
+    const auto setup{Clock::now()};
+    auto fixture{make_axisymmetric_mms_case(nx, axis, parse_topology(mesh_type))};
+    const auto built{build_mesh(std::move(fixture.mesh))};
+    const auto &mesh{built.mesh};
+    const auto ref{prepare_reference(mesh, axis)};
+    ConservativeField initial{ref.state};
+    if (initialization == "perturbed")
+        for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+        {
+            const auto [x, r]{mesh.cell_centers()[cell]};
+            const auto s{std::sin(std::numbers::pi * x)};
+            auto u{initial.state(cell)};
+            u.density *= 1 + .01 * s * std::cos(std::numbers::pi * r);
+            u.momentum_x += .01 * s * (1 - r * r);
+            u.momentum_r += .008 * s * r * (1 - r * r);
+            u.total_energy_density *= 1 + .007 * s;
+            initial.set_state(cell, u);
+        }
+    auto masks{region_masks(mesh, 1.0 / nx, axis, false, true)};
+    std::vector<Index> axis_corners;
+    // For the annulus use its first ring. For a tube add the axis/external-boundary corners.
+    for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+    {
+        const auto [x, r]{mesh.cell_centers()[cell]};
+        auto &mask{masks[cell]};
+        const double inner{axis ? 0. : .25};
+        if (!axis)
+            mask.at(region_index(Region::axis_row)) = r < inner + 1.0 / nx;
+        if (axis && mask.at(region_index(Region::axis_row)) && (x < .125 || x > .875))
+            axis_corners.push_back(cell);
+        mask.at(region_index(Region::corner_patch)) = (x < .125 || x > .875) && (r < inner + .125 || r > .875);
+    }
+    AxisymmetricEulerSteadySolver solver{mesh, initial, gas, fixture.boundaries, options, {}, ref.sources};
+    std::cout.imbue(std::locale::classic());
+    std::cout << std::scientific << std::setprecision(17);
+    std::cout << "steady_case," << domain << ',' << nx << ',' << mesh_type << ',' << args[5] << ',' << options.cfl
+              << ',' << tolerance << ',' << initialization << ',' << mesh.cell_count() << ',' << seconds(setup) << '\n';
+    const auto emit = [&](const EulerLocalSteadyResult &d) {
+        std::cout << "steady_check," << d.iteration << ',' << d.observation_iteration << ',' << d.rejected_attempts
+                  << ',' << d.step_scale << ',' << d.minimum_density << ',' << d.minimum_pressure;
+        for (const auto value : d.maximum_cell_residual)
+            std::cout << ',' << value;
+        for (const auto value : d.normalized_residual)
+            std::cout << ',' << value;
+        for (const auto value : d.maximum_cell_change)
+            std::cout << ',' << value;
+        std::cout << '\n';
+        if (!axis_corners.empty())
+        {
+            std::array<double, 4> peaks{};
+            for (const auto cell : axis_corners)
+            {
+                const auto error{difference(solver.state().state(cell), ref.state.state(cell))};
+                for (Index k = 0; k < peaks.size(); ++k)
+                    peaks.at(k) = std::max(peaks.at(k), std::abs(error.at(k)));
+            }
+            std::cout << "steady_axis_corner," << d.observation_iteration;
+            for (const auto peak : peaks)
+                std::cout << ',' << peak;
+            std::cout << '\n';
+        }
+    };
+    const auto start{Clock::now()};
+    emit(solver.observe());
+    double min_scale{1.0};
+    auto last_observation{solver.diagnostics().observation_iteration};
+    while (solver.diagnostics().status == EulerLocalSteadyStatus::Running)
+    {
+        const auto &result{solver.iterate()};
+        min_scale = std::min(min_scale, result.step_scale);
+        if (result.observation_iteration != last_observation)
+        {
+            emit(result);
+            last_observation = result.observation_iteration;
+        }
+    }
+    const auto &d{solver.diagnostics()};
+    const auto &p{d.positivity};
+    const auto &t{solver.timings()};
+    std::cout << "steady_result," << to_string(d.status) << ',' << to_string(d.failure) << ',' << d.iteration << ','
+              << d.observation_iteration << ',' << seconds(start) << ',' << d.rejected_attempts << ',' << min_scale
+              << ',' << p.corrected_cells << ',' << p.invalid_face_traces << ',' << p.invalid_source_traces << ','
+              << p.minimum_coefficient << '\n';
+    std::cout << "steady_cost," << t.assembly_seconds << ',' << t.reconstruction_seconds << ',' << t.limiting_seconds
+              << ',' << t.positivity_seconds << ',' << t.boundary_flux_seconds << ',' << t.time_update_seconds << '\n';
+    if (d.status == EulerLocalSteadyStatus::NumericalFailure)
+    {
+        std::cerr << solver.failure_message() << '\n';
+        return 2;
+    }
+
+    report_steady_mms_balance(mesh, fixture.boundaries, options, solver, ref);
+    report_steady_mms(mesh, solver, ref, masks, nx);
+    return d.status == EulerLocalSteadyStatus::Converged ? 0 : 3;
+}
 } // namespace
 
 int main(const int argc, char **argv)
@@ -714,6 +937,8 @@ int main(const int argc, char **argv)
     {
         const std::span<char *> arguments{argv, static_cast<Index>(argc)};
         const auto args{positional_euler_arguments(arguments)};
+        if (args.size() >= 2 && std::string_view{args[1]} == "steady")
+            return steady_mms(args, arguments.subspan(args.size()));
         const auto controls{parse_euler_reconstruction(arguments.subspan(args.size()))};
         const auto &limiter{controls.limiter};
         if (args.size() < 2 || args.size() > 7 ||

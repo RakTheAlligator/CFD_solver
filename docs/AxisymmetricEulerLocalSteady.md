@@ -5,6 +5,11 @@ l'évolution physique du jet et ne garantit pas l'existence d'un état stationna
 Flux Rusanov, gaz parfait, conditions aux limites et source radiale sont ceux du
 solveur transitoire, sans approximation supplémentaire ni plancher de positivité.
 
+The [experimental reconstructed path](AxisymmetricEulerSteadyReconstruction.md)
+extends this solver with shared face/source quadrature, optional limiting and
+positivity contraction, and accepted-candidate assembly. The constant path and
+monitoring criteria described here remain the production default.
+
 ## Interfaces et séparation des modes
 
 | Propriété | Transitoire | Stationnaire |

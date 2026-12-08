@@ -1,5 +1,6 @@
 #pragma once
 
+#include "EulerLimiterArguments.hpp"
 #include "EulerRpaExploratory.hpp"
 
 #include <charconv>
@@ -17,17 +18,34 @@ struct EulerSteadyArguments
     std::vector<std::string_view> positional;
     double ambient_pressure{EulerRpaModel::ambient_pressure};
     bool ambient_pressure_supplied{};
+    detail::EulerSpatialMode spatial_mode{detail::EulerSpatialMode::Constant};
+    EulerReconstructionArguments numerics{};
 };
 
 inline EulerSteadyArguments parse_euler_steady_arguments(const std::span<const std::string_view> arguments)
 {
     EulerSteadyArguments result;
+    std::vector<std::string_view> numerical_arguments;
     result.positional.reserve(arguments.size());
     for (Index i = 0; i < arguments.size(); ++i)
     {
-        if (arguments[i] != "--ambient-pressure")
+        const auto key{arguments[i]};
+        if (!key.starts_with("--"))
         {
-            result.positional.push_back(arguments[i]);
+            result.positional.push_back(key);
+            continue;
+        }
+        if (key != "--ambient-pressure")
+        {
+            if (++i == arguments.size())
+                throw std::invalid_argument("Each Euler steady option requires a value.");
+            if (key == "--reconstruction")
+                result.spatial_mode = parse_euler_spatial_mode(arguments[i]);
+            else
+            {
+                numerical_arguments.push_back(key);
+                numerical_arguments.push_back(arguments[i]);
+            }
             continue;
         }
         if (result.ambient_pressure_supplied)
@@ -52,6 +70,7 @@ inline EulerSteadyArguments parse_euler_steady_arguments(const std::span<const s
     }
     if (result.ambient_pressure_supplied && (result.positional.size() < 3 || result.positional[2] != "rpa"))
         throw std::invalid_argument("--ambient-pressure is supported only for CASE=rpa.");
+    result.numerics = parse_euler_reconstruction(std::span<const std::string_view>{numerical_arguments});
     return result;
 }
 } // namespace cfd::verification

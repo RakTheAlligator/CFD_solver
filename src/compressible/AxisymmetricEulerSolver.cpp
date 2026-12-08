@@ -133,22 +133,6 @@ EulerIntegralQuantities balance_error(const EulerIntegralQuantities &before, con
                          step * (static_cast<long double>(outflow.energy) - extra.energy))};
 }
 
-EulerIntegralQuantities sum_additional_sources(const std::span<const EulerIntegralQuantities> sources)
-{
-    long double mass{}, mx{}, mr{}, energy{};
-    for (const auto &source : sources)
-    {
-        if (!std::isfinite(source.mass) || !std::isfinite(source.momentum_x) || !std::isfinite(source.momentum_r) ||
-            !std::isfinite(source.energy))
-            throw std::invalid_argument("Euler additional source rates must be finite.");
-        mass += source.mass;
-        mx += source.momentum_x;
-        mr += source.momentum_r;
-        energy += source.energy;
-    }
-    return {finite_value(mass), finite_value(mx), finite_value(mr), finite_value(energy)};
-}
-
 bool candidate_boundaries_compatible(const detail::AxisymmetricEulerSpatialOperator &spatial,
                                      const ConservativeField &candidate, const double dt, std::string &failure)
 {
@@ -192,7 +176,7 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Co
     {
         if (additional_cell_sources.size() != mesh_ref.get().cell_count())
             throw std::invalid_argument("Euler additional sources must match Mesh cells.");
-        additional_source_rate_ = sum_additional_sources(additional_cell_sources);
+        additional_source_rate_ = detail::sum_additional_sources(additional_cell_sources);
         additional_cell_sources_.assign(additional_cell_sources.begin(), additional_cell_sources.end());
     }
     const auto summary{spatial_.summarize(state())};

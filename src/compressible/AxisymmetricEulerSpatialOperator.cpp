@@ -148,6 +148,22 @@ void add_flux(ConservativeField &residual, const Index cell, const IntegratedFac
 
 } // namespace
 
+EulerIntegralQuantities sum_additional_sources(const std::span<const EulerIntegralQuantities> sources)
+{
+    long double mass{}, mx{}, mr{}, energy{};
+    for (const auto &source : sources)
+    {
+        if (!std::isfinite(source.mass) || !std::isfinite(source.momentum_x) || !std::isfinite(source.momentum_r) ||
+            !std::isfinite(source.energy))
+            throw std::invalid_argument("Euler additional source rates must be finite.");
+        mass += source.mass;
+        mx += source.momentum_x;
+        mr += source.momentum_r;
+        energy += source.energy;
+    }
+    return {finite_value(mass), finite_value(mx), finite_value(mr), finite_value(energy)};
+}
+
 struct AxisymmetricEulerSpatialOperator::LinearWorkspace
 {
     LinearWorkspace(const AxisymmetricGeometry &geometry, const EulerSpatialMode mode, const EulerStencilExtent extent,

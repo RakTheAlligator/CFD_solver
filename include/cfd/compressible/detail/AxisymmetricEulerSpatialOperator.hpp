@@ -31,6 +31,8 @@ enum class EulerSpatialMode : std::uint8_t
     PolynomialParity
 };
 
+[[nodiscard]] EulerIntegralQuantities sum_additional_sources(std::span<const EulerIntegralQuantities> sources);
+
 struct EulerHllcFallbackPoint
 {
     Index face{}, point{};

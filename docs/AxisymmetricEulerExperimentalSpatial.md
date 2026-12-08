@@ -3,7 +3,8 @@
 The [conservative reconstruction](AxisymmetricEulerReconstruction.md)
 can be selected explicitly in the internal spatial operator. The
 unsteady and steady production solvers keep the constant path by
-default. The `spatial` mode of the
+default. The [experimental local steady path](AxisymmetricEulerSteadyReconstruction.md)
+can use the same reconstructed residual and characteristic speeds. The `spatial` mode of the
 [manufactured-solution driver](AxisymmetricEulerManufactured.md)
 assembles projected steady states without advancing in time.
 
