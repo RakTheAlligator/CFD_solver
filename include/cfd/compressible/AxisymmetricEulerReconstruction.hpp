@@ -3,6 +3,7 @@
 #include "cfd/compressible/ConservativeField.hpp"
 #include "cfd/geometry/AxisymmetricReconstructionGeometry.hpp"
 #include "cfd/math/Vector2.hpp"
+#include "cfd/numerics/limiters/ReconstructionLimiter.hpp"
 
 #include <cstdint>
 #include <span>
@@ -10,6 +11,28 @@
 
 namespace cfd
 {
+
+namespace detail
+{
+class AxisymmetricEulerLimiter;
+} // namespace detail
+
+enum class EulerLimiterBounds : std::uint8_t
+{
+    FaceNeighbors, ///< Real cells sharing a face.
+};
+
+/// Scales for regularizing conservative increments. The default unit scales
+/// suit nondimensional cases. Use physical reference units for dimensional data.
+struct EulerReconstructionLimiterOptions
+{
+    ReconstructionLimiter method{ReconstructionLimiter::None};
+    double regularization{0.5};  ///< Dimensionless K, finite and nonnegative.
+    double reference_length{1};  ///< m, finite and strictly positive.
+    double reference_density{1}; ///< kg/m^3, finite and strictly positive.
+    double reference_speed{1};   ///< m/s, finite and strictly positive.
+    EulerLimiterBounds bounds{EulerLimiterBounds::FaceNeighbors};
+};
 
 /// Linear gradient, or the scaled basis coefficients in polynomial parity mode.
 struct ConservativeGradient
@@ -93,6 +116,8 @@ class AxisymmetricEulerReconstruction
                                                       const ConservativeGradient &coefficients, Point2 point) const;
 
   private:
+    friend class detail::AxisymmetricEulerLimiter;
+
     struct StencilEntry
     {
         Index cell{invalid_index};

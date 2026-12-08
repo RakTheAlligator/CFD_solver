@@ -1,0 +1,104 @@
+#pragma once
+
+#include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
+#include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace cfd::verification
+{
+
+inline std::string_view euler_limiter_bounds_name(const EulerLimiterBounds bounds)
+{
+    switch (bounds)
+    {
+    case EulerLimiterBounds::FaceNeighbors:
+        return "face";
+    }
+    throw std::invalid_argument("Unknown Euler limiter bounds policy.");
+}
+
+/// Verification pilots keep their positional arguments before the optional limiter switches.
+inline std::span<char *> positional_euler_arguments(const std::span<char *> arguments)
+{
+    const auto first_option{std::ranges::find_if(arguments.subspan(1),
+                                                 [](const char *v) { return std::string_view{v}.starts_with("--"); })};
+    return arguments.first(static_cast<std::size_t>(first_option - arguments.begin()));
+}
+
+struct EulerReconstructionArguments
+{
+    EulerReconstructionLimiterOptions limiter;
+};
+
+inline detail::EulerSpatialMode parse_euler_spatial_mode(const std::string_view value)
+{
+    using Mode = detail::EulerSpatialMode;
+    if (value == "constant")
+        return Mode::Constant;
+    if (value == "linear")
+        return Mode::Linear;
+    if (value == "parity")
+        return Mode::PolynomialParity;
+    throw std::invalid_argument("Expected constant, linear or parity Euler reconstruction.");
+}
+
+template <typename Argument>
+EulerReconstructionArguments parse_euler_reconstruction(const std::span<Argument> arguments)
+{
+    EulerReconstructionArguments result;
+    auto &limiter{result.limiter};
+    bool parameters{};
+    if (arguments.size() % 2 != 0)
+        throw std::invalid_argument("Each limiter switch requires a value.");
+    for (std::size_t i = 0; i < arguments.size(); i += 2)
+    {
+        const std::string_view key{arguments[i]}, value{arguments[i + 1]};
+        if (key == "--limiter")
+        {
+            if (value == "none")
+                limiter.method = ReconstructionLimiter::None;
+            else if (value == "nishikawa-r3")
+                limiter.method = ReconstructionLimiter::NishikawaR3;
+            else
+                throw std::invalid_argument("Unknown reconstruction limiter: " + std::string{value});
+            continue;
+        }
+        if (key == "--limiter-bounds")
+        {
+            if (value == "face")
+                limiter.bounds = EulerLimiterBounds::FaceNeighbors;
+            else
+                throw std::invalid_argument("Unknown Euler limiter bounds policy: " + std::string{value});
+            parameters = true;
+            continue;
+        }
+        double x{};
+        const auto conversion{std::from_chars(value.begin(), value.end(), x)};
+        if (conversion.ec != std::errc{} || conversion.ptr != value.end() || !std::isfinite(x) ||
+            (key == "--limiter-k" ? x < 0 : !(x > 0)))
+            throw std::invalid_argument("Invalid numeric limiter parameter: " + std::string{key});
+        parameters = true;
+        if (key == "--limiter-k")
+            limiter.regularization = x;
+        else if (key == "--limiter-length")
+            limiter.reference_length = x;
+        else if (key == "--limiter-density")
+            limiter.reference_density = x;
+        else if (key == "--limiter-speed")
+            limiter.reference_speed = x;
+        else
+            throw std::invalid_argument("Unknown limiter switch: " + std::string{key});
+    }
+    if (parameters && limiter.method == ReconstructionLimiter::None)
+        throw std::invalid_argument("Limiter parameters require an active limiter.");
+    return result;
+}
+
+} // namespace cfd::verification

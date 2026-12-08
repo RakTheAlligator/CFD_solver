@@ -135,8 +135,7 @@ Flux failures report the face, sample and adjacent cell IDs.
 Source-point failures report the cell and sample. Targeted
 tests reject a negative reconstructed pressure at a source sample,
 a negative reconstructed face density with admissible source
-samples, and a nonfinite input mean. No clipping, fallback
-or limiting is applied. Pointwise admissibility does not imply
+samples, and a nonfinite input mean. Optional slope limiting acts before flux evaluation. Pointwise admissibility does not imply
 admissibility of a subsequent time-integration stage.
 
 ## Frozen manufactured-solution evidence

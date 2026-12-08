@@ -172,8 +172,9 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Co
                                                  CaloricallyPerfectGas gas, EulerBoundaryConditions boundary_conditions,
                                                  AxisymmetricEulerOptions options,
                                                  const std::span<const EulerIntegralQuantities> additional_cell_sources)
-    : spatial_(mesh_ref, gas, std::move(boundary_conditions), options.spatial_mode), options_(options),
-      states_{ConservativeField{initial_state}, ConservativeField{mesh_ref.get().cell_count()}}
+    : spatial_(mesh_ref, gas, std::move(boundary_conditions), options.spatial_mode, EulerStencilExtent::Automatic,
+               options.limiter),
+      options_(options), states_{ConservativeField{initial_state}, ConservativeField{mesh_ref.get().cell_count()}}
 {
     validate_options(options_);
     if (options_.time_integrator == EulerTimeIntegrator::SspRk2)
@@ -248,19 +249,21 @@ const detail::EulerSpatialAssembly *AxisymmetricEulerSolver::assemble_candidate(
     auto &alternate{*alternate_assembly_};
     double *boundary_seconds{options_.collect_timings ? &timings_.boundary_flux_seconds : nullptr};
     double *reconstruction_seconds{options_.collect_timings ? &timings_.reconstruction_seconds : nullptr};
+    double *limiting_seconds{options_.collect_timings ? &timings_.limiting_seconds : nullptr};
     const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
     const detail::EulerSpatialAssembly *assembled{};
     try
     {
         if (accepted_in_alternate_assembly_)
         {
-            spatial_.assemble(field, boundary_seconds, additional_cell_sources_, reconstruction_seconds);
+            spatial_.assemble(field, boundary_seconds, additional_cell_sources_, reconstruction_seconds,
+                              limiting_seconds);
             assembled = &spatial_.assembly();
         }
         else
         {
-            spatial_.assemble_into(field, alternate, boundary_seconds, additional_cell_sources_,
-                                   reconstruction_seconds);
+            spatial_.assemble_into(field, alternate, boundary_seconds, additional_cell_sources_, reconstruction_seconds,
+                                   limiting_seconds);
             assembled = &alternate;
         }
     }
@@ -285,7 +288,8 @@ void AxisymmetricEulerSolver::prepare_spatial_residual()
         const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
         spatial_.assemble(state(), options_.collect_timings ? &timings_.boundary_flux_seconds : nullptr,
                           additional_cell_sources_,
-                          options_.collect_timings ? &timings_.reconstruction_seconds : nullptr);
+                          options_.collect_timings ? &timings_.reconstruction_seconds : nullptr,
+                          options_.collect_timings ? &timings_.limiting_seconds : nullptr);
         spatial_residual_ready_ = true;
         if (options_.collect_timings)
             timings_.assembly_seconds += std::chrono::duration<double>(Clock::now() - start).count();

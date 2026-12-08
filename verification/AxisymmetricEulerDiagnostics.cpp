@@ -3,6 +3,7 @@
 #include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
 #include "cfd/compressible/EulerFarfieldBoundaryFlux.hpp"
 #include "cfd/compressible/EulerSlipWallFlux.hpp"
+#include "cfd/compressible/detail/AxisymmetricEulerLimiter.hpp"
 #include "cfd/compressible/detail/AxisymmetricEulerQuadrature.hpp"
 #include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
 
@@ -14,6 +15,7 @@
 #include <numbers>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace cfd::verification
@@ -309,18 +311,22 @@ const char *spatial_mode_name(const EulerSpatialMode mode)
 }
 
 void report_spatial_mode(const MmsProbe &probe, const Index nx, const bool axis, const EulerSpatialMode mode,
-                         const std::span<const Index> parents, const std::span<const MmsComponents> exact_fluxes)
+                         const std::span<const Index> parents, const std::span<const MmsComponents> exact_fluxes,
+                         const std::optional<EulerReconstructionLimiterOptions> limiter_probe = std::nullopt)
 {
     const Mesh &mesh{probe.mesh.get()};
     const auto &means{probe.state.get()};
     const CaloricallyPerfectGas gas{mms_gamma, 1};
     const auto start{Clock::now()};
-    detail::AxisymmetricEulerSpatialOperator spatial{mesh, gas, probe.boundaries.get(), mode};
+    const auto limiter{limiter_probe.value_or(EulerReconstructionLimiterOptions{})};
+    const bool limited{limiter.method != ReconstructionLimiter::None};
+    detail::AxisymmetricEulerSpatialOperator spatial{
+        mesh, gas, probe.boundaries.get(), mode, EulerStencilExtent::Automatic, limiter};
     detail::EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
     const auto assemble_start{Clock::now()};
     spatial.assemble_traced(means, trace, probe.sources);
     const auto assembled{Clock::now()};
-    const auto name{spatial_mode_name(mode)};
+    const std::string name{std::string{spatial_mode_name(mode)} + (limited ? "-r3" : "")};
     std::cout << "spatial_time," << nx << ',' << name << ','
               << std::chrono::duration<double>(assemble_start - start).count() << ','
               << std::chrono::duration<double>(assembled - assemble_start).count() << '\n';
@@ -333,12 +339,19 @@ void report_spatial_mode(const MmsProbe &probe, const Index nx, const bool axis,
                                 : detail::EulerFaceRule::GaussTwoPoint};
     std::optional<AxisymmetricEulerReconstruction> fit;
     std::vector<ConservativeGradient> gradients(linear ? means.size() : 0);
+    std::vector<detail::EulerLimiterCell> limiter_cells(limited ? means.size() : 0);
     if (linear)
     {
-        fit.emplace(spatial.geometry(), mode == EulerSpatialMode::LinearRegularAxis
-                                            ? EulerAxisReconstruction::Regular
-                                            : EulerAxisReconstruction::Unconstrained);
+        fit.emplace(spatial.geometry(),
+                    mode == EulerSpatialMode::PolynomialParity    ? EulerAxisReconstruction::PolynomialParity
+                    : mode == EulerSpatialMode::LinearRegularAxis ? EulerAxisReconstruction::Regular
+                                                                  : EulerAxisReconstruction::Unconstrained);
         fit->compute_gradients(means, gradients);
+        if (limited)
+        {
+            const detail::AxisymmetricEulerLimiter measure{spatial.geometry(), *fit, rule, limiter};
+            measure.apply(means, gradients, limiter_cells);
+        }
     }
     const auto sample = [&](const Index cell, const Point2 point) {
         return fit ? fit->evaluate(cell, means.state(cell), gradients[cell], point) : means.state(cell);
@@ -420,7 +433,8 @@ void report_spatial_mode(const MmsProbe &probe, const Index nx, const bool axis,
             max_axis_momentum = std::max(max_axis_momentum, std::abs(at_axis[2]));
             if (fit)
             {
-                const auto dr{components(gradients[cell].dr)};
+                const auto dr{
+                    components(fit->point_gradient(cell, means.state(cell), gradients[cell], {center.x, 0}).dr)};
                 max_even_derivative =
                     std::max({max_even_derivative, std::abs(dr[0]), std::abs(dr[1]), std::abs(dr[3])});
             }
@@ -432,6 +446,63 @@ void report_spatial_mode(const MmsProbe &probe, const Index nx, const bool axis,
                  &part.boundary_trace, &part.boundary_model, &oracle})
             emit(*term);
         std::cout << ',' << integrated_fit - probe.geometric_source[cell] << ',' << geometric - integrated_fit << '\n';
+        if (limiter_probe)
+        {
+            MmsComponents face_error{}, source_error{}, excess{};
+            double min_density{std::numeric_limits<double>::infinity()}, min_pressure{min_density};
+            const auto check_point = [&](const Point2 p, MmsComponents &error) {
+                const auto u{sample(cell, p)};
+                const auto q{gas.evaluate(u).primitive};
+                min_density = std::min(min_density, u.density);
+                min_pressure = std::min(min_pressure, q.pressure);
+                auto result{components(u)};
+                const auto exact{mms_conservative(mms_primitive(p.x, p.y))};
+                for (Index k = 0; k < error.size(); ++k)
+                    error[k] = std::max(error[k], std::abs(result[k] - exact[k]));
+                if (limited)
+                {
+                    if (mode == EulerSpatialMode::PolynomialParity)
+                        result[2] /= p.y;
+                    const auto &bounds{limiter_cells[cell]};
+                    for (Index k = 0; k < excess.size(); ++k)
+                        excess[k] = std::max({excess[k], bounds.lower[k] - result[k], result[k] - bounds.upper[k]});
+                }
+            };
+            const auto offsets{mesh.cell_node_offsets()};
+            for (const auto face : mesh.cell_faces().subspan(offsets[cell], offsets[cell + 1] - offsets[cell]))
+                for (const auto &point : rule.face_points(face))
+                    check_point(point.point, face_error);
+            for (const auto &point : rule.source_points(cell))
+                check_point(point.point, source_error);
+            std::cout << "limiter_cell," << nx << ',' << name << ',' << cell << ',' << center.x << ',' << center.y
+                      << ',' << min_density << ',' << min_pressure;
+            const auto factors{limited ? limiter_cells[cell].coefficient : std::array{1., 1., 1., 1.}};
+            for (const auto coefficient : factors)
+                std::cout << ',' << coefficient;
+            emit(face_error);
+            emit(source_error);
+            if (limited)
+                emit(excess);
+            std::cout << '\n';
+            if (limited)
+            {
+                const auto &observation{limiter_cells[cell]};
+                for (const auto family : {std::string_view{"face"}, std::string_view{"source"}})
+                {
+                    const auto &ratios{family == "face" ? observation.face_ratios : observation.source_ratios};
+                    for (Index k = 0; k < ratios.size(); ++k)
+                    {
+                        const auto &record{ratios[k]};
+                        std::cout << "limiter_ratio," << nx << ',' << name << ',' << cell << ',' << center.x << ','
+                                  << center.y << ',' << family << ',' << k;
+                        for (const auto count : record.count)
+                            std::cout << ',' << count;
+                        std::cout << ',' << record.minimum_coefficient << ',' << record.limiting_ratio << ','
+                                  << record.point << '\n';
+                    }
+                }
+            }
+        }
     }
 
     add_components(sum, components(spatial.boundary_outflow()));
@@ -455,7 +526,8 @@ void report_spatial_mode(const MmsProbe &probe, const Index nx, const bool axis,
 
 } // namespace
 
-void report_mms_spatial_probe(const MmsProbe &probe, const Index nx, const bool axis, const bool include_surface_center)
+void report_mms_spatial_probe(const MmsProbe &probe, const Index nx, const bool axis, const bool include_surface_center,
+                              const std::optional<EulerReconstructionLimiterOptions> limiter_probe)
 {
     const auto &mesh{probe.mesh.get()};
     std::vector<Index> parents;
@@ -468,6 +540,14 @@ void report_mms_spatial_probe(const MmsProbe &probe, const Index nx, const bool 
     {
         const auto [a, b, normal]{face_geometry(mesh, face)};
         reference.push_back(mms_exact_face_flux(a, b, normal));
+    }
+    if (limiter_probe)
+    {
+        const auto mode{axis ? EulerSpatialMode::PolynomialParity : EulerSpatialMode::Linear};
+        report_spatial_mode(probe, nx, axis, mode, parents, reference, EulerReconstructionLimiterOptions{});
+        if (limiter_probe->method != ReconstructionLimiter::None)
+            report_spatial_mode(probe, nx, axis, mode, parents, reference, limiter_probe);
+        return;
     }
     report_spatial_mode(probe, nx, axis, EulerSpatialMode::Constant, parents, reference);
     report_spatial_mode(probe, nx, axis, EulerSpatialMode::Linear, parents, reference);

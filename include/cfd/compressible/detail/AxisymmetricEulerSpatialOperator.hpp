@@ -5,6 +5,7 @@
 #include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
 #include "cfd/compressible/EulerBoundaryConditions.hpp"
 #include "cfd/compressible/EulerDiagnostics.hpp"
+#include "cfd/compressible/EulerFlux.hpp"
 #include "cfd/geometry/AxisymmetricGeometry.hpp"
 
 #include <cstdint>
@@ -106,7 +107,8 @@ class AxisymmetricEulerSpatialOperator
   public:
     AxisymmetricEulerSpatialOperator(BorrowedMesh mesh, CaloricallyPerfectGas gas, EulerBoundaryConditions conditions,
                                      EulerSpatialMode mode = EulerSpatialMode::Constant,
-                                     EulerStencilExtent extent = EulerStencilExtent::Automatic);
+                                     EulerStencilExtent extent = EulerStencilExtent::Automatic,
+                                     EulerReconstructionLimiterOptions limiter = {});
     AxisymmetricEulerSpatialOperator(const AxisymmetricEulerSpatialOperator &) = delete;
     AxisymmetricEulerSpatialOperator &operator=(const AxisymmetricEulerSpatialOperator &) = delete;
     AxisymmetricEulerSpatialOperator(AxisymmetricEulerSpatialOperator &&) noexcept;
@@ -116,13 +118,13 @@ class AxisymmetricEulerSpatialOperator
     /// An optional source span contains one integrated rate per cell.
     void assemble(const ConservativeField &field, double *boundary_seconds = nullptr,
                   std::span<const EulerIntegralQuantities> additional_cell_sources = {},
-                  double *reconstruction_seconds = nullptr);
+                  double *reconstruction_seconds = nullptr, double *limiting_seconds = nullptr);
 
     /// Performs the same operation into separate caller-owned storage. On failure
     /// the supplied storage is incomplete; the default assembly remains intact.
     void assemble_into(const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds = nullptr,
                        std::span<const EulerIntegralQuantities> additional_cell_sources = {},
-                       double *reconstruction_seconds = nullptr);
+                       double *reconstruction_seconds = nullptr, double *limiting_seconds = nullptr);
 
     /// Also records per-face and per-cell integrals. The trace must match this
     /// mesh and its storage must not overlap the additional source span.
@@ -195,7 +197,7 @@ class AxisymmetricEulerSpatialOperator
     template <bool Linear, bool Traced>
     void assemble_impl(const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds,
                        std::span<const EulerIntegralQuantities> additional_cell_sources,
-                       EulerSpatialAssemblyTrace *trace, double *reconstruction_seconds);
+                       EulerSpatialAssemblyTrace *trace, double *reconstruction_seconds, double *limiting_seconds);
 
     BorrowedMesh mesh_;
     AxisymmetricGeometry geometry_;

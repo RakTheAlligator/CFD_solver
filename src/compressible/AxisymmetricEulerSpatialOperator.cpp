@@ -7,12 +7,14 @@
 #include "cfd/compressible/EulerFarfieldBoundaryFlux.hpp"
 #include "cfd/compressible/EulerFlux.hpp"
 #include "cfd/compressible/EulerSlipWallFlux.hpp"
+#include "cfd/compressible/detail/AxisymmetricEulerLimiter.hpp"
 #include "cfd/compressible/detail/AxisymmetricEulerQuadrature.hpp"
 #include "cfd/mesh/Mesh.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -143,7 +145,8 @@ void add_flux(ConservativeField &residual, const Index cell, const IntegratedFac
 
 struct AxisymmetricEulerSpatialOperator::LinearWorkspace
 {
-    LinearWorkspace(const AxisymmetricGeometry &geometry, const EulerSpatialMode mode, const EulerStencilExtent extent)
+    LinearWorkspace(const AxisymmetricGeometry &geometry, const EulerSpatialMode mode, const EulerStencilExtent extent,
+                    const EulerReconstructionLimiterOptions options)
         : reconstruction(geometry,
                          mode == EulerSpatialMode::PolynomialParity    ? EulerAxisReconstruction::PolynomialParity
                          : mode == EulerSpatialMode::LinearRegularAxis ? EulerAxisReconstruction::Regular
@@ -153,6 +156,8 @@ struct AxisymmetricEulerSpatialOperator::LinearWorkspace
                                                                              : EulerFaceRule::GaussTwoPoint),
           gradients(geometry.mesh().cell_count())
     {
+        if (options.method != ReconstructionLimiter::None)
+            limiter.emplace(geometry, reconstruction, quadrature, options);
     }
 
     [[nodiscard]] ConservativeState evaluate(const ConservativeField &field, const Index cell, const Point2 point) const
@@ -182,17 +187,22 @@ struct AxisymmetricEulerSpatialOperator::LinearWorkspace
     AxisymmetricEulerReconstruction reconstruction;
     AxisymmetricEulerQuadrature quadrature;
     std::vector<ConservativeGradient> gradients;
+    std::optional<AxisymmetricEulerLimiter> limiter;
 };
 
 AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(BorrowedMesh mesh_ref, CaloricallyPerfectGas gas,
                                                                    EulerBoundaryConditions conditions,
                                                                    const EulerSpatialMode mode,
-                                                                   const EulerStencilExtent extent)
+                                                                   const EulerStencilExtent extent,
+                                                                   const EulerReconstructionLimiterOptions limiter)
     : mesh_(mesh_ref), geometry_(mesh_ref), gas_(gas), boundary_conditions_(std::move(conditions)),
       assembly_(mesh_ref.get().cell_count()), face_areas_(mesh_ref.get().face_count()),
       boundary_group_areas_(mesh_ref.get().boundary_groups().size())
 {
     const Mesh &mesh{mesh_ref.get()};
+    if (limiter.method != ReconstructionLimiter::None &&
+        (mode == EulerSpatialMode::Constant || mode == EulerSpatialMode::LinearRegularAxis))
+        throw std::invalid_argument("Euler limiting requires unrestricted linear or polynomial parity reconstruction.");
     validate_boundary_geometry(mesh, boundary_conditions_);
     for (Index face = 0; face < mesh.face_count(); ++face)
     {
@@ -225,7 +235,7 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(BorrowedMesh 
     case EulerSpatialMode::LinearRegularAxis:
     case EulerSpatialMode::LinearSurfaceCenter:
     case EulerSpatialMode::PolynomialParity:
-        linear_ = std::make_unique<LinearWorkspace>(geometry_, mode, extent);
+        linear_ = std::make_unique<LinearWorkspace>(geometry_, mode, extent, limiter);
         break;
     default:
         throw std::invalid_argument("Unknown Euler spatial reconstruction mode.");
@@ -278,20 +288,23 @@ EulerFieldSummary AxisymmetricEulerSpatialOperator::summarize(const Conservative
 
 void AxisymmetricEulerSpatialOperator::assemble(const ConservativeField &field, double *boundary_seconds,
                                                 const std::span<const EulerIntegralQuantities> additional_cell_sources,
-                                                double *reconstruction_seconds)
+                                                double *reconstruction_seconds, double *limiting_seconds)
 {
-    assemble_into(field, assembly_, boundary_seconds, additional_cell_sources, reconstruction_seconds);
+    assemble_into(field, assembly_, boundary_seconds, additional_cell_sources, reconstruction_seconds,
+                  limiting_seconds);
 }
 
 void AxisymmetricEulerSpatialOperator::assemble_into(
     const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds,
-    const std::span<const EulerIntegralQuantities> additional_cell_sources, double *reconstruction_seconds)
+    const std::span<const EulerIntegralQuantities> additional_cell_sources, double *reconstruction_seconds,
+    double *limiting_seconds)
 {
     if (linear_ != nullptr)
         assemble_impl<true, false>(field, output, boundary_seconds, additional_cell_sources, nullptr,
-                                   reconstruction_seconds);
+                                   reconstruction_seconds, limiting_seconds);
     else
-        assemble_impl<false, false>(field, output, boundary_seconds, additional_cell_sources, nullptr, nullptr);
+        assemble_impl<false, false>(field, output, boundary_seconds, additional_cell_sources, nullptr, nullptr,
+                                    nullptr);
 }
 
 void AxisymmetricEulerSpatialOperator::assemble_traced(
@@ -303,16 +316,16 @@ void AxisymmetricEulerSpatialOperator::assemble_traced(
     if (storage_overlaps(additional_cell_sources, trace.face_fluxes()))
         throw std::invalid_argument("Euler assembly trace cannot overlap the additional cell sources.");
     if (linear_ != nullptr)
-        assemble_impl<true, true>(field, assembly_, nullptr, additional_cell_sources, &trace, nullptr);
+        assemble_impl<true, true>(field, assembly_, nullptr, additional_cell_sources, &trace, nullptr, nullptr);
     else
-        assemble_impl<false, true>(field, assembly_, nullptr, additional_cell_sources, &trace, nullptr);
+        assemble_impl<false, true>(field, assembly_, nullptr, additional_cell_sources, &trace, nullptr, nullptr);
 }
 
 template <bool Linear, bool Traced>
 void AxisymmetricEulerSpatialOperator::assemble_impl(
     const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds,
     const std::span<const EulerIntegralQuantities> additional_cell_sources, EulerSpatialAssemblyTrace *trace,
-    double *reconstruction_seconds)
+    double *reconstruction_seconds, double *limiting_seconds)
 {
     const Mesh &mesh{mesh_.get()};
     if (field.size() != mesh.cell_count() || output.residual_.size() != mesh.cell_count())
@@ -327,6 +340,13 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
         linear_->reconstruction.compute_gradients(field, linear_->gradients);
         if (reconstruction_seconds != nullptr)
             *reconstruction_seconds += std::chrono::duration<double>(Clock::now() - start).count();
+        if (linear_->limiter.has_value())
+        {
+            const auto limiter_start{limiting_seconds != nullptr ? Clock::now() : Clock::time_point{}};
+            linear_->limiter->apply(field, linear_->gradients);
+            if (limiting_seconds != nullptr)
+                *limiting_seconds += std::chrono::duration<double>(Clock::now() - limiter_start).count();
+        }
     }
     auto &residual{output.residual_};
     auto &wave_sums{output.wave_sums_};

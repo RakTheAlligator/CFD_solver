@@ -3,6 +3,7 @@
 #include "cfd/compressible/EulerSlipWallFlux.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
 #include "support/AxisymmetricEulerDiagnostics.hpp"
+#include "support/EulerLimiterArguments.hpp"
 #include "support/VerificationStatistics.hpp"
 #include "support/VolumeErrorNorms.hpp"
 
@@ -16,6 +17,7 @@
 #include <iostream>
 #include <limits>
 #include <locale>
+#include <memory>
 #include <numbers>
 #include <optional>
 #include <stdexcept>
@@ -387,7 +389,8 @@ void frozen_diagnostics(const Mesh &mesh, const EulerBoundaryConditions &bc, con
 
 ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const Reference &ref, const Index nx,
                       const Index steps, const Clock::time_point deadline, const bool rk2,
-                      const EulerSpatialDiscretization reconstruction, const bool corner_history = false)
+                      const EulerSpatialDiscretization reconstruction, const EulerReconstructionArguments controls,
+                      const bool corner_history = false)
 {
     const auto setup_start{Clock::now()};
     const double dt{final_time / steps};
@@ -402,7 +405,8 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
          .collect_timings = rk2,
          .maximum_rejected_steps = 1,
          .time_integrator = rk2 ? EulerTimeIntegrator::SspRk2 : EulerTimeIntegrator::ForwardEuler,
-         .spatial_mode = reconstruction},
+         .spatial_mode = reconstruction,
+         .limiter = controls.limiter},
         ref.sources};
     const auto production_source{components(solver.additional_source_rate())};
     for (Index n = 0; n < equations.size(); ++n)
@@ -460,12 +464,15 @@ ConservativeField run(const Mesh &mesh, const EulerBoundaryConditions &bc, const
         std::cout << "rk_cost," << nx << ',' << steps << ',' << cost.assembly_seconds << ','
                   << cost.reconstruction_seconds << ',' << cost.boundary_flux_seconds << ',' << cost.time_update_seconds
                   << '\n';
+        if (controls.limiter.method != ReconstructionLimiter::None)
+            std::cout << "limiter_cost," << nx << ',' << steps << ',' << cost.limiting_seconds << '\n';
     }
     return accepted;
 }
 
 RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells topology,
-                          const Index coarse_steps_per_n, const Clock::time_point deadline, const std::string_view mode)
+                          const Index coarse_steps_per_n, const Clock::time_point deadline, const std::string_view mode,
+                          const EulerReconstructionArguments controls)
 {
     const auto prepare_start{Clock::now()};
     auto fixture{make_axisymmetric_mms_case(nx, axis, topology)};
@@ -488,9 +495,15 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
     if (mode.starts_with("corner-"))
     {
         if (history)
-            (void)run(mesh, fixture.boundaries, ref, nx, coarse_steps_per_n * nx, deadline, rk2, reconstruction, true);
+            (void)run(mesh, fixture.boundaries, ref, nx, coarse_steps_per_n * nx, deadline, rk2, reconstruction,
+                      controls, true);
         else
             report_mms_corner_probe(probe, nx, mode);
+        return {};
+    }
+    if (mode == "limiter-frozen")
+    {
+        report_mms_spatial_probe(probe, nx, axis, false, controls.limiter);
         return {};
     }
     if (mode == "frozen")
@@ -511,7 +524,7 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
     const auto advance = [&](Index steps) {
         if (mode == "exact-boundary")
             return run_mms_exact_boundary(probe, nx, steps, final_time, deadline);
-        return run(mesh, fixture.boundaries, ref, nx, steps, deadline, rk2, reconstruction);
+        return run(mesh, fixture.boundaries, ref, nx, steps, deadline, rk2, reconstruction, controls);
     };
     const Index steps{coarse_steps_per_n * nx};
     std::optional<ConservativeField> coarsest;
@@ -674,20 +687,25 @@ EulerTubeCells parse_topology(const std::string_view token)
         return EulerTubeCells::AxialHybridReversed;
     throw std::invalid_argument("Unknown MMS topology.");
 }
+
 } // namespace
 
 int main(const int argc, char **argv)
 {
     try
     {
-        const std::span<char *> args{argv, static_cast<Index>(argc)};
+        const std::span<char *> arguments{argv, static_cast<Index>(argc)};
+        const auto args{positional_euler_arguments(arguments)};
+        const auto controls{parse_euler_reconstruction(arguments.subspan(args.size()))};
+        const auto &limiter{controls.limiter};
         if (args.size() < 2 || args.size() > 7 ||
             (std::string_view{args[1]} != "axis" && std::string_view{args[1]} != "annulus"))
             throw std::invalid_argument("Usage: cfd_axisymmetric_euler_mms annulus|axis [max_N "
                                         "[quad|tri|hybrid|tri-reversed|hybrid-reversed [min_N [4|8 "
                                         "[frozen|spatial|exact-boundary|ssprk2|ssprk2-axis|corner-history|"
                                         "corner-parity|corner-corrected|corner-wide|corner-linear|corner-point|"
-                                        "corner-fixed]]]]]");
+                                        "corner-fixed|limiter-frozen]]]]] [--limiter none|nishikawa-r3] "
+                                        "[--limiter-bounds face]");
         const bool axis{std::string_view{args[1]} == "axis"};
         const Index maximum{args.size() >= 3 ? parse_level(args[2]) : levels.back()};
         const std::string_view topology_name{args.size() >= 4 ? args[3] : "quad"};
@@ -705,8 +723,11 @@ int main(const int argc, char **argv)
                                              "corner-linear", "corner-point", "corner-fixed"})};
         const bool corner{std::ranges::find(corner_modes, mode) != corner_modes.end()};
         if (mode != "standard" && mode != "frozen" && mode != "spatial" && mode != "exact-boundary" &&
-            mode != "ssprk2" && mode != "ssprk2-axis" && !corner)
+            mode != "ssprk2" && mode != "ssprk2-axis" && mode != "limiter-frozen" && !corner)
             throw std::invalid_argument("Unknown MMS diagnostic mode.");
+        if (limiter.method != ReconstructionLimiter::None && mode != "ssprk2" && mode != "ssprk2-axis" &&
+            mode != "limiter-frozen" && mode != "corner-history")
+            throw std::invalid_argument("This MMS mode does not support a reconstruction limiter.");
         if (corner && (!axis || minimum < 16 || maximum > 32))
             throw std::invalid_argument("Corner probes require a tube at N=16 or N=32.");
         if (mode == "exact-boundary" && (axis || topology != EulerTubeCells::Quad))
@@ -719,13 +740,17 @@ int main(const int argc, char **argv)
         std::cout.imbue(std::locale::classic());
         std::cout << std::scientific << std::setprecision(mode == "standard" ? 10 : 17);
         std::cout << "domain," << args[1] << "\ntopology," << topology_name << '\n';
+        if (limiter.method != ReconstructionLimiter::None)
+            std::cout << "limiter,nishikawa-r3," << limiter.regularization << ',' << limiter.reference_length << ','
+                      << limiter.reference_density << ',' << limiter.reference_speed << ','
+                      << euler_limiter_bounds_name(limiter.bounds) << '\n';
         RegionalNorms previous{};
         Index old_nx{};
         for (const Index nx : levels)
         {
             if (nx < minimum || nx > maximum)
                 continue;
-            const auto current{study_level(nx, axis, topology, coarse_steps_per_n, deadline, mode)};
+            const auto current{study_level(nx, axis, topology, coarse_steps_per_n, deadline, mode, controls)};
             if (old_nx != 0)
                 report_orders(previous, current, old_nx, nx);
             previous = current;

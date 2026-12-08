@@ -118,6 +118,7 @@ add_library(
     src/numerics/ScalarDiffusionOperator.cpp
     src/numerics/ScalarTransportAssembler.cpp
     src/numerics/SteadyScalarTransportSolver.cpp
+    src/numerics/limiters/ReconstructionLimiter.cpp
 )
 
 target_include_directories(
@@ -158,6 +159,7 @@ add_library(
     src/compressible/EulerFlux.cpp
     src/compressible/AxisymmetricEulerQuadrature.cpp
     src/compressible/AxisymmetricEulerReconstruction.cpp
+    src/compressible/AxisymmetricEulerLimiter.cpp
     src/compressible/AxisymmetricEulerSpatialOperator.cpp
     src/compressible/AxisymmetricEulerSolver.cpp
     src/compressible/AxisymmetricEulerSteadySolver.cpp
@@ -484,6 +486,12 @@ if(BUILD_TESTING)
     target_link_libraries(cfd_axisymmetric_euler_spatial_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_axisymmetric_euler_spatial_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
     set_tests_properties(axisymmetric_euler_spatial PROPERTIES TIMEOUT 12)
+
+    cfd_add_test(cfd_reconstruction_limiter_tests reconstruction_limiter tests/ReconstructionLimiterTests.cpp)
+    cfd_add_test(cfd_axisymmetric_euler_limiter_tests axisymmetric_euler_limiter tests/AxisymmetricEulerLimiterTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_limiter_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_limiter_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
 
     cfd_add_test(cfd_axisymmetric_euler_time_tests axisymmetric_euler_time tests/AxisymmetricEulerTimeIntegrationTests.cpp)
     target_link_libraries(cfd_axisymmetric_euler_time_tests PRIVATE cfd_compressible)

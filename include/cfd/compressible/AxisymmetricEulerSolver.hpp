@@ -30,15 +30,16 @@ struct AxisymmetricEulerOptions
     Index maximum_rejected_steps{std::numeric_limits<Index>::max()}; ///< Cumulative safety limit, never exceeded.
     EulerTimeIntegrator time_integrator{EulerTimeIntegrator::ForwardEuler};
     EulerSpatialDiscretization spatial_mode{EulerSpatialDiscretization::Constant};
+    EulerReconstructionLimiterOptions limiter{};
 
     [[nodiscard]] bool uses_legacy_discretization() const noexcept
     {
         return time_integrator == EulerTimeIntegrator::ForwardEuler &&
-               spatial_mode == EulerSpatialDiscretization::Constant;
+               spatial_mode == EulerSpatialDiscretization::Constant && limiter.method == ReconstructionLimiter::None;
     }
 };
 
-/// Diagnostics of the last accepted step; counters are cumulative.
+/// Diagnostics of the last accepted step; step counters are cumulative.
 struct AxisymmetricEulerResult
 {
     double time{};
