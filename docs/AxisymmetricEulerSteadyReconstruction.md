@@ -7,8 +7,11 @@ the existing Nishikawa R3 limiter and its bounds independently from
 conservative positivity contraction. The stationary solver accepts only
 Rusanov without fallback. Stationary HLLC, the specialized spatial
 diagnostic modes, and limiter or contraction with constant reconstruction
-are rejected explicitly. Transient checkpoint encoding is unchanged.
-The stationary interfaces do not expose a checkpoint or resume contract.
+are rejected explicitly. The continuation contract supports exact restart
+and separate initialization from version 2 checkpoints. See the
+[checkpoint guide](EulerContinuationCheckpoint.md). The later study
+reports converged TRI and hybrid results and a CPU baseline. See the
+[stationary performance study](AxisymmetricEulerSteadyPerformance.md).
 
 ## Residual and local Jacobi update
 

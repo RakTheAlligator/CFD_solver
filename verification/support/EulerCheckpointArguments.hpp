@@ -18,12 +18,14 @@ struct EulerCheckpointArguments
     std::optional<std::filesystem::path> seed;
     std::optional<std::filesystem::path> output;
     Index stop_after{};
+    bool collect_timings{true};
     std::vector<std::string_view> numerical;
 };
 
 inline EulerCheckpointArguments parse_checkpoint_arguments(const std::span<char *> arguments)
 {
     EulerCheckpointArguments result;
+    bool timings_seen{};
     if (arguments.size() % 2 != 0)
         throw std::invalid_argument("Each Euler checkpoint or numerical switch requires a value.");
     for (Index i = 0; i < arguments.size(); i += 2)
@@ -47,6 +49,13 @@ inline EulerCheckpointArguments parse_checkpoint_arguments(const std::span<char 
             const auto parsed{std::from_chars(value.data(), value.data() + value.size(), result.stop_after)};
             if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || result.stop_after == 0)
                 throw std::invalid_argument("Euler checkpoint stop-after count must be a positive integer.");
+        }
+        else if (key == "--timings")
+        {
+            if (timings_seen || (value != "on" && value != "off"))
+                throw std::invalid_argument("Expected one --timings on|off switch.");
+            timings_seen = true;
+            result.collect_timings = value == "on";
         }
         else
         {
