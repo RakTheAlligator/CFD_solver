@@ -42,12 +42,20 @@ Problem problem(const std::string_view name)
         return {{1, 0, 0, 1}, {.125, 0, 0, .1}, .05, .01};
     if (name == "lax")
         return {{.445, .698, 0, 3.528}, {.5, 0, 0, .571}, .05, .01};
-    if (name == "double")
+    if (name == "double" || name == "double-seeded")
         return {{1, -2.5, 0, .4}, {1, 2.5, 0, .4}, .05, .01};
     if (name == "transonic")
         return {{1, .75, 0, 1}, {.125, 0, 0, .1}, .05, .01};
     if (name == "pressure" || name == "pressure-seeded")
         return {{1, 0, 0, 1000}, {1, 0, 0, .01}, .004, .0015};
+    if (name == "standing-shock" || name == "standing-shock-seeded")
+    {
+        constexpr double mach{6}, m2{mach * mach};
+        constexpr double p{1. / (gamma * m2)};
+        constexpr double compression{(gamma + 1.) * m2 / ((gamma - 1.) * m2 + 2.)};
+        constexpr double pressure_ratio{1. + 2. * gamma / (gamma + 1.) * (m2 - 1.)};
+        return {{1., 1., 0., p}, {compression, 1. / compression, 0., p * pressure_ratio}, .24, .04};
+    }
     if (name == "radial")
         return {{}, {}, .03, .003};
     throw std::invalid_argument("Unknown Euler discontinuity fixture.");
@@ -317,7 +325,8 @@ int main(const int argc, char **argv)
         const std::string_view name{args[1]};
         const auto data{problem(name)};
         auto options{scheme(args[2])};
-        bool matched_snapshots{};
+        const bool standing{name == "standing-shock" || name == "standing-shock-seeded"};
+        bool matched_snapshots{standing};
         for (Index i = 7; i < args.size(); i += 2)
             if (std::string_view{args[i]} == "--snapshots" && std::string_view{args[i + 1]} == "matched")
                 matched_snapshots = true;
@@ -326,7 +335,7 @@ int main(const int argc, char **argv)
         options.collect_hllc_fallback_points = options.flux.fallback == EulerHllcFallback::Rusanov;
         const auto nx{positive_index(args[3])}, nr{positive_index(args[4])}, divisor{positive_index(args[6])};
         const auto shape{topology(args[5])};
-        if (nx > 400 || nr > 40 || divisor > 4 || (name == "radial" && shape != EulerTubeCells::Quad))
+        if (nx > 400 || nr > 40 || divisor > 4 || ((standing || name == "radial") && shape != EulerTubeCells::Quad))
             throw std::invalid_argument("Study mesh, topology or step subdivision outside the supported range.");
         const bool radial{name == "radial"};
         const auto built{build_mesh(make_euler_tube(nx, nr, shape))};
@@ -356,9 +365,34 @@ int main(const int argc, char **argv)
                         field.set_state(cell, gas.to_conservative(seed));
                     }
             }
+            if (name == "standing-shock-seeded" || name == "double-seeded")
+                for (Index cell = 0; cell < field.size(); ++cell)
+                    if (const auto [x, r]{mesh.cell_centers()[cell]}; x > .5 && x < .5 + 1. / static_cast<double>(nx))
+                    {
+                        auto seed{data.right};
+                        if (standing)
+                        {
+                            // A short-wave transverse pressure mode in the first downstream column.
+                            seed.pressure *= 1. + 1.e-6 * std::cos(std::numbers::pi * static_cast<double>(nr - 1) * r);
+                        }
+                        else
+                        {
+                            // A regular radial velocity in the first column to the right of the seam.
+                            seed.velocity_r = 1.e-6 * std::sqrt(gas.gamma() * seed.pressure / seed.density) *
+                                              std::sin(2 * std::numbers::pi * r);
+                        }
+                        field.set_state(cell, gas.to_conservative(seed));
+                    }
         }
-        const auto boundary_conditions{radial ? radial_conditions() : euler_tube_conditions()};
-        AxisymmetricEulerSolver solver{mesh, field, gas, boundary_conditions, options};
+        const auto boundary_conditions = [&] {
+            if (standing)
+                return EulerBoundaryConditions{4,
+                                               {EulerBoundaryConditionType::Axis, EulerBoundaryConditionType::SlipWall,
+                                                EulerBoundaryCondition::supersonic_inlet(data.left),
+                                                EulerBoundaryCondition::pressure_outlet(data.right.pressure)}};
+            return radial ? radial_conditions() : euler_tube_conditions();
+        };
+        AxisymmetricEulerSolver solver{mesh, field, gas, boundary_conditions(), options};
         const double cap{data.dt_per_cell / static_cast<double>(divisor) / static_cast<double>(radial ? nr : nx)};
         std::cout << std::scientific << std::setprecision(17);
         std::cout << "case," << name << ',' << args[2] << ',' << nx << ',' << nr << ',' << args[5] << ',' << divisor

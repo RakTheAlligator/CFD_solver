@@ -6,6 +6,10 @@ Euler or SSP-RK2. The strict mode is the default when HLLC is selected.
 Rusanov fallback is explicit and applies separately at each interior face
 quadrature point.
 
+The [follow-up robustness study](EulerFluxRobustness.md) separates model
+pressure from conservative star-state admissibility and measures transverse
+errors on refined hybrid meshes and a perturbed standing shock.
+
 ## Local Riemann model
 
 For an owner-to-neighbor unit normal $n$, let $u_K=v_K\cdot n$,
