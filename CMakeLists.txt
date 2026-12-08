@@ -179,6 +179,13 @@ add_library(
 target_link_libraries(cfd_compressible PUBLIC cfd_core)
 cfd_enable_warnings(cfd_compressible)
 
+add_library(cfd_euler_configuration STATIC
+    src/configuration/EulerCase.cpp
+)
+target_link_libraries(cfd_euler_configuration PUBLIC cfd_compressible)
+target_include_directories(cfd_euler_configuration PRIVATE ${PROJECT_SOURCE_DIR}/src)
+cfd_enable_warnings(cfd_euler_configuration)
+
 # -----------------------------------------------------------------------------
 # Main executable
 # -----------------------------------------------------------------------------
@@ -405,6 +412,7 @@ if(BUILD_TESTING)
     cfd_add_test(cfd_euler_checkpoint_tests euler_checkpoint tests/EulerCheckpointTests.cpp)
     target_link_libraries(cfd_euler_checkpoint_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_euler_checkpoint_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
 
     cfd_add_test(
         cfd_incompressible_case_initialization_tests

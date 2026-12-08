@@ -1,5 +1,6 @@
 #include "cfd/input/OpenFOAMCaseReader.hpp"
 
+#include "cfd/input/CaseDictionary.hpp"
 #include "cfd/mesh/Boundary.hpp"
 #include "cfd/mesh/Cell.hpp"
 #include "cfd/mesh/Mesh.hpp"
@@ -81,10 +82,23 @@ std::string read_file(const std::filesystem::path &file_path)
 class CaseParser
 {
   public:
-    explicit CaseParser(std::filesystem::path file_path)
-        : file_path_(std::move(file_path)), source_(read_file(file_path_))
+    explicit CaseParser(const std::filesystem::path &file_path) : CaseParser(file_path, read_file(file_path))
+    {
+    }
+
+    CaseParser(std::filesystem::path file_path, std::string source)
+        : file_path_(std::move(file_path)), source_(std::move(source))
     {
         advance();
+    }
+
+    [[nodiscard]] CaseDictionary parse_dictionary(const std::string_view object)
+    {
+        static_cast<void>(parse_foam_header("dictionary", object));
+        CaseDictionary result;
+        parse_entries(result, {}, 0);
+        result.source = std::move(source_);
+        return result;
     }
 
     [[nodiscard]]
@@ -222,6 +236,36 @@ class CaseParser
     }
 
   private:
+    void parse_entries(CaseDictionary &result, const std::string &prefix, const unsigned depth)
+    {
+        if (depth > 16)
+            fail_current("Dictionary nesting exceeds 16 blocks.");
+        const auto end{depth == 0 ? TokenKind::End : TokenKind::RightBrace};
+        while (current_.kind != end)
+        {
+            const auto key{take_key(prefix.empty() ? "dictionary" : std::string_view{prefix})};
+            const auto path{prefix + std::string{key.text}};
+            const auto [entry, inserted]{result.entries.try_emplace(path, DictionaryEntry{key.line, {}})};
+            if (!inserted)
+                fail(key.line, "Duplicate entry '" + path + "'.");
+            if (current_.kind == TokenKind::LeftBrace)
+            {
+                advance();
+                parse_entries(result, path + '/', depth + 1);
+                expect(TokenKind::RightBrace, "'}'");
+                continue;
+            }
+            if (current_.kind == TokenKind::Number)
+            {
+                const auto number{take_number(path)};
+                entry->second.value = DictionaryNumber{number.number, std::string{number.text}};
+            }
+            else
+                entry->second.value = std::string{take_word("a value for " + path).text};
+            expect(TokenKind::Semicolon, "';' after " + path);
+        }
+    }
+
     [[noreturn]]
     void fail(const std::size_t line, const std::string &message) const
     {
@@ -1624,9 +1668,20 @@ ControlInput read_control_dict(const std::filesystem::path &file_path)
     return parser.parse_control_dict();
 }
 
+CaseDictionary read_case_dictionary(const std::filesystem::path &path, const std::string_view object)
+{
+    CaseParser parser{path};
+    return parser.parse_dictionary(object);
+}
+
 MeshInput read_mesh_dict(const std::filesystem::path &file_path)
 {
-    CaseParser parser{file_path};
+    return read_mesh_dict_source(file_path, read_file(file_path));
+}
+
+MeshInput read_mesh_dict_source(const std::filesystem::path &file_path, std::string source)
+{
+    CaseParser parser{file_path, std::move(source)};
     MeshInput input{parser.parse_mesh_dict()};
     if (auto *nozzle = std::get_if<RpaNozzleGeometry>(&input.geometry); nozzle && nozzle->file.is_relative())
     {
