@@ -1,15 +1,21 @@
 #include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
 
+#include "../SpansOverlap.hpp"
 #include "EulerFiniteValue.hpp"
+#include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
 #include "cfd/compressible/EulerCharacteristicBoundaryFlux.hpp"
 #include "cfd/compressible/EulerFarfieldBoundaryFlux.hpp"
 #include "cfd/compressible/EulerFlux.hpp"
 #include "cfd/compressible/EulerSlipWallFlux.hpp"
+#include "cfd/compressible/detail/AxisymmetricEulerLimiter.hpp"
+#include "cfd/compressible/detail/AxisymmetricEulerPositivity.hpp"
+#include "cfd/compressible/detail/AxisymmetricEulerQuadrature.hpp"
 #include "cfd/mesh/Mesh.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -18,6 +24,31 @@ namespace cfd::detail
 namespace
 {
 using Clock = std::chrono::steady_clock;
+
+// Attach the quadrature location without conflating physical and arithmetic failures.
+template <typename Calculate, typename Context> auto with_point_context(Calculate calculate, Context context)
+{
+    try
+    {
+        return calculate();
+    }
+    catch (const EulerStateAdmissibilityError &error)
+    {
+        throw EulerStateAdmissibilityError(context() + ": " + error.what());
+    }
+    catch (const EulerBoundaryCompatibilityError &error)
+    {
+        throw EulerBoundaryCompatibilityError(context() + ": " + error.what());
+    }
+    catch (const EulerHllcModelError &error)
+    {
+        throw EulerHllcModelError(context() + ": " + error.what());
+    }
+    catch (const std::runtime_error &error)
+    {
+        throw std::runtime_error(context() + ": " + error.what());
+    }
+}
 
 bool is_characteristic(const EulerBoundaryConditionType type) noexcept
 {
@@ -50,9 +81,9 @@ void validate_boundary_geometry(const Mesh &mesh, const EulerBoundaryConditions 
     }
 }
 
-RusanovFluxResult boundary_flux(const ConservativeState &inside, const Vector2 normal,
-                                const EulerBoundaryCondition &condition, const CaloricallyPerfectGas &gas,
-                                const double group_area)
+EulerNumericalFluxResult boundary_flux(const ConservativeState &inside, const Vector2 normal,
+                                       const EulerBoundaryCondition &condition, const CaloricallyPerfectGas &gas,
+                                       const double group_area)
 {
     switch (condition.type())
     {
@@ -80,9 +111,9 @@ RusanovFluxResult boundary_flux(const ConservativeState &inside, const Vector2 n
     throw std::runtime_error("Unexpected zero-area Axis flux evaluation.");
 }
 
-RusanovFluxResult timed_boundary_flux(const ConservativeState &inside, const Vector2 normal,
-                                      const EulerBoundaryCondition &condition, const CaloricallyPerfectGas &gas,
-                                      const double group_area, double *seconds)
+EulerNumericalFluxResult timed_boundary_flux(const ConservativeState &inside, const Vector2 normal,
+                                             const EulerBoundaryCondition &condition, const CaloricallyPerfectGas &gas,
+                                             const double group_area, double *seconds)
 {
     const auto start{seconds != nullptr ? Clock::now() : Clock::time_point{}};
     const auto flux{boundary_flux(inside, normal, condition, gas, group_area)};
@@ -91,29 +122,114 @@ RusanovFluxResult timed_boundary_flux(const ConservativeState &inside, const Vec
     return flux;
 }
 
-void add_flux(ConservativeField &residual, const Index cell, const EulerFlux &flux, const double signed_area)
+struct IntegratedFaceFlux
+{
+    long double mass{}, momentum_x{}, momentum_r{}, energy{}, wave{};
+
+    void add(const EulerNumericalFluxResult &numerical, const double area)
+    {
+        mass += static_cast<long double>(area) * numerical.flux.mass;
+        momentum_x += static_cast<long double>(area) * numerical.flux.momentum_x;
+        momentum_r += static_cast<long double>(area) * numerical.flux.momentum_r;
+        energy += static_cast<long double>(area) * numerical.flux.energy;
+        wave += static_cast<long double>(area) * numerical.maximum_wave_speed;
+    }
+};
+
+void add_flux(ConservativeField &residual, const Index cell, const IntegratedFaceFlux &flux, const int sign)
 {
     auto value{residual.state(cell)};
-    value.density =
-        finite_value(static_cast<long double>(value.density) + signed_area * static_cast<long double>(flux.mass));
-    value.momentum_x = finite_value(static_cast<long double>(value.momentum_x) +
-                                    signed_area * static_cast<long double>(flux.momentum_x));
-    value.momentum_r = finite_value(static_cast<long double>(value.momentum_r) +
-                                    signed_area * static_cast<long double>(flux.momentum_r));
-    value.total_energy_density = finite_value(static_cast<long double>(value.total_energy_density) +
-                                              signed_area * static_cast<long double>(flux.energy));
+    value.density = finite_value(value.density + sign * flux.mass);
+    value.momentum_x = finite_value(value.momentum_x + sign * flux.momentum_x);
+    value.momentum_r = finite_value(value.momentum_r + sign * flux.momentum_r);
+    value.total_energy_density = finite_value(value.total_energy_density + sign * flux.energy);
     residual.set_state(cell, value);
 }
 
 } // namespace
 
-AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(BorrowedMesh mesh_ref, CaloricallyPerfectGas gas,
-                                                                   EulerBoundaryConditions conditions)
+EulerIntegralQuantities sum_additional_sources(const std::span<const EulerIntegralQuantities> sources)
+{
+    long double mass{}, mx{}, mr{}, energy{};
+    for (const auto &source : sources)
+    {
+        if (!std::isfinite(source.mass) || !std::isfinite(source.momentum_x) || !std::isfinite(source.momentum_r) ||
+            !std::isfinite(source.energy))
+            throw std::invalid_argument("Euler additional source rates must be finite.");
+        mass += source.mass;
+        mx += source.momentum_x;
+        mr += source.momentum_r;
+        energy += source.energy;
+    }
+    return {finite_value(mass), finite_value(mx), finite_value(mr), finite_value(energy)};
+}
+
+struct AxisymmetricEulerSpatialOperator::LinearWorkspace
+{
+    LinearWorkspace(const AxisymmetricGeometry &geometry, const EulerSpatialMode mode, const EulerStencilExtent extent,
+                    const EulerReconstructionLimiterOptions options)
+        : reconstruction(geometry,
+                         mode == EulerSpatialMode::PolynomialParity    ? EulerAxisReconstruction::PolynomialParity
+                         : mode == EulerSpatialMode::LinearRegularAxis ? EulerAxisReconstruction::Regular
+                                                                       : EulerAxisReconstruction::Unconstrained,
+                         extent),
+          quadrature(geometry, mode == EulerSpatialMode::LinearSurfaceCenter ? EulerFaceRule::SurfaceCenter
+                                                                             : EulerFaceRule::GaussTwoPoint),
+          gradients(geometry.mesh().cell_count())
+    {
+        if (options.method != ReconstructionLimiter::None)
+            limiter.emplace(geometry, reconstruction, quadrature, options);
+    }
+
+    [[nodiscard]] ConservativeState evaluate(const ConservativeField &field, const Index cell, const Point2 point) const
+    {
+        return reconstruction.evaluate(cell, field.state(cell), gradients[cell], point);
+    }
+
+    [[nodiscard]] double radial_source(const ConservativeField &field, const Index cell,
+                                       const CaloricallyPerfectGas &gas) const
+    {
+        const auto points{quadrature.source_points(cell)};
+        long double rate{};
+        for (Index q = 0; q < points.size(); ++q)
+        {
+            const auto [point, weight]{points[q]};
+            const auto pressure{
+                with_point_context([&] { return gas.evaluate(evaluate(field, cell, point)).primitive.pressure; },
+                                   [&] {
+                                       return "Euler pressure-source quadrature in cell " + std::to_string(cell) +
+                                              ", point " + std::to_string(q);
+                                   })};
+            rate += static_cast<long double>(weight) * pressure;
+        }
+        return finite_value(rate);
+    }
+
+    AxisymmetricEulerReconstruction reconstruction;
+    AxisymmetricEulerQuadrature quadrature;
+    std::vector<ConservativeGradient> gradients;
+    std::optional<AxisymmetricEulerLimiter> limiter;
+};
+
+AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(
+    BorrowedMesh mesh_ref, CaloricallyPerfectGas gas, EulerBoundaryConditions conditions, const EulerSpatialMode mode,
+    const EulerStencilExtent extent, const EulerReconstructionLimiterOptions limiter, const EulerPositivity positivity,
+    const EulerFluxOptions flux, const bool collect_hllc_fallback_points)
     : mesh_(mesh_ref), geometry_(mesh_ref), gas_(gas), boundary_conditions_(std::move(conditions)),
-      residual_(mesh_ref.get().cell_count()), wave_sums_(mesh_ref.get().cell_count()),
-      face_areas_(mesh_ref.get().face_count()), boundary_group_areas_(mesh_ref.get().boundary_groups().size())
+      assembly_(mesh_ref.get().cell_count()), face_areas_(mesh_ref.get().face_count()),
+      boundary_group_areas_(mesh_ref.get().boundary_groups().size()), positivity_(positivity),
+      interior_flux_(select_euler_flux(flux)), collect_hllc_fallback_points_(collect_hllc_fallback_points)
 {
     const Mesh &mesh{mesh_ref.get()};
+    if (limiter.method != ReconstructionLimiter::None &&
+        (mode == EulerSpatialMode::Constant || mode == EulerSpatialMode::LinearRegularAxis))
+        throw std::invalid_argument("Euler limiting requires unrestricted linear or polynomial parity reconstruction.");
+    if (positivity_ != EulerPositivity::None && positivity_ != EulerPositivity::ConservativeContraction)
+        throw std::invalid_argument("Unknown Euler positivity mechanism.");
+    if (positivity_ == EulerPositivity::ConservativeContraction &&
+        (mode == EulerSpatialMode::Constant || mode == EulerSpatialMode::LinearRegularAxis))
+        throw std::invalid_argument(
+            "Euler positivity requires unrestricted linear or polynomial parity reconstruction.");
     validate_boundary_geometry(mesh, boundary_conditions_);
     for (Index face = 0; face < mesh.face_count(); ++face)
     {
@@ -136,11 +252,32 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(BorrowedMesh 
         if (boundary_conditions_[group] == EulerBoundaryConditionType::MassFlowInlet &&
             !(boundary_group_areas_[group] > 0.0))
             throw std::invalid_argument("Euler mass inlet group must have a positive revolution area.");
+    switch (mode)
+    {
+    case EulerSpatialMode::Constant:
+        if (extent != EulerStencilExtent::Automatic && extent != EulerStencilExtent::Minimal)
+            throw std::invalid_argument("Constant Euler reconstruction does not use a least-squares stencil.");
+        break;
+    case EulerSpatialMode::Linear:
+    case EulerSpatialMode::LinearRegularAxis:
+    case EulerSpatialMode::LinearSurfaceCenter:
+    case EulerSpatialMode::PolynomialParity:
+        linear_ = std::make_unique<LinearWorkspace>(geometry_, mode, extent, limiter);
+        break;
+    default:
+        throw std::invalid_argument("Unknown Euler spatial reconstruction mode.");
+    }
 }
+
+AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(AxisymmetricEulerSpatialOperator &&) noexcept =
+    default;
+AxisymmetricEulerSpatialOperator::~AxisymmetricEulerSpatialOperator() = default;
 
 void AxisymmetricEulerSpatialOperator::validate_boundary_state(const Mesh &mesh, const ConservativeField &field,
                                                                const Index face) const
 {
+    if (linear_ != nullptr)
+        throw std::logic_error("Linear Euler boundary states are checked at quadrature points during assembly.");
     const auto area{mesh.face_area_vectors()[face]};
     const double length{mesh.face_lengths()[face]};
     const Vector2 normal{area.x / length, area.y / length};
@@ -177,76 +314,212 @@ EulerFieldSummary AxisymmetricEulerSpatialOperator::summarize(const Conservative
 }
 
 void AxisymmetricEulerSpatialOperator::assemble(const ConservativeField &field, double *boundary_seconds,
-                                                const std::span<const EulerIntegralQuantities> additional_cell_sources)
+                                                const std::span<const EulerIntegralQuantities> additional_cell_sources,
+                                                double *reconstruction_seconds, double *limiting_seconds,
+                                                double *positivity_seconds)
+{
+    assemble_into(field, assembly_, boundary_seconds, additional_cell_sources, reconstruction_seconds, limiting_seconds,
+                  positivity_seconds);
+}
+
+void AxisymmetricEulerSpatialOperator::assemble_into(
+    const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds,
+    const std::span<const EulerIntegralQuantities> additional_cell_sources, double *reconstruction_seconds,
+    double *limiting_seconds, double *positivity_seconds)
+{
+    if (linear_ != nullptr)
+        assemble_impl<true, false>(field, output, boundary_seconds, additional_cell_sources, nullptr,
+                                   reconstruction_seconds, limiting_seconds, positivity_seconds);
+    else
+        assemble_impl<false, false>(field, output, boundary_seconds, additional_cell_sources, nullptr, nullptr, nullptr,
+                                    nullptr);
+}
+
+void AxisymmetricEulerSpatialOperator::assemble_traced(
+    const ConservativeField &field, EulerSpatialAssemblyTrace &trace,
+    const std::span<const EulerIntegralQuantities> additional_cell_sources)
+{
+    if (trace.face_fluxes_.size() != face_areas_.size() || trace.cell_radial_sources_.size() != residual().size())
+        throw std::invalid_argument("Euler assembly trace cardinality must match Mesh faces and cells.");
+    if (storage_overlaps(additional_cell_sources, trace.face_fluxes()))
+        throw std::invalid_argument("Euler assembly trace cannot overlap the additional cell sources.");
+    if (linear_ != nullptr)
+        assemble_impl<true, true>(field, assembly_, nullptr, additional_cell_sources, &trace, nullptr, nullptr,
+                                  nullptr);
+    else
+        assemble_impl<false, true>(field, assembly_, nullptr, additional_cell_sources, &trace, nullptr, nullptr,
+                                   nullptr);
+}
+
+template <bool Linear, bool Traced>
+void AxisymmetricEulerSpatialOperator::assemble_impl(
+    const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds,
+    const std::span<const EulerIntegralQuantities> additional_cell_sources, EulerSpatialAssemblyTrace *trace,
+    double *reconstruction_seconds, double *limiting_seconds, double *positivity_seconds)
 {
     const Mesh &mesh{mesh_.get()};
-    if (field.size() != mesh.cell_count())
-        throw std::invalid_argument("Euler field cardinality must match Mesh cells.");
+    if (field.size() != mesh.cell_count() || output.residual_.size() != mesh.cell_count())
+        throw std::invalid_argument("Euler field and assembly cardinalities must match Mesh cells.");
+    if (&field == &output.residual_)
+        throw std::invalid_argument("Euler assembly output must not alias its input field.");
     if (!additional_cell_sources.empty() && additional_cell_sources.size() != field.size())
         throw std::invalid_argument("Euler additional sources must match Mesh cells.");
-    std::fill(wave_sums_.begin(), wave_sums_.end(), 0.0);
+    output.positivity_ = {};
+    output.hllc_fallback_ = {};
+    output.hllc_fallback_points_.clear();
+    if constexpr (Traced)
+        trace->hllc_fallback_points_.clear();
+    if constexpr (Linear)
+    {
+        const auto start{reconstruction_seconds != nullptr ? Clock::now() : Clock::time_point{}};
+        linear_->reconstruction.compute_gradients(field, linear_->gradients);
+        if (reconstruction_seconds != nullptr)
+            *reconstruction_seconds += std::chrono::duration<double>(Clock::now() - start).count();
+        if (linear_->limiter.has_value())
+        {
+            const auto limiter_start{limiting_seconds != nullptr ? Clock::now() : Clock::time_point{}};
+            linear_->limiter->apply(field, linear_->gradients);
+            if (limiting_seconds != nullptr)
+                *limiting_seconds += std::chrono::duration<double>(Clock::now() - limiter_start).count();
+        }
+        if (positivity_ == EulerPositivity::ConservativeContraction)
+        {
+            const auto positivity_start{positivity_seconds != nullptr ? Clock::now() : Clock::time_point{}};
+            output.positivity_ = AxisymmetricEulerPositivity::apply(mesh, linear_->reconstruction, linear_->quadrature,
+                                                                    field, linear_->gradients);
+            if (positivity_seconds != nullptr)
+                *positivity_seconds += std::chrono::duration<double>(Clock::now() - positivity_start).count();
+        }
+    }
+    auto &residual{output.residual_};
+    auto &wave_sums{output.wave_sums_};
+    std::fill(wave_sums.begin(), wave_sums.end(), 0.0);
     long double source{};
     for (Index cell = 0; cell < mesh.cell_count(); ++cell)
     {
-        const double pressure{gas_.evaluate(field.state(cell)).primitive.pressure};
-        const double radial{
-            finite_value(static_cast<long double>(geometry_.cell_radial_source_coefficients()[cell]) * pressure)};
-        residual_.set_state(cell, {0.0, 0.0, radial, 0.0});
+        double radial{};
+        if constexpr (Linear)
+            radial = linear_->radial_source(field, cell, gas_);
+        else
+        {
+            const double pressure{gas_.evaluate(field.state(cell)).primitive.pressure};
+            radial =
+                finite_value(static_cast<long double>(geometry_.cell_radial_source_coefficients()[cell]) * pressure);
+        }
+        if constexpr (Traced)
+            trace->cell_radial_sources_[cell] = radial;
+        residual.set_state(cell, {0.0, 0.0, radial, 0.0});
         source += radial;
     }
-    radial_source_ = finite_value(source);
+    output.radial_source_ = finite_value(source);
     long double mass{}, mx{}, mr{}, energy{}, mass_in{}, mass_out{};
     for (Index face = 0; face < mesh.face_count(); ++face)
     {
         const double area{face_areas_[face]};
         if (area == 0.0)
+        {
+            if constexpr (Traced)
+                trace->face_fluxes_[face] = {};
             continue; // No flux, wave contribution, or axis-area normalization.
+        }
         const auto adjacency{mesh.face_adjacencies()[face]};
         const auto area_2d{mesh.face_area_vectors()[face]};
         const double length{mesh.face_lengths()[face]};
         const Vector2 normal{area_2d.x / length, area_2d.y / length};
-        const auto left{field.state(adjacency.owner)};
-        const auto numerical{
-            adjacency.is_boundary()
-                ? timed_boundary_flux(left, normal, boundary_conditions_.condition(mesh.face_boundary_ids()[face]),
-                                      gas_, boundary_group_areas_[mesh.face_boundary_ids()[face]], boundary_seconds)
-                : compute_rusanov_flux(left, field.state(adjacency.neighbor), normal, gas_)};
-        const double wave{finite_value(static_cast<long double>(area) * numerical.maximum_wave_speed)};
-        wave_sums_[adjacency.owner] = finite_value(static_cast<long double>(wave_sums_[adjacency.owner]) + wave);
-        add_flux(residual_, adjacency.owner, numerical.flux, -area);
-        if (!adjacency.is_boundary())
+        const auto numerical = [&](const ConservativeState &left, const auto &right) {
+            if (adjacency.is_boundary())
+            {
+                const auto group{mesh.face_boundary_ids()[face]};
+                return timed_boundary_flux(left, normal, boundary_conditions_.condition(group), gas_,
+                                           boundary_group_areas_[group], boundary_seconds);
+            }
+            return interior_flux_(left, right(), normal, gas_);
+        };
+        IntegratedFaceFlux flux;
+        const auto add_point = [&](const EulerNumericalFluxResult &value, const double weight, const Index point) {
+            flux.add(value, weight);
+            if (value.fallback_reason != EulerHllcFailure::None)
+            {
+                ++output.hllc_fallback_.count.at(static_cast<Index>(value.fallback_reason) - 1);
+                if (collect_hllc_fallback_points_)
+                    output.hllc_fallback_points_.push_back({face, point, value.fallback_reason});
+                if constexpr (Traced)
+                    trace->hllc_fallback_points_.push_back({face, point, value.fallback_reason});
+            }
+        };
+        if constexpr (Linear)
         {
-            add_flux(residual_, adjacency.neighbor, numerical.flux, area);
-            wave_sums_[adjacency.neighbor] =
-                finite_value(static_cast<long double>(wave_sums_[adjacency.neighbor]) + wave);
+            const auto points{linear_->quadrature.face_points(face)};
+            for (Index q = 0; q < points.size(); ++q)
+            {
+                const auto [point, weight]{points[q]};
+                const auto point_flux{with_point_context(
+                    [&] {
+                        return numerical(linear_->evaluate(field, adjacency.owner, point),
+                                         [&] { return linear_->evaluate(field, adjacency.neighbor, point); });
+                    },
+                    [&] {
+                        auto context{"Euler reconstructed flux on face " + std::to_string(face) + ", point " +
+                                     std::to_string(q) + ", owner cell " + std::to_string(adjacency.owner)};
+                        if (!adjacency.is_boundary())
+                            context += ", neighbor cell " + std::to_string(adjacency.neighbor);
+                        return context;
+                    })};
+                add_point(point_flux, weight, q);
+            }
         }
         else
         {
-            const long double boundary_mass{static_cast<long double>(area) * numerical.flux.mass};
+            try
+            {
+                add_point(numerical(field.state(adjacency.owner), [&] { return field.state(adjacency.neighbor); }),
+                          area, 0);
+            }
+            catch (const EulerHllcModelError &error)
+            {
+                throw EulerHllcModelError("Euler flux on face " + std::to_string(face) + ": " + error.what());
+            }
+        }
+
+        if constexpr (Traced)
+            trace->face_fluxes_[face] = {finite_value(flux.mass), finite_value(flux.momentum_x),
+                                         finite_value(flux.momentum_r), finite_value(flux.energy)};
+        const double wave{finite_value(flux.wave)};
+        wave_sums[adjacency.owner] = finite_value(static_cast<long double>(wave_sums[adjacency.owner]) + wave);
+        add_flux(residual, adjacency.owner, flux, -1);
+        if (!adjacency.is_boundary())
+        {
+            add_flux(residual, adjacency.neighbor, flux, 1);
+            wave_sums[adjacency.neighbor] =
+                finite_value(static_cast<long double>(wave_sums[adjacency.neighbor]) + wave);
+        }
+        else
+        {
+            const long double boundary_mass{flux.mass};
             mass += boundary_mass;
             mass_in += std::max(-boundary_mass, 0.0L);
             mass_out += std::max(boundary_mass, 0.0L);
-            mx += static_cast<long double>(area) * numerical.flux.momentum_x;
-            mr += static_cast<long double>(area) * numerical.flux.momentum_r;
-            energy += static_cast<long double>(area) * numerical.flux.energy;
+            mx += flux.momentum_x;
+            mr += flux.momentum_r;
+            energy += flux.energy;
         }
     }
-    boundary_outflow_ = {finite_value(mass), finite_value(mx), finite_value(mr), finite_value(energy)};
-    mass_flow_in_ = finite_value(mass_in);
-    mass_flow_out_ = finite_value(mass_out);
+    output.boundary_outflow_ = {finite_value(mass), finite_value(mx), finite_value(mr), finite_value(energy)};
+    output.mass_flow_in_ = finite_value(mass_in);
+    output.mass_flow_out_ = finite_value(mass_out);
     // Keep the geometric-pressure/face cancellation and the unforced path intact.
     for (Index cell = 0; cell < additional_cell_sources.size(); ++cell)
     {
-        const auto rate{residual_.state(cell)};
+        const auto rate{residual.state(cell)};
         const auto extra{additional_cell_sources[cell]};
-        residual_.set_state(cell, {finite_value(static_cast<long double>(rate.density) + extra.mass),
-                                   finite_value(static_cast<long double>(rate.momentum_x) + extra.momentum_x),
-                                   finite_value(static_cast<long double>(rate.momentum_r) + extra.momentum_r),
-                                   finite_value(static_cast<long double>(rate.total_energy_density) + extra.energy)});
+        residual.set_state(cell, {finite_value(static_cast<long double>(rate.density) + extra.mass),
+                                  finite_value(static_cast<long double>(rate.momentum_x) + extra.momentum_x),
+                                  finite_value(static_cast<long double>(rate.momentum_r) + extra.momentum_r),
+                                  finite_value(static_cast<long double>(rate.total_energy_density) + extra.energy)});
     }
 }
 
-EulerResidualEvaluation AxisymmetricEulerSpatialOperator::summarize_residual() const
+EulerResidualEvaluation EulerSpatialAssembly::summarize_residual() const
 {
     std::array<long double, 4> absolute{};
     for (Index cell = 0; cell < residual_.size(); ++cell)

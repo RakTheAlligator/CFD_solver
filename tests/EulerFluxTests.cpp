@@ -166,6 +166,104 @@ void test_inputs_unchanged()
             "Right state changed.");
     require(normal.x == 0.6 && normal.y == 0.8, "Normal changed.");
 }
+
+void test_hllc_contacts_and_orientation()
+{
+    const cfd::CaloricallyPerfectGas gas{2.0, 3.0};
+    using cfd::compute_hllc_flux;
+    constexpr cfd::Vector2 normal{0.6, 0.8};
+    require_flux(compute_hllc_flux(left, left, normal, gas).flux, {10., 36., 48., 225.});
+    const auto shear{compute_hllc_flux({1., 0., 4., 9.}, {1., 0., -4., 9.}, {1., 0.}, gas)};
+    require_flux(shear.flux, {0., 1., 0., 0.});
+    require_near(shear.maximum_wave_speed, std::sqrt(10.), tolerance,
+                 "The Roe sound speed must account for the jump of tangential velocity.");
+    for (const double u : {-0.5, 0., 0.5})
+    {
+        // Two densities and two tangential velocities, with the same p=2 and normal speed.
+        const cfd::ConservativeState a{1., u, 1., 2. + .5 * (u * u + 1.)};
+        const cfd::ConservativeState b{2., 2. * u, -4., 2. + u * u + 4.};
+        const auto upwind{u >= 0. ? a : b};
+        const cfd::EulerFlux expected{upwind.density * u, upwind.momentum_x * u + 2., upwind.momentum_r * u,
+                                      (upwind.total_energy_density + 2.) * u};
+        const auto axial{compute_hllc_flux(a, b, {1., 0.}, gas)};
+        require_flux(axial.flux, expected);
+        const auto rotate = [&](const cfd::ConservativeState &s) {
+            return cfd::ConservativeState{s.density, normal.x * s.momentum_x - normal.y * s.momentum_r,
+                                          normal.y * s.momentum_x + normal.x * s.momentum_r, s.total_energy_density};
+        };
+        const auto oblique{compute_hllc_flux(rotate(a), rotate(b), normal, gas)};
+        const cfd::EulerFlux rotated{expected.mass, normal.x * expected.momentum_x - normal.y * expected.momentum_r,
+                                     normal.y * expected.momentum_x + normal.x * expected.momentum_r, expected.energy};
+        require_flux(oblique.flux, rotated);
+        const auto reverse{compute_hllc_flux(rotate(b), rotate(a), {-normal.x, -normal.y}, gas)};
+        require_flux(reverse.flux, {-rotated.mass, -rotated.momentum_x, -rotated.momentum_r, -rotated.energy});
+        require_near(reverse.maximum_wave_speed, axial.maximum_wave_speed, tolerance,
+                     "HLLC wave speed is not invariant.");
+    }
+}
+
+void test_hllc_shock_and_compression()
+{
+    const cfd::CaloricallyPerfectGas gas{1.4, 1.};
+    constexpr double mach{3.};
+    constexpr double gamma{1.4};
+    const double upstream{mach * std::sqrt(gamma)};
+    const double density_ratio{(gamma + 1.) * mach * mach / ((gamma - 1.) * mach * mach + 2.)};
+    const double pressure_ratio{1. + 2. * gamma / (gamma + 1.) * (mach * mach - 1.)};
+    // Galilean shift of a Rankine–Hugoniot normal shock. The shock and both wave bounds go right.
+    const double u{upstream + 5.};
+    const cfd::ConservativeState a{1., u, 0., 1. / (gamma - 1.) + .5 * u * u};
+    const auto b{gas.to_conservative({density_ratio, upstream / density_ratio + 5., 0., pressure_ratio})};
+    const cfd::EulerFlux expected{u, u * u + 1., 0., (a.total_energy_density + 1.) * u};
+    const auto rightgoing{cfd::compute_hllc_flux(a, b, {1., 0.}, gas)};
+    const auto leftgoing{cfd::compute_hllc_flux(b, a, {-1., 0.}, gas)};
+    require_flux(rightgoing.flux, expected);
+    require_flux(leftgoing.flux, {-expected.mass, -expected.momentum_x, 0., -expected.energy});
+    require(rightgoing.maximum_wave_speed >= u + std::sqrt(gamma) - tolerance, "HLLC acoustic envelope too small.");
+    const auto c{gas.to_conservative({1., 1., 0., 1.})};
+    const auto d{gas.to_conservative({1., -1., 0., 1.})};
+    // Symmetric compression has SM=0 and the outer Davis speeds dominate the Roe speeds.
+    require_flux(cfd::compute_hllc_flux(c, d, {1., 0.}, gas).flux, {0., 3. + std::sqrt(gamma), 0., 0.});
+}
+
+void test_hllc_failure_policies_and_scales()
+{
+    const cfd::CaloricallyPerfectGas gas{1.4, 1.};
+    using cfd::compute_hllc_flux;
+    using cfd::EulerHllcFailure;
+    using cfd::EulerHllcFallback;
+    const auto a{gas.to_conservative({1., -2.5, 0., .4})}, b{gas.to_conservative({1., 2.5, 0., .4})};
+    require_throws<cfd::EulerHllcModelError>([&] { (void)compute_hllc_flux(a, b, {1., 0.}, gas); },
+                                             "Strict HLLC accepted a negative model pressure.");
+    const auto fallback{compute_hllc_flux(a, b, {1., 0.}, gas, EulerHllcFallback::Rusanov)};
+    const auto rusanov{cfd::compute_rusanov_flux(a, b, {1., 0.}, gas)};
+    require(fallback.fallback_reason == EulerHllcFailure::StarPressure, "Missing model-pressure failure.");
+    require_flux(fallback.flux, rusanov.flux);
+    require(fallback.maximum_wave_speed == rusanov.maximum_wave_speed, "Fallback used an unrelated wave speed.");
+    const auto cold{gas.to_conservative({1., 0., 0., 1.e-80})};
+    const auto dilute{gas.to_conservative({1.e-100, -2., 0., 1.e-101})};
+    require(compute_hllc_flux(cold, dilute, {1., 0.}, gas, EulerHllcFallback::Rusanov).fallback_reason ==
+                EulerHllcFailure::WaveFan,
+            "An unresolved wave fan must be reported before dividing by its width.");
+    for (const double scale : {1.e-150, 1.e150})
+    {
+        const auto l{gas.to_conservative({scale, .5, 1., scale})};
+        const auto r{gas.to_conservative({.5 * scale, .5, -1., scale})};
+        const auto f{compute_hllc_flux(l, r, {1., 0.}, gas).flux};
+        require_flux({f.mass / scale, f.momentum_x / scale, f.momentum_r / scale, f.energy / scale},
+                     {.5, 1.25, .5, .5 * (gas.gamma() / (gas.gamma() - 1.) + .625)});
+    }
+    for (const auto invalid : {cfd::ConservativeState{}, cfd::ConservativeState{1., 2., 0., 1.},
+                               cfd::ConservativeState{1., 0., 0., std::numeric_limits<double>::quiet_NaN()}})
+        require_throws<cfd::EulerStateAdmissibilityError>(
+            [&] { (void)compute_hllc_flux(invalid, b, {1., 0.}, gas, EulerHllcFallback::Rusanov); },
+            "HLLC fallback was allowed to hide an invalid input trace.");
+    require_throws<std::invalid_argument>([&] { (void)compute_hllc_flux(a, b, {0., 0.}, gas); },
+                                          "HLLC accepted an invalid normal.");
+    require_throws<std::invalid_argument>(
+        [&] { (void)cfd::select_euler_flux({cfd::EulerNumericalFlux::Rusanov, EulerHllcFallback::Rusanov}); },
+        "Rusanov accepted an HLLC fallback option.");
+}
 } // namespace
 
 int main()
@@ -180,5 +278,8 @@ int main()
     failures +=
         cfd::test::run_test("Euler flux numerical ranges", test_flux_ranges_and_avoidable_intermediate_overflow);
     failures += cfd::test::run_test("Euler inputs unchanged", test_inputs_unchanged);
+    failures += cfd::test::run_test("HLLC contacts and orientation", test_hllc_contacts_and_orientation);
+    failures += cfd::test::run_test("HLLC shock and compression", test_hllc_shock_and_compression);
+    failures += cfd::test::run_test("HLLC failure policies and scales", test_hllc_failure_policies_and_scales);
     return cfd::test::finish_tests(failures, "Euler flux");
 }

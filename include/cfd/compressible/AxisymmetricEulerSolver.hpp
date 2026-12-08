@@ -3,13 +3,23 @@
 #include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
 
 #include <array>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace cfd
 {
+
+enum class EulerTimeIntegrator : std::uint8_t
+{
+    ForwardEuler,
+    SspRk2
+};
+
+using EulerSpatialDiscretization = detail::EulerSpatialMode;
 
 struct AxisymmetricEulerOptions
 {
@@ -18,9 +28,23 @@ struct AxisymmetricEulerOptions
     Index maximum_steps{1000000};    ///< Total accepted-step limit over the solver lifetime.
     bool collect_timings{false};     ///< Optional wall-clock instrumentation, including per-boundary-face clocks.
     Index maximum_rejected_steps{std::numeric_limits<Index>::max()}; ///< Cumulative safety limit, never exceeded.
+    EulerTimeIntegrator time_integrator{EulerTimeIntegrator::ForwardEuler};
+    EulerSpatialDiscretization spatial_mode{EulerSpatialDiscretization::Constant};
+    EulerReconstructionLimiterOptions limiter{};
+    EulerPositivity positivity{EulerPositivity::None};
+    EulerFluxOptions flux{};
+    bool collect_hllc_fallback_points{false}; ///< Store face and quadrature IDs for the last accepted step.
+
+    [[nodiscard]] bool uses_legacy_discretization() const noexcept
+    {
+        return time_integrator == EulerTimeIntegrator::ForwardEuler &&
+               spatial_mode == EulerSpatialDiscretization::Constant && limiter.method == ReconstructionLimiter::None &&
+               positivity == EulerPositivity::None && flux.method == EulerNumericalFlux::Rusanov &&
+               flux.fallback == EulerHllcFallback::Reject;
+    }
 };
 
-/// Diagnostics of the last accepted step; counters are cumulative.
+/// Diagnostics of the last accepted step; step counters are cumulative.
 struct AxisymmetricEulerResult
 {
     double time{};
@@ -33,10 +57,12 @@ struct AxisymmetricEulerResult
     double minimum_pressure{};
     double maximum_pressure{};
     EulerIntegralQuantities integrals;
-    EulerIntegralQuantities boundary_outflow_rate;
-    double radial_pressure_source_rate{};
+    EulerIntegralQuantities boundary_outflow_rate; ///< Last accepted step's stage-weighted mean.
+    double radial_pressure_source_rate{};          ///< Last accepted step's stage-weighted mean.
     /// I_new - I_old + dt*(boundary_outflow - geometric_source - additional_source).
     EulerIntegralQuantities balance_error;
+    EulerPositivityDiagnostics positivity; ///< Spatial evaluations used to advance the last accepted step.
+    EulerHllcDiagnostics hllc_fallback;    ///< Same advancing-stage scope as positivity.
     bool operator==(const AxisymmetricEulerResult &) const = default;
 };
 
@@ -45,6 +71,9 @@ struct AxisymmetricEulerRestartState
 {
     ConservativeField conservative;
     AxisymmetricEulerResult diagnostics;
+    std::vector<detail::EulerHllcFallbackPoint> fallback_points{};
+    Index first_stage_fallback_count{};
+    Index additional_source_count{};
 };
 
 /// Current-state CFL proposal, before final-time clipping or positivity retries.
@@ -56,7 +85,7 @@ struct EulerCflEvaluation
     std::span<const double> cell_wave_sums; ///< sum_f(|S_axi,f| * lambda_f), using the actual flux/BC waves.
 };
 
-/// First-order, no-swirl axisymmetric Euler / Rusanov / global forward Euler.
+/// Transient no-swirl axisymmetric Euler with independent spatial and time schemes.
 ///
 /// Owns precomputed revolution metrics, BCs and persistent current/candidate,
 /// residual and wave-sum buffers. The initial state is deep-copied once; steps
@@ -79,13 +108,14 @@ class AxisymmetricEulerSolver
                             std::span<const EulerIntegralQuantities> additional_cell_sources = {});
 
     /// Restores a validated accepted state; scratch is recomputed, timing counters restart at zero.
-    /// Mesh/EOS/BC compatibility across files belongs to the checkpoint reader.
+    /// The caller supplies the original discretization and integrated source rates.
+    /// Exact compatibility across files belongs to the checkpoint reader.
     /// @throws std::invalid_argument For inconsistent times, counters or diagnostics.
     AxisymmetricEulerSolver(BorrowedMesh mesh, const AxisymmetricEulerRestartState &restart, CaloricallyPerfectGas gas,
-                            EulerBoundaryConditions boundary_conditions, AxisymmetricEulerOptions options = {});
+                            EulerBoundaryConditions boundary_conditions, AxisymmetricEulerOptions options = {},
+                            std::span<const EulerIntegralQuantities> additional_cell_sources = {});
 
     /// Deep copy of conservative storage, only when explicitly requested (e.g. checkpoint).
-    /// @throws std::logic_error If configured with additional sources, which the restart cannot store.
     [[nodiscard]] AxisymmetricEulerRestartState restart_state() const;
 
     AxisymmetricEulerSolver(const AxisymmetricEulerSolver &) = delete;
@@ -114,6 +144,10 @@ class AxisymmetricEulerSolver
         return timings_;
     }
 
+    /// Points from the last accepted step, separated by advancing stage (zero or one).
+    /// Empty when collection is disabled. A successful step or move invalidates the view.
+    [[nodiscard]] std::span<const detail::EulerHllcFallbackPoint> hllc_fallback_points(Index stage) const;
+
     /// Domain sum of the time-independent additional rates, excluding radial pressure.
     [[nodiscard]] EulerIntegralQuantities additional_source_rate() const noexcept
     {
@@ -136,9 +170,12 @@ class AxisymmetricEulerSolver
     /// dt = CFL*min(V/sum(A*lambda)); zero-area axis faces contribute nothing.
     /// The radial source is explicit; this face CFL alone is not a positivity
     /// theorem. Inadmissible candidates halve dt, with a bounded attempt count.
-    /// Candidate EOS failures and typed characteristic incompatibilities halve dt.
-    /// Characteristic faces are checked before acceptance using the same flux
-    /// evaluation as assembly. Other arithmetic and configuration failures propagate.
+    /// Experimental schemes also check the candidate spatial assembly before
+    /// committing. SSP-RK2 checks the CFL bound at its second evaluation state.
+    /// With contraction enabled, both Euler updates inside SSP-RK2 must be
+    /// admissible before the final convex average is checked.
+    /// Candidate admissibility and typed reference/boundary/HLLC model failures halve dt. Failures
+    /// on the already accepted state, and other assembly errors, propagate.
     /// On failure the last accepted state/time are preserved; rejected-step counts
     /// include all tested invalid candidates. Diagnostics describe accepted steps.
     /// @throws std::invalid_argument If final_time is non-finite or earlier than time.
@@ -150,14 +187,22 @@ class AxisymmetricEulerSolver
     const AxisymmetricEulerResult &advance_to(double final_time);
 
   private:
+    [[nodiscard]] const detail::EulerSpatialAssembly &accepted_assembly() const;
+    [[nodiscard]] const detail::EulerSpatialAssembly *assemble_candidate(const ConservativeField &field,
+                                                                         const char *context, std::string &failure);
     void prepare_spatial_residual();
     double prepare_time_step();
 
     detail::AxisymmetricEulerSpatialOperator spatial_;
     AxisymmetricEulerOptions options_;
     std::array<ConservativeField, 2> states_;
+    std::optional<ConservativeField> first_stage_;
+    std::optional<detail::EulerSpatialAssembly> alternate_assembly_;
+    bool accepted_in_alternate_assembly_{};
     Index current_{};
     AxisymmetricEulerResult result_;
+    std::vector<detail::EulerHllcFallbackPoint> fallback_points_, trial_fallback_points_;
+    Index first_stage_fallback_count_{};
     bool spatial_residual_ready_{};
     std::optional<double> assembled_time_step_; ///< Valid only for the current accepted state and steady BCs.
     AxisymmetricEulerTimings timings_;

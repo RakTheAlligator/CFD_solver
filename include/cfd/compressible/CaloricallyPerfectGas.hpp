@@ -2,8 +2,17 @@
 
 #include "cfd/compressible/ConservativeField.hpp"
 
+#include <stdexcept>
+
 namespace cfd
 {
+
+/// Nonfinite conservative state or reconstruction, or nonpositive density/internal energy.
+class EulerStateAdmissibilityError : public std::runtime_error
+{
+  public:
+    using std::runtime_error::runtime_error;
+};
 
 /// Independent primitive variables; velocities are Cartesian x and radial r.
 struct PrimitiveState

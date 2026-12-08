@@ -12,6 +12,13 @@
 namespace cfd
 {
 
+/// Local physical trace unavailable for the sampled interior and boundary data.
+class EulerBoundaryCompatibilityError : public std::runtime_error
+{
+  public:
+    using std::runtime_error::runtime_error;
+};
+
 enum class EulerBoundaryConditionType : std::uint8_t
 {
     Axis,                 ///< Zero integrated flux; both face endpoints must lie on r=0.

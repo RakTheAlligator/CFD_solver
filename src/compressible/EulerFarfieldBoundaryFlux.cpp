@@ -45,7 +45,7 @@ long double wave_curve(const NormalState &state, const long double log_pressure,
 long double star_pressure(const NormalState &left, const NormalState &right, const long double gamma)
 {
     if (right.un - left.un >= 2.0L * (left.sound + right.sound) / (gamma - 1.0L))
-        throw std::runtime_error("Euler farfield: vacuum-generating normal Riemann data are unsupported.");
+        throw EulerBoundaryCompatibilityError("Euler farfield: vacuum-generating normal Riemann data are unsupported.");
     const auto function = [&](const long double log_pressure) {
         return wave_curve(left, log_pressure, gamma) + wave_curve(right, log_pressure, gamma) + right.un - left.un;
     };

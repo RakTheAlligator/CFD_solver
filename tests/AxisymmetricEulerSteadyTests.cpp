@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 
@@ -638,11 +639,208 @@ void test_damped_refined_nozzle_oscillations_are_not_stagnation()
         require(solver.diagnostics().rejected_attempts == 0, "Fixture must not rely on positivity retries.");
     }
 }
+
+void test_reconstructed_steady_fixed_points()
+{
+    using Mode = cfd::EulerSpatialDiscretization;
+    for (const auto topology : {cfd::verification::EulerTubeCells::Quad, cfd::verification::EulerTubeCells::Triangle})
+    {
+        const auto built{cfd::build_mesh(cfd::verification::make_euler_tube(4, 4, topology))};
+        for (const auto spatial : {Mode::Linear, Mode::PolynomialParity})
+            for (const double ux : {0., .3})
+            {
+                auto o{options()};
+                o.spatial_mode = spatial;
+                o.positivity = cfd::EulerPositivity::ConservativeContraction;
+                const cfd::ConservativeField initial{built.mesh.cell_count(), gas.to_conservative({1, ux, 0, 1})};
+                cfd::AxisymmetricEulerSteadySolver steady{built.mesh, initial, gas,
+                                                          cfd::verification::euler_tube_conditions(), o};
+                const auto &result{steady.solve()};
+                require(result.status == Status::Converged && result.iteration == 2 && result.rejected_attempts == 0,
+                        "A compatible reconstructed uniform state is a fixed point.");
+                require(std::ranges::max(result.maximum_cell_residual) < tolerance &&
+                            std::ranges::max(result.stationary_balance) < tolerance,
+                        "Uniform reconstruction must preserve the flux–source balance.");
+                require(result.positivity.corrected_cells == 0, "Uniform states must not need contraction.");
+            }
+    }
+}
+
+void test_reconstructed_steady_residual_and_integrated_sources()
+{
+    using namespace cfd;
+    const auto built{build_mesh(verification::make_euler_tube(4, 4))};
+    const auto &mesh{built.mesh};
+    const auto bc{verification::euler_tube_conditions()};
+    ConservativeField field{mesh.cell_count()};
+    std::vector<EulerIntegralQuantities> sources(field.size(), {.001, -.002, .003, .004});
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        const auto [x, r]{mesh.cell_centers()[cell]};
+        field.set_state(cell, gas.to_conservative({1 + .2 * x, .3 + .1 * x, .03 * r * (1 - r), 1 + .1 * x}));
+    }
+    auto o{options()};
+    o.spatial_mode = EulerSpatialDiscretization::PolynomialParity;
+    o.positivity = EulerPositivity::ConservativeContraction;
+    AxisymmetricEulerSteadySolver local{mesh, field, gas, bc, o, {}, sources};
+    AxisymmetricEulerSolver global{
+        mesh, field, gas, bc, {.cfl = o.cfl, .spatial_mode = o.spatial_mode, .positivity = o.positivity}, sources};
+    detail::AxisymmetricEulerSpatialOperator op{mesh, gas,         bc, o.spatial_mode, EulerStencilExtent::Automatic,
+                                                {},   o.positivity};
+    op.assemble(field, nullptr, sources);
+    const auto assemble_again = [&] {
+        op.assemble(local.state(), nullptr, sources);
+        const auto direct{op.summarize_residual()};
+        require(local.observe().absolute_residual == direct.absolute_residual,
+                "The monitor must observe the residual of the accepted reconstructed state.");
+        require(local.diagnostics().boundary_outflow_rate == op.boundary_outflow(),
+                "Boundary diagnostics must be associated with the accepted state.");
+    };
+    const auto before{local.observe()};
+    require(before.absolute_residual == global.evaluate_steady_residual().absolute_residual,
+            "Both solvers must use the same reconstructed residual and forcing.");
+    const auto waves{global.evaluate_cfl().cell_wave_sums};
+    const auto rate{local.additional_source_rate()};
+    require_near(rate.energy, .004 * static_cast<double>(field.size()), tolerance, "Integrated energy source sum.");
+    const auto f{before.boundary_outflow_rate};
+    const std::array signed_balance{f.mass - rate.mass, f.momentum_x - rate.momentum_x,
+                                    f.momentum_r - rate.momentum_r - before.radial_pressure_source_rate,
+                                    f.energy - rate.energy};
+    std::array<long double, 4> sum{};
+    require(local.iterate().iteration == 1 && local.diagnostics().rejected_attempts == 0,
+            "Smooth reconstructed candidate should be accepted.");
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        const auto v{local.geometry().cell_volumes()[cell]};
+        const double dt{static_cast<double>(static_cast<long double>(o.cfl) * v / waves[cell])};
+        require(local.local_steps()[cell] == dt, "Local steps use the reconstructed spectral sums.");
+        const auto q{op.residual().state(cell)};
+        const auto a{field.state(cell)}, b{local.state().state(cell)};
+        const std::array values{q.density, q.momentum_x, q.momentum_r, q.total_energy_density};
+        const std::array delta{b.density - a.density, b.momentum_x - a.momentum_x, b.momentum_r - a.momentum_r,
+                               b.total_energy_density - a.total_energy_density};
+        for (Index k = 0; k < sum.size(); ++k)
+        {
+            sum.at(k) += values.at(k);
+            require_near(delta.at(k), dt / v * values.at(k), tolerance, "The update must be Jacobi.");
+        }
+    }
+    for (Index k = 0; k < sum.size(); ++k)
+    {
+        require_near(static_cast<double>(sum.at(k)), -signed_balance.at(k), tolerance, "Conservative residual ledger.");
+        require_near(before.stationary_balance.at(k), std::abs(signed_balance.at(k)), tolerance,
+                     "Monitor includes all integrated sources.");
+    }
+    assemble_again();
+    local.iterate();
+    assemble_again(); // Both assembly buffers must be observed when they become current.
+}
+
+void test_trial_reconstruction_rejection()
+{
+    using namespace cfd;
+    const auto built{build_mesh(verification::make_euler_tube(4, 4))};
+    const auto &mesh{built.mesh};
+    const auto bc{verification::euler_tube_conditions()};
+    const ConservativeField field{mesh.cell_count(), {1, 0, 0, 1}};
+    auto o{options()};
+    o.spatial_mode = EulerSpatialDiscretization::Linear;
+    const AxisymmetricGeometry geometry{mesh};
+    AxisymmetricEulerSolver global{mesh, field, gas, bc, {.cfl = o.cfl, .spatial_mode = o.spatial_mode}};
+    const auto wave{global.evaluate_cfl().cell_wave_sums};
+    std::vector<EulerIntegralQuantities> sources(field.size());
+    auto bad{field};
+    for (Index cell = 0; cell < field.size(); ++cell)
+        if (mesh.cell_centers()[cell].x < .25)
+        {
+            // The full trial has E=.05 in this column, positive as a mean
+            // and negative in its extrapolated pressure quadrature.
+            sources.at(cell).energy = -.95 * wave[cell] / o.cfl;
+            bad.total_energy_density()[cell] = .05;
+        }
+    o.maximum_step_attempts = 1;
+    AxisymmetricEulerSteadySolver rejected{mesh, field, gas, bc, o, {}, sources};
+    const auto before{rejected.observe()};
+    const auto &after{rejected.iterate()};
+    require(after.status == Status::NumericalFailure && after.failure == EulerLocalSteadyFailure::Reconstruction &&
+                after.rejected_attempts == 1 && after.iteration == 0 && after.observation_iteration == 0,
+            "An unusable reconstructed candidate must be rejected transactionally.");
+    cfd::test::require_contains(rejected.failure_message(), "pressure-source quadrature", "Missing source location.");
+    require(before.maximum_cell_residual == after.maximum_cell_residual &&
+                before.stationary_balance == after.stationary_balance && before.integrals == after.integrals,
+            "A rejected candidate cannot replace accepted diagnostics.");
+    same_field(rejected.state(), field);
+
+    o.maximum_step_attempts = 5;
+    AxisymmetricEulerSteadySolver retry{mesh, field, gas, bc, o, {}, sources};
+    const auto &accepted{retry.iterate()};
+    require(accepted.iteration == 1 && accepted.rejected_attempts == 1 && accepted.step_scale == .5,
+            "One global halving should restore admissibility.");
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        require_near(retry.state().total_energy_density()[cell], mesh.cell_centers()[cell].x < .25 ? .525 : 1.,
+                     tolerance, "All cells must use the same accepted global scale.");
+        require_near(retry.local_steps()[cell], .5 * o.cfl * geometry.cell_volumes()[cell] / wave[cell], tolerance,
+                     "Local steps must retain their ratio after rejection.");
+    }
+    AxisymmetricEulerSteadySolver current{mesh, bad, gas, bc, o};
+    require(current.iterate().failure == EulerLocalSteadyFailure::Reconstruction &&
+                current.diagnostics().rejected_attempts == 0,
+            "An invalid current reconstruction must fail before trying a pseudo-step.");
+    same_field(current.state(), bad);
+
+    o.cfl = 1.e-20;
+    o.maximum_iterations = 3;
+    AxisymmetricEulerSteadySolver tiny{mesh, field, gas, bc, o, {}, sources};
+    require(tiny.solve().status == Status::MaximumIterations, "Tiny Jacobi updates cannot satisfy residual tests.");
+    require(tiny.diagnostics().maximum_cell_change[3] < tolerance && tiny.diagnostics().maximum_cell_residual[3] > 1e-3,
+            "The stagnating update must retain its true residual.");
+
+    o.positivity = EulerPositivity::ConservativeContraction;
+    AxisymmetricEulerSteadySolver contracted{mesh, bad, gas, bc, o};
+    require(contracted.observe().status == Status::Running && contracted.diagnostics().positivity.corrected_cells == 0,
+            "Observing a contracted residual does not count it as an advancing evaluation.");
+    const auto &step{contracted.iterate()};
+    require(step.iteration == 1 && step.rejected_attempts == 0 && step.positivity.corrected_cells > 0 &&
+                step.positivity.invalid_source_traces > 0,
+            "Contraction must protect source points and be counted when used in an accepted update.");
+}
+
+void test_steady_discretization_options()
+{
+    using namespace cfd;
+    const auto built{build_mesh(verification::make_euler_tube(4, 4))};
+    const ConservativeField field{built.mesh.cell_count(), {1, 0, 0, 1}};
+    const auto bc{verification::euler_tube_conditions()};
+    auto o{options()};
+    const auto construct = [&] { const AxisymmetricEulerSteadySolver solver{built.mesh, field, gas, bc, o}; };
+    o.flux.method = EulerNumericalFlux::Hllc;
+    require_throws_with_message<std::invalid_argument>(construct, "Rusanov", "Stationary HLLC must be rejected.");
+    o.flux = {};
+    o.positivity = EulerPositivity::ConservativeContraction;
+    require_throws_with_message<std::invalid_argument>(construct, "positivity requires", "Contraction needs a slope.");
+    o.positivity = EulerPositivity::None;
+    o.limiter.method = ReconstructionLimiter::NishikawaR3;
+    require_throws_with_message<std::invalid_argument>(construct, "limiting requires", "R3 needs a slope.");
+    o.limiter = {};
+    o.spatial_mode = EulerSpatialDiscretization::LinearSurfaceCenter;
+    require_throws_with_message<std::invalid_argument>(construct, "polynomial parity", "Unqualified mode accepted.");
+}
 } // namespace
 
-int main()
+int main(const int argc, char **argv)
 {
     int failures{};
+    if (argc == 2 && std::string_view{argv[1]} == "--reconstructed")
+    {
+        failures += cfd::test::run_test("Reconstructed steady fixed points", test_reconstructed_steady_fixed_points);
+        failures += cfd::test::run_test("Reconstructed steady CFL, sources and balances",
+                                        test_reconstructed_steady_residual_and_integrated_sources);
+        failures += cfd::test::run_test("Reconstructed steady trial rejection and tiny steps",
+                                        test_trial_reconstruction_rejection);
+        failures += cfd::test::run_test("Steady discretization options", test_steady_discretization_options);
+        return cfd::test::finish_tests(failures, "axisymmetric Euler reconstructed local steady");
+    }
     failures += cfd::test::run_test("Euler cell permutation", test_cell_permutation_preserves_euler_updates);
     failures += cfd::test::run_test("Local steady uniform TRI/QUAD and radial source",
                                     test_uniform_stationary_tri_quad_axis_source);

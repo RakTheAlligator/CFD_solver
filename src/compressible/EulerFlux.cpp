@@ -1,13 +1,13 @@
 #include "cfd/compressible/EulerFlux.hpp"
 
+#include "EulerFluxDetail.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 
-namespace cfd
-{
-namespace
+namespace cfd::detail
 {
 
 void validate_normal(const Vector2 &normal)
@@ -45,8 +45,8 @@ EulerFlux physical_flux(const ConservativeState &state, const PrimitiveState &pr
             checked_component((static_cast<long double>(state.total_energy_density) + pressure) * un)};
 }
 
-double rusanov_component(const double flux_left, const double flux_right, const double state_left,
-                         const double state_right, const double speed)
+static double rusanov_component(const double flux_left, const double flux_right, const double state_left,
+                                const double state_right, const double speed)
 {
     // Widen before subtraction/addition: finite operands can have an
     // unrepresentable double difference or sum while the final flux fits.
@@ -54,21 +54,10 @@ double rusanov_component(const double flux_left, const double flux_right, const 
                              0.5L * speed * (static_cast<long double>(state_right) - state_left));
 }
 
-} // namespace
-
-EulerFlux compute_physical_euler_flux(const ConservativeState &state, const Vector2 &unit_normal,
-                                      const CaloricallyPerfectGas &gas)
+RusanovFluxResult rusanov_evaluated(const ConservativeState &left, const ConservativeState &right,
+                                    const Vector2 &unit_normal, const EvaluatedGasState &evaluated_left,
+                                    const EvaluatedGasState &evaluated_right)
 {
-    validate_normal(unit_normal);
-    const auto evaluated{gas.evaluate(state)};
-    return physical_flux(state, evaluated.primitive, unit_normal, normal_velocity(evaluated.primitive, unit_normal));
-}
-
-RusanovFluxResult compute_rusanov_flux(const ConservativeState &left, const ConservativeState &right,
-                                       const Vector2 &unit_normal, const CaloricallyPerfectGas &gas)
-{
-    validate_normal(unit_normal);
-    const auto evaluated_left{gas.evaluate(left)}, evaluated_right{gas.evaluate(right)};
     const long double un_left{normal_velocity(evaluated_left.primitive, unit_normal)},
         un_right{normal_velocity(evaluated_right.primitive, unit_normal)};
     const double speed{checked_component(std::max(std::abs(un_left) + evaluated_left.thermodynamics.sound_speed,
@@ -81,6 +70,28 @@ RusanovFluxResult compute_rusanov_flux(const ConservativeState &left, const Cons
              rusanov_component(flux_left.energy, flux_right.energy, left.total_energy_density,
                                right.total_energy_density, speed)},
             speed};
+}
+
+} // namespace cfd::detail
+
+namespace cfd
+{
+
+EulerFlux compute_physical_euler_flux(const ConservativeState &state, const Vector2 &unit_normal,
+                                      const CaloricallyPerfectGas &gas)
+{
+    detail::validate_normal(unit_normal);
+    const auto evaluated{gas.evaluate(state)};
+    return detail::physical_flux(state, evaluated.primitive, unit_normal,
+                                 detail::normal_velocity(evaluated.primitive, unit_normal));
+}
+
+RusanovFluxResult compute_rusanov_flux(const ConservativeState &left, const ConservativeState &right,
+                                       const Vector2 &unit_normal, const CaloricallyPerfectGas &gas)
+{
+    detail::validate_normal(unit_normal);
+    const auto evaluated_left{gas.evaluate(left)}, evaluated_right{gas.evaluate(right)};
+    return detail::rusanov_evaluated(left, right, unit_normal, evaluated_left, evaluated_right);
 }
 
 } // namespace cfd

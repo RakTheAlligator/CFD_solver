@@ -1,14 +1,33 @@
 #pragma once
 
+#include "cfd/mesh/Types.hpp"
+
 #include <array>
 
 namespace cfd
 {
+/// Rusanov fallback counts by HLLC failure reason in enum order (excluding None).
+struct EulerHllcDiagnostics
+{
+    std::array<Index, 4> count{};
+
+    void accumulate(const EulerHllcDiagnostics &other) noexcept
+    {
+        for (Index reason = 0; reason < count.size(); ++reason)
+            count[reason] += other.count[reason];
+    }
+
+    bool operator==(const EulerHllcDiagnostics &) const = default;
+};
+
 struct AxisymmetricEulerTimings
 {
-    double assembly_seconds{};      ///< Source, face fluxes, BCs and CFL; includes explicit residual preparation.
-    double boundary_flux_seconds{}; ///< Subset of assembly_seconds; instrumentation overhead is not subtracted.
-    double time_update_seconds{};   ///< Candidates, admissibility, accepted-state summary and commit.
+    double assembly_seconds{};       ///< Source, face fluxes, BCs and CFL; includes explicit residual preparation.
+    double boundary_flux_seconds{};  ///< Subset of assembly_seconds; instrumentation overhead is not subtracted.
+    double time_update_seconds{};    ///< Candidates, cell checks, accepted-state summary and commit; excludes assembly.
+    double reconstruction_seconds{}; ///< Gradient preparation subset of assembly_seconds.
+    double limiting_seconds{};       ///< Reconstruction limiting subset of assembly_seconds.
+    double positivity_seconds{};     ///< Conservative contraction subset of assembly_seconds.
 };
 
 /// Full-revolution integrals: mass [kg], momenta [kg*m/s], energy [J].

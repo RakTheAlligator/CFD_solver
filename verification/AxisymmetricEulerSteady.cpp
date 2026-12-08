@@ -304,7 +304,12 @@ int run(const Problem &problem, const std::string &mode, const fs::path &directo
                                             problem.initial,
                                             problem.gas,
                                             problem.conditions,
-                                            {.cfl = options.cfl, .maximum_steps = options.maximum_iterations}};
+                                            {.cfl = options.cfl,
+                                             .maximum_steps = options.maximum_iterations,
+                                             .spatial_mode = options.spatial_mode,
+                                             .limiter = options.limiter,
+                                             .positivity = options.positivity,
+                                             .flux = options.flux}};
         // Comparison-only observer: reuse exactly the steady residual normalization
         // through the same assembler. Its setup is timed as diagnostics, not stepping.
         std::optional<cfd::Index> last_inspected;
@@ -377,6 +382,13 @@ int run(const Problem &problem, const std::string &mode, const fs::path &directo
             << "\nmaximum_iterations=" << options.maximum_iterations << "\ncheck_interval=" << options.check_interval
             << "\nmaximum_wall_seconds=" << options.maximum_wall_seconds << "\ngamma=" << problem.gas.gamma()
             << "\nR=" << problem.gas.gas_constant() << '\n';
+    if (options.spatial_mode != cfd::detail::EulerSpatialMode::Constant)
+        summary << "reconstruction="
+                << (options.spatial_mode == cfd::detail::EulerSpatialMode::Linear ? "linear" : "parity") << "\nlimiter="
+                << (options.limiter.method == cfd::ReconstructionLimiter::None ? "none" : "nishikawa-r3")
+                << "\nlimiter_bounds=" << cfd::verification::euler_limiter_bounds_name(options.limiter.bounds)
+                << "\npositivity=" << (options.positivity == cfd::EulerPositivity::None ? "none" : "contraction")
+                << '\n';
     if (!initialization.empty())
         summary << "initialization=" << initialization << '\n' << "ambient_pressure=" << ambient_pressure << '\n';
     summary.close();
@@ -402,7 +414,8 @@ int main(int argc, char **argv)
         if (argument_count < 8 || argument_count > 10)
             throw std::invalid_argument("Usage: cfd_axisymmetric_euler_steady MODE CASE NEW_OUTPUT CFL MAX_ITER "
                                         "CHECK_INTERVAL WALL_SECONDS [RPA_CASE [uniform|quasi1d]] "
-                                        "[--ambient-pressure PA]\n"
+                                        "[--ambient-pressure PA] [--reconstruction constant|linear|parity] "
+                                        "[--limiter none|nishikawa-r3] [--positivity none|contraction]\n"
                                         "MODE=steady|transient, CASE=tube|nozzle|rpa");
         const std::string mode{args[1]}, name{args[2]};
         if (mode != "steady" && mode != "transient")
@@ -418,6 +431,13 @@ int main(int argc, char **argv)
         else if (fs::exists(output) && (!fs::is_directory(output) || !fs::is_empty(output)))
             throw std::invalid_argument("Output directory must be empty; existing results are never overwritten.");
         cfd::EulerLocalSteadyOptions options;
+        options.spatial_mode = parsed.spatial_mode;
+        options.limiter = parsed.numerics.limiter;
+        options.positivity = parsed.numerics.positivity;
+        options.flux = parsed.numerics.flux;
+        if (options.flux.method != cfd::EulerNumericalFlux::Rusanov ||
+            options.flux.fallback != cfd::EulerHllcFallback::Reject)
+            throw std::invalid_argument("The steady comparison driver supports only Rusanov without fallback.");
         options.cfl = real(args[4]);
         options.maximum_iterations = count(args[5]);
         options.minimum_iterations = std::min<cfd::Index>(20, options.maximum_iterations);

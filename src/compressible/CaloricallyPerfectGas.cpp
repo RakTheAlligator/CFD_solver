@@ -1,5 +1,7 @@
 #include "cfd/compressible/CaloricallyPerfectGas.hpp"
 
+#include "EulerInternalEnergy.hpp"
+
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -58,18 +60,20 @@ ThermodynamicProperties CaloricallyPerfectGas::properties(const PrimitiveState &
 
 EvaluatedGasState CaloricallyPerfectGas::evaluate(const ConservativeState &state) const
 {
-    require_positive(state.density, "density");
+    if (!std::isfinite(state.density) || !(state.density > 0.0))
+        throw EulerStateAdmissibilityError("Perfect gas: density must be finite and strictly positive.");
     if (!std::isfinite(state.momentum_x) || !std::isfinite(state.momentum_r) ||
         !std::isfinite(state.total_energy_density))
-        throw std::runtime_error("Perfect gas: conservative momenta and total energy density must be finite.");
+        throw EulerStateAdmissibilityError(
+            "Perfect gas: conservative momenta and total energy density must be finite.");
     const long double rho{state.density}, mx{state.momentum_x}, mr{state.momentum_r};
     const long double ux{mx / rho}, ur{mr / rho};
     const double velocity_x{checked_value(ux, "x velocity")}, velocity_r{checked_value(ur, "radial velocity")};
     // Multiplying momentum by velocity avoids squaring momenta in double.
-    const long double kinetic{0.5L * (mx * ux + mr * ur)};
-    const long double internal{static_cast<long double>(state.total_energy_density) - kinetic};
+    const long double internal{detail::internal_energy_density(state, ux, ur)};
     if (!std::isfinite(internal) || !(internal > 0.0L))
-        throw std::runtime_error("Perfect gas: internal energy density must be finite and strictly positive.");
+        throw EulerStateAdmissibilityError(
+            "Perfect gas: internal energy density must be finite and strictly positive.");
     const double pressure{checked_value((static_cast<long double>(gamma_) - 1.0L) * internal, "pressure")};
     const PrimitiveState primitive{state.density, velocity_x, velocity_r, pressure};
     return {primitive, properties(primitive)};

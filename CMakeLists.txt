@@ -71,6 +71,7 @@ add_library(
     STATIC
 
     src/geometry/AxisymmetricGeometry.cpp
+    src/geometry/AxisymmetricReconstructionGeometry.cpp
 
     src/input/OpenFOAMCaseReader.cpp
 
@@ -117,6 +118,7 @@ add_library(
     src/numerics/ScalarDiffusionOperator.cpp
     src/numerics/ScalarTransportAssembler.cpp
     src/numerics/SteadyScalarTransportSolver.cpp
+    src/numerics/limiters/ReconstructionLimiter.cpp
 )
 
 target_include_directories(
@@ -155,6 +157,11 @@ add_library(
     src/compressible/ConservativeField.cpp
     src/compressible/CaloricallyPerfectGas.cpp
     src/compressible/EulerFlux.cpp
+    src/compressible/EulerHllcFlux.cpp
+    src/compressible/AxisymmetricEulerQuadrature.cpp
+    src/compressible/AxisymmetricEulerReconstruction.cpp
+    src/compressible/AxisymmetricEulerLimiter.cpp
+    src/compressible/AxisymmetricEulerPositivity.cpp
     src/compressible/AxisymmetricEulerSpatialOperator.cpp
     src/compressible/AxisymmetricEulerSolver.cpp
     src/compressible/AxisymmetricEulerSteadySolver.cpp
@@ -166,6 +173,8 @@ add_library(
     src/compressible/EulerFarfieldBoundaryFlux.cpp
     src/io/EulerSteadyCsvWriter.cpp
     src/io/EulerCheckpoint.cpp
+    src/io/EulerCheckpointFormat.cpp
+    src/io/EulerContinuationCheckpoint.cpp
 )
 target_link_libraries(cfd_compressible PUBLIC cfd_core)
 cfd_enable_warnings(cfd_compressible)
@@ -239,11 +248,24 @@ if(BUILD_VERIFICATION)
     cfd_add_verification(cfd_axisymmetric_euler_sod verification/AxisymmetricEulerSod.cpp)
     target_link_libraries(cfd_axisymmetric_euler_sod PRIVATE cfd_compressible)
 
+    cfd_add_verification(cfd_axisymmetric_euler_discontinuities verification/AxisymmetricEulerDiscontinuities.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_discontinuities PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_axisymmetric_euler_radial_flux verification/AxisymmetricEulerRadialFlux.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_radial_flux PRIVATE cfd_compressible)
+
     cfd_add_verification(cfd_axisymmetric_euler_radial_expansion verification/AxisymmetricEulerRadialExpansion.cpp)
     target_link_libraries(cfd_axisymmetric_euler_radial_expansion PRIVATE cfd_compressible)
 
     cfd_add_verification(cfd_axisymmetric_euler_mms verification/AxisymmetricEulerManufactured.cpp)
+    target_sources(cfd_axisymmetric_euler_mms PRIVATE
+        verification/AxisymmetricEulerDiagnostics.cpp
+        verification/AxisymmetricEulerCorner.cpp
+    )
     target_link_libraries(cfd_axisymmetric_euler_mms PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_axisymmetric_euler_axis verification/AxisymmetricEulerAxis.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_axis PRIVATE cfd_compressible)
 
     cfd_add_verification(cfd_axisymmetric_euler_boundary_demo verification/AxisymmetricEulerBoundaryDemo.cpp)
     target_link_libraries(cfd_axisymmetric_euler_boundary_demo PRIVATE cfd_compressible)
@@ -445,6 +467,7 @@ if(BUILD_TESTING)
     cfd_add_test(cfd_axisymmetric_euler_steady_tests axisymmetric_euler_steady tests/AxisymmetricEulerSteadyTests.cpp)
     target_link_libraries(cfd_axisymmetric_euler_steady_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_axisymmetric_euler_steady_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+    add_test(NAME axisymmetric_euler_steady_reconstructed COMMAND cfd_axisymmetric_euler_steady_tests --reconstructed)
 
     cfd_add_test(cfd_axisymmetric_euler_steady_history_tests axisymmetric_euler_steady_history tests/AxisymmetricEulerSteadyHistoryTests.cpp)
     target_link_libraries(cfd_axisymmetric_euler_steady_history_tests PRIVATE cfd_compressible)
@@ -463,6 +486,31 @@ if(BUILD_TESTING)
     target_link_libraries(cfd_axisymmetric_euler_verification_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_axisymmetric_euler_verification_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
     set_tests_properties(axisymmetric_euler_verification PROPERTIES TIMEOUT 40)
+
+    cfd_add_test(cfd_axisymmetric_euler_reconstruction_tests axisymmetric_euler_reconstruction
+        tests/AxisymmetricEulerReconstructionTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_reconstruction_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_reconstruction_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+    set_tests_properties(axisymmetric_euler_reconstruction PROPERTIES TIMEOUT 20)
+
+    cfd_add_test(cfd_axisymmetric_euler_spatial_tests axisymmetric_euler_spatial tests/AxisymmetricEulerSpatialTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_spatial_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_spatial_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+    set_tests_properties(axisymmetric_euler_spatial PROPERTIES TIMEOUT 12)
+
+    cfd_add_test(cfd_reconstruction_limiter_tests reconstruction_limiter tests/ReconstructionLimiterTests.cpp)
+    cfd_add_test(cfd_axisymmetric_euler_limiter_tests axisymmetric_euler_limiter tests/AxisymmetricEulerLimiterTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_limiter_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_limiter_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    cfd_add_test(cfd_axisymmetric_euler_positivity_tests axisymmetric_euler_positivity tests/AxisymmetricEulerPositivityTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_positivity_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_positivity_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    cfd_add_test(cfd_axisymmetric_euler_time_tests axisymmetric_euler_time tests/AxisymmetricEulerTimeIntegrationTests.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_time_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_euler_time_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+    set_tests_properties(axisymmetric_euler_time PROPERTIES TIMEOUT 12)
 
     cfd_add_test(cfd_euler_characteristic_boundary_tests euler_characteristic_boundary tests/EulerCharacteristicBoundaryTests.cpp)
     target_link_libraries(cfd_euler_characteristic_boundary_tests PRIVATE cfd_compressible)

@@ -1,5 +1,9 @@
 # Euler F3d — checkpoint conservatif et étude CFL courte
 
+For version 2, the modern local and transient continuation APIs, and
+initialization from an existing checkpoint, see
+[Axisymmetric Euler checkpoints](EulerContinuationCheckpoint.md).
+
 **État au 18 octobre 2026.** Les résultats et checkpoints historiques sous
 `/tmp` ont disparu. Les tableaux et commandes ci-dessous conservent le protocole
 et les mesures rapportées ; ils n'impliquent pas que ces fichiers restent

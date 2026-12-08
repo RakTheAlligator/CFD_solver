@@ -36,6 +36,10 @@ struct EulerLocalSteadyOptions
     Index stagnation_windows{3};            ///< Consecutive windows without sufficient progress before STAGNATED.
     double minimum_residual_progress{0.01}; ///< Required per-equation peak decrease from its progress reference.
     bool collect_timings{false};
+    detail::EulerSpatialMode spatial_mode{detail::EulerSpatialMode::Constant};
+    EulerReconstructionLimiterOptions limiter{};
+    EulerPositivity positivity{EulerPositivity::None};
+    EulerFluxOptions flux{}; ///< Rusanov with no HLLC fallback is the only supported steady flux.
 };
 
 enum class EulerLocalSteadyStatus : std::uint8_t
@@ -51,6 +55,17 @@ enum class EulerLocalSteadyStatus : std::uint8_t
 
 [[nodiscard]] const char *to_string(EulerLocalSteadyStatus status) noexcept;
 
+enum class EulerLocalSteadyFailure : std::uint8_t
+{
+    None,
+    CandidateMean,
+    Reconstruction,
+    Boundary,
+    Arithmetic
+};
+
+[[nodiscard]] const char *to_string(EulerLocalSteadyFailure failure) noexcept;
+
 struct EulerRegionResidual
 {
     Index region{}; ///< Caller-provided label; label zero for the default single region.
@@ -58,6 +73,7 @@ struct EulerRegionResidual
     std::array<double, 4> absolute_residual{}; ///< Integrated L1 residuals [kg/s, N, N, W].
     std::array<double, 4> normalized_residual{};
     std::array<double, 4> maximum_cell_residual{};
+    bool operator==(const EulerRegionResidual &) const = default;
 };
 
 struct EulerLocalSteadyResult
@@ -80,6 +96,21 @@ struct EulerLocalSteadyResult
     double radial_pressure_source_rate{};
     double mass_flow_in{}, mass_flow_out{}, mass_flow_relative_imbalance{}, flow_change{};
     EulerLocalSteadyStatus status{EulerLocalSteadyStatus::Running};
+    EulerLocalSteadyFailure failure{EulerLocalSteadyFailure::None};
+    EulerPositivityDiagnostics positivity; ///< Spatial evaluations used for accepted Jacobi updates, cumulative.
+    bool operator==(const EulerLocalSteadyResult &) const = default;
+};
+
+struct EulerLocalSteadyRestartState
+{
+    ConservativeField conservative;
+    ConservativeField previous_observation;
+    EulerLocalSteadyResult diagnostics;
+    detail::EulerLocalSteadyMonitorState monitor;
+    std::vector<double> local_steps;
+    std::vector<EulerRegionResidual> regions;
+    std::string failure_message;
+    Index additional_source_count{};
 };
 
 /// Explicit local pseudo-time / Jacobi iteration of the existing Euler FV residual.
@@ -94,7 +125,7 @@ struct EulerLocalSteadyResult
 /// Qref=(rho,rho*U,rho*U,rho*U^2), tref=L/U.
 /// Cell residual = |R_C,k|/(V_C*Qref_k/tref); its maximum prevents a large farfield
 /// from hiding ENGINE. Global/region L1 use sum(V_C) of the respective set.
-/// Stationary balances use Qref_k*U*L^2, including the radial pressure source.
+/// Stationary balances use Qref_k*U*L^2, including the radial pressure and any supplied sources.
 /// All four equations, required reduction, field/flow stability and balances must
 /// pass over consecutive observations. No residual is inferred from a small step.
 class AxisymmetricEulerSteadySolver
@@ -103,9 +134,19 @@ class AxisymmetricEulerSteadySolver
     /// Invalid options/labels throw invalid_argument; initial geometry/gas errors
     /// propagate as in the transient constructor. Iteration failures are reported
     /// as NumericalFailure with the last accepted state and failure_message().
+    /// Optional per-cell sources are integrated rates [kg/s, N, N, W], copied once.
     AxisymmetricEulerSteadySolver(BorrowedMesh mesh, const ConservativeField &initial, CaloricallyPerfectGas gas,
                                   EulerBoundaryConditions conditions, EulerLocalSteadyOptions options = {},
-                                  std::span<const Index> cell_regions = {});
+                                  std::span<const Index> cell_regions = {},
+                                  std::span<const EulerIntegralQuantities> additional_cell_sources = {});
+    /// Restores the latest observation without adding a convergence check.
+    /// Numerical options, regions and sources must match the original run.
+    /// The wall clock and profiling start anew; saved terminal states stay terminal.
+    AxisymmetricEulerSteadySolver(BorrowedMesh mesh, const EulerLocalSteadyRestartState &restart,
+                                  CaloricallyPerfectGas gas, EulerBoundaryConditions conditions,
+                                  EulerLocalSteadyOptions options = {}, std::span<const Index> cell_regions = {},
+                                  std::span<const EulerIntegralQuantities> additional_cell_sources = {});
+    [[nodiscard]] EulerLocalSteadyRestartState restart_state() const;
     AxisymmetricEulerSteadySolver(const AxisymmetricEulerSteadySolver &) = delete;
     AxisymmetricEulerSteadySolver &operator=(const AxisymmetricEulerSteadySolver &) = delete;
     AxisymmetricEulerSteadySolver(AxisymmetricEulerSteadySolver &&) = delete;
@@ -149,13 +190,19 @@ class AxisymmetricEulerSteadySolver
         return failure_;
     }
 
+    [[nodiscard]] EulerIntegralQuantities additional_source_rate() const noexcept
+    {
+        return additional_source_rate_;
+    }
+
     /// Fresh residual/flux observation, scheduled automatically by iterate().
     /// Repeated calls at the same iteration are idempotent (no fabricated checks).
     const EulerLocalSteadyResult &observe();
     /// One accepted Jacobi iteration, with bounded GLOBAL halvings on rejection.
-    /// Candidates pass the EOS and all nonzero-area boundary flux evaluations.
-    /// Only candidate EOS failures and typed characteristic incompatibilities retry.
-    /// Other BC/assembly failures remain fatal; compatibility does not imply convergence.
+    /// Candidates pass the EOS and boundary evaluations. Reconstructed candidates
+    /// also pass the full space operator at all face and source points. Typed
+    /// trial admissibility, contraction-reference and boundary failures retry.
+    /// Failures of the current assembly and unexpected trial errors terminate.
     /// A terminal result is a no-op; observe() cannot resume a terminal solve.
     const EulerLocalSteadyResult &iterate();
     const EulerLocalSteadyResult &solve();
@@ -165,12 +212,17 @@ class AxisymmetricEulerSteadySolver
     void observe_current();
     void update_candidate();
     bool candidate_boundaries_compatible(const ConservativeField &candidate, double alpha);
+    bool candidate_assembly_compatible(const ConservativeField &candidate, double alpha);
+    void assemble(const ConservativeField &field, bool alternate);
+    [[nodiscard]] const detail::EulerSpatialAssembly &accepted_assembly() const;
     bool wall_limit();
     void fail(const std::runtime_error &error);
     detail::AxisymmetricEulerSpatialOperator spatial_;
     std::array<ConservativeField, 2> states_;
     Index current_{};
     bool spatial_residual_ready_{};
+    bool accepted_in_alternate_assembly_{};
+    std::optional<detail::EulerSpatialAssembly> alternate_assembly_;
     AxisymmetricEulerTimings timings_;
     EulerLocalSteadyOptions options_;
     ConservativeField previous_;
@@ -180,6 +232,8 @@ class AxisymmetricEulerSteadySolver
     std::vector<EulerRegionResidual> regions_;
     std::vector<long double> region_volumes_;
     std::vector<std::array<long double, 4>> region_sums_;
+    std::vector<EulerIntegralQuantities> additional_cell_sources_;
+    EulerIntegralQuantities additional_source_rate_;
     std::array<long double, 4> field_scales_{};
     long double volume_{}, reference_time_{}, flow_scale_{};
     double previous_in_{}, previous_out_{};

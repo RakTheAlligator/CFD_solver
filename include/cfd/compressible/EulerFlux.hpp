@@ -3,6 +3,9 @@
 #include "cfd/compressible/CaloricallyPerfectGas.hpp"
 #include "cfd/math/Vector2.hpp"
 
+#include <cstdint>
+#include <stdexcept>
+
 namespace cfd
 {
 
@@ -15,11 +18,48 @@ struct EulerFlux
     double energy{};     ///< [W/m^2].
 };
 
-struct RusanovFluxResult
+enum class EulerNumericalFlux : std::uint8_t
+{
+    Rusanov,
+    Hllc
+};
+
+enum class EulerHllcFallback : std::uint8_t
+{
+    Reject,
+    Rusanov
+};
+
+struct EulerFluxOptions
+{
+    EulerNumericalFlux method{EulerNumericalFlux::Rusanov};
+    EulerHllcFallback fallback{EulerHllcFallback::Reject};
+};
+
+enum class EulerHllcFailure : std::uint8_t
+{
+    None,
+    WaveFan,
+    StarPressure,
+    StarState,
+    Representation
+};
+
+/// Valid input traces for which the selected HLLC model could not supply a flux.
+class EulerHllcModelError : public std::runtime_error
+{
+  public:
+    using std::runtime_error::runtime_error;
+};
+
+struct EulerNumericalFluxResult
 {
     EulerFlux flux;
-    double maximum_wave_speed{}; ///< max(|un_L|+a_L, |un_R|+a_R) [m/s], used in dissipation.
+    double maximum_wave_speed{}; ///< Spectral bound [m/s] of the returned flux.
+    EulerHllcFailure fallback_reason{EulerHllcFailure::None};
 };
+
+using RusanovFluxResult = EulerNumericalFluxResult;
 
 /// Fn = [rho*un, rho*ux*un+p*nx, rho*ur*un+p*nr, (rhoE+p)*un].
 ///
@@ -44,5 +84,18 @@ struct RusanovFluxResult
 /// @throws std::runtime_error For invalid gas states or non-representable fluxes/speed.
 [[nodiscard]] RusanovFluxResult compute_rusanov_flux(const ConservativeState &left, const ConservativeState &right,
                                                      const Vector2 &unit_normal, const CaloricallyPerfectGas &gas);
+
+/// HLLC with the local acoustic envelope extended by the Roe acoustic speeds.
+/// The normal and input gas states are validated before applying any fallback.
+/// Reject reports an unusable HLLC model by EulerHllcModelError.
+[[nodiscard]] EulerNumericalFluxResult compute_hllc_flux(const ConservativeState &left, const ConservativeState &right,
+                                                         const Vector2 &unit_normal, const CaloricallyPerfectGas &gas,
+                                                         EulerHllcFallback fallback = EulerHllcFallback::Reject);
+
+using EulerFluxKernel = EulerNumericalFluxResult (*)(const ConservativeState &, const ConservativeState &,
+                                                     const Vector2 &, const CaloricallyPerfectGas &);
+
+/// Validate options and bind a kernel once, outside numerical quadrature.
+[[nodiscard]] EulerFluxKernel select_euler_flux(EulerFluxOptions options);
 
 } // namespace cfd

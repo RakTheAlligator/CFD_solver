@@ -10,10 +10,10 @@ namespace cfd
 
 /// Thermodynamically valid state outside a characteristic BC's supported branch.
 /// Does not classify geometry, configuration or arithmetic errors as recoverable.
-class EulerCharacteristicCompatibilityError : public std::runtime_error
+class EulerCharacteristicCompatibilityError : public EulerBoundaryCompatibilityError
 {
   public:
-    using std::runtime_error::runtime_error;
+    using EulerBoundaryCompatibilityError::EulerBoundaryCompatibilityError;
 };
 
 struct EulerCharacteristicBoundaryFluxResult
@@ -41,7 +41,7 @@ struct EulerCharacteristicBoundaryFluxResult
 /// @throws EulerCharacteristicCompatibilityError For an unsupported regime or missing physical root.
 /// @throws std::runtime_error For invalid states, incompatible characteristic
 ///         data or non-representable arithmetic. Current-state failures propagate;
-///         only typed incompatibilities on unaccepted steady candidates may be retried.
+///         typed incompatibilities on unaccepted trial states may be retried.
 [[nodiscard]] EulerCharacteristicBoundaryFluxResult compute_euler_characteristic_boundary_flux(
     const ConservativeState &inside, const Vector2 &outward_unit_normal, const EulerBoundaryCondition &condition,
     const CaloricallyPerfectGas &gas, double group_revolution_area = 0.0);
