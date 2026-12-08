@@ -245,6 +245,9 @@ if(BUILD_VERIFICATION)
     cfd_add_verification(cfd_axisymmetric_euler_sod verification/AxisymmetricEulerSod.cpp)
     target_link_libraries(cfd_axisymmetric_euler_sod PRIVATE cfd_compressible)
 
+    cfd_add_verification(cfd_axisymmetric_euler_discontinuities verification/AxisymmetricEulerDiscontinuities.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_discontinuities PRIVATE cfd_compressible)
+
     cfd_add_verification(cfd_axisymmetric_euler_radial_expansion verification/AxisymmetricEulerRadialExpansion.cpp)
     target_link_libraries(cfd_axisymmetric_euler_radial_expansion PRIVATE cfd_compressible)
 
