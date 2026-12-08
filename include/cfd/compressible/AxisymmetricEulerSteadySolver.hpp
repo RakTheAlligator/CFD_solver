@@ -73,6 +73,7 @@ struct EulerRegionResidual
     std::array<double, 4> absolute_residual{}; ///< Integrated L1 residuals [kg/s, N, N, W].
     std::array<double, 4> normalized_residual{};
     std::array<double, 4> maximum_cell_residual{};
+    bool operator==(const EulerRegionResidual &) const = default;
 };
 
 struct EulerLocalSteadyResult
@@ -97,6 +98,19 @@ struct EulerLocalSteadyResult
     EulerLocalSteadyStatus status{EulerLocalSteadyStatus::Running};
     EulerLocalSteadyFailure failure{EulerLocalSteadyFailure::None};
     EulerPositivityDiagnostics positivity; ///< Spatial evaluations used for accepted Jacobi updates, cumulative.
+    bool operator==(const EulerLocalSteadyResult &) const = default;
+};
+
+struct EulerLocalSteadyRestartState
+{
+    ConservativeField conservative;
+    ConservativeField previous_observation;
+    EulerLocalSteadyResult diagnostics;
+    detail::EulerLocalSteadyMonitorState monitor;
+    std::vector<double> local_steps;
+    std::vector<EulerRegionResidual> regions;
+    std::string failure_message;
+    Index additional_source_count{};
 };
 
 /// Explicit local pseudo-time / Jacobi iteration of the existing Euler FV residual.
@@ -125,6 +139,14 @@ class AxisymmetricEulerSteadySolver
                                   EulerBoundaryConditions conditions, EulerLocalSteadyOptions options = {},
                                   std::span<const Index> cell_regions = {},
                                   std::span<const EulerIntegralQuantities> additional_cell_sources = {});
+    /// Restores the latest observation without adding a convergence check.
+    /// Numerical options, regions and sources must match the original run.
+    /// The wall clock and profiling start anew; saved terminal states stay terminal.
+    AxisymmetricEulerSteadySolver(BorrowedMesh mesh, const EulerLocalSteadyRestartState &restart,
+                                  CaloricallyPerfectGas gas, EulerBoundaryConditions conditions,
+                                  EulerLocalSteadyOptions options = {}, std::span<const Index> cell_regions = {},
+                                  std::span<const EulerIntegralQuantities> additional_cell_sources = {});
+    [[nodiscard]] EulerLocalSteadyRestartState restart_state() const;
     AxisymmetricEulerSteadySolver(const AxisymmetricEulerSteadySolver &) = delete;
     AxisymmetricEulerSteadySolver &operator=(const AxisymmetricEulerSteadySolver &) = delete;
     AxisymmetricEulerSteadySolver(AxisymmetricEulerSteadySolver &&) = delete;

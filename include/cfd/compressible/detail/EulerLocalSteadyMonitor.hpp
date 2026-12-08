@@ -11,6 +11,14 @@ struct EulerLocalSteadyResult;
 
 namespace detail
 {
+struct EulerLocalSteadyMonitorState
+{
+    std::array<double, 4> initial_residual{}, window_peaks{}, reference_window_peaks{};
+    Index stable_checks{}, window_checks{}, unproductive_windows{};
+    bool observed{}, have_reference_window{};
+    bool operator==(const EulerLocalSteadyMonitorState &) const = default;
+};
+
 /// Decision history for the local Euler solver, independent of Mesh and fields.
 /// The integrator supplies one successfully evaluated observation per index.
 class EulerLocalSteadyMonitor
@@ -22,6 +30,9 @@ class EulerLocalSteadyMonitor
     }
 
     void observe(EulerLocalSteadyResult &result, const EulerLocalSteadyOptions &options, bool other_checks_pass);
+    [[nodiscard]] EulerLocalSteadyMonitorState restart_state() const noexcept;
+    void restore(const EulerLocalSteadyMonitorState &state, const EulerLocalSteadyResult &result,
+                 const EulerLocalSteadyOptions &options);
 
   private:
     std::array<double, 4> initial_residual_{}, window_peaks_{}, reference_window_peaks_{};

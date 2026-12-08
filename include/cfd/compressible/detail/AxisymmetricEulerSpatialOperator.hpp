@@ -37,6 +37,7 @@ struct EulerHllcFallbackPoint
 {
     Index face{}, point{};
     EulerHllcFailure reason{EulerHllcFailure::None};
+    bool operator==(const EulerHllcFallbackPoint &) const = default;
 };
 
 /// One evaluation of the spatial operator, independent of geometry and stage storage.

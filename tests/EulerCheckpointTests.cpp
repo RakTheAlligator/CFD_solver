@@ -122,6 +122,8 @@ void test_continuous_and_checkpointed_are_identical()
     const auto path{directory.path / "state with spaces.chk"};
     cfd::write_euler_checkpoint(path, config, checkpoint);
     const auto loaded{cfd::read_euler_checkpoint(path, config)};
+    const auto legacy_seed{cfd::read_euler_initial_field(path, {built.mesh, gas, bc})};
+    equal_fields(legacy_seed, interrupted.state());
     auto experimental{config};
     experimental.solver.time_integrator = cfd::EulerTimeIntegrator::SspRk2;
     require_throws_with_message<std::invalid_argument>([&] { (void)cfd::read_euler_checkpoint(path, experimental); },
@@ -133,6 +135,23 @@ void test_continuous_and_checkpointed_are_identical()
     require_throws_with_message<std::invalid_argument>(
         [&] { cfd::write_euler_checkpoint(experimental_path, experimental, checkpoint); }, "constant reconstruction",
         "Experimental checkpoint write must fail explicitly.");
+    experimental.solver.spatial_mode = cfd::EulerSpatialDiscretization::Constant;
+    experimental.solver.limiter.method = cfd::ReconstructionLimiter::NishikawaR3;
+    require_throws_with_message<std::invalid_argument>(
+        [&] { cfd::write_euler_checkpoint(experimental_path, experimental, checkpoint); }, "no limiter",
+        "A limiter option must not enter the checkpoint format.");
+    experimental.solver.limiter.method = cfd::ReconstructionLimiter::None;
+    experimental.solver.positivity = cfd::EulerPositivity::ConservativeContraction;
+    require_throws_with_message<std::invalid_argument>(
+        [&] { cfd::write_euler_checkpoint(experimental_path, experimental, checkpoint); }, "no positivity contraction",
+        "A positivity option must not enter the checkpoint format.");
+    experimental.solver.positivity = cfd::EulerPositivity::None;
+    experimental.solver.flux.method = cfd::EulerNumericalFlux::Hllc;
+    require_throws_with_message<std::invalid_argument>(
+        [&] { cfd::write_euler_checkpoint(experimental_path, experimental, checkpoint); }, "Rusanov flux",
+        "HLLC cannot be written in the historical checkpoint format.");
+    require_throws_with_message<std::invalid_argument>([&] { (void)cfd::read_euler_checkpoint(path, experimental); },
+                                                       "Rusanov flux", "HLLC cannot resume a Rusanov checkpoint.");
     require(!std::filesystem::exists(experimental_path), "Rejected checkpoint created a file.");
     equal_fields(loaded.solver.conservative, interrupted.state());
     require(loaded.history.integrated_boundary == hb.integrated_boundary &&
@@ -354,6 +373,340 @@ void test_rejections_tiny_states_and_converged_history()
                 terminal_monitor.restart_state().stable_checks == 1,
             "Restart preserves a genuinely converged terminal history.");
 }
+
+void compare_local(const cfd::AxisymmetricEulerSteadySolver &a, const cfd::AxisymmetricEulerSteadySolver &b)
+{
+    equal_fields(a.state(), b.state());
+    const auto left{a.restart_state()}, right{b.restart_state()};
+    equal_fields(left.previous_observation, right.previous_observation);
+    require(left.diagnostics == right.diagnostics && left.monitor == right.monitor &&
+                left.local_steps == right.local_steps && left.regions == right.regions &&
+                left.failure_message == right.failure_message,
+            "The complete accepted and observed local histories must match.");
+}
+
+void test_local_resume()
+{
+    using namespace cfd;
+    Directory directory;
+    const auto built{build_mesh(verification::make_euler_tube(4, 4))};
+    const CaloricallyPerfectGas gas{1.4, 1};
+    const auto bc{verification::euler_tube_conditions()};
+    const EulerCheckpointModel model{built.mesh, gas, bc};
+    const ConservativeField uniform{built.mesh.cell_count(), gas.to_conservative({1, .3, 0, 1})};
+    std::vector<Index> regions(uniform.size());
+    for (Index cell = 0; cell < regions.size(); ++cell)
+        regions.at(cell) = cell % 2 == 0 ? 11 : 29;
+    for (auto mode : {EulerSpatialDiscretization::Constant, EulerSpatialDiscretization::Linear,
+                      EulerSpatialDiscretization::PolynomialParity})
+    {
+        EulerLocalSteadyOptions options{.maximum_iterations = 30,
+                                        .check_interval = 3,
+                                        .minimum_iterations = 1,
+                                        .consecutive_checks = 4,
+                                        .spatial_mode = mode};
+        if (mode == EulerSpatialDiscretization::PolynomialParity)
+        {
+            options.limiter.method = ReconstructionLimiter::NishikawaR3;
+            options.positivity = EulerPositivity::ConservativeContraction;
+        }
+        const EulerLocalCheckpointConfiguration configuration{model, options, regions};
+        AxisymmetricEulerSteadySolver continuous{built.mesh, uniform, gas, bc, options, regions};
+        const auto initial_file{directory.path / (std::to_string(static_cast<unsigned>(mode)) + "-initial.chk")};
+        write_euler_checkpoint(initial_file, configuration, continuous.restart_state());
+        const auto initial_state{read_euler_checkpoint(initial_file, configuration)};
+        require(!initial_state.monitor.observed, "A virgin checkpoint must not synthesize a check.");
+        for (Index k = 0; k < 11; ++k)
+            continuous.iterate();
+        require(continuous.restart_state().monitor.stable_checks == 3 &&
+                    continuous.diagnostics().observation_iteration == 9,
+                "The split must precede the final check and retain a stale observation.");
+        const auto path{directory.path / (std::to_string(static_cast<unsigned>(mode)) + "-steady.chk")};
+        write_euler_checkpoint(path, configuration, continuous.restart_state());
+        auto resumed_configuration{configuration};
+        resumed_configuration.solver.maximum_wall_seconds *= 2;
+        resumed_configuration.solver.collect_timings = true;
+        const auto snapshot{read_euler_checkpoint(path, resumed_configuration)};
+        AxisymmetricEulerSteadySolver resumed{built.mesh, snapshot, gas, bc, resumed_configuration.solver, regions};
+        compare_local(continuous, resumed);
+        continuous.iterate();
+        resumed.iterate();
+        compare_local(continuous, resumed);
+        require(resumed.diagnostics().status == EulerLocalSteadyStatus::Converged &&
+                    resumed.diagnostics().iteration == 12,
+                "Restored convergence must occur at the same confirmation.");
+        write_euler_checkpoint(path, configuration, resumed.restart_state(), EulerCheckpointPublication::Replace);
+        const auto terminal_state{read_euler_checkpoint(path, configuration)};
+        AxisymmetricEulerSteadySolver terminal{built.mesh, terminal_state, gas, bc, options, regions};
+        require(terminal.iterate().iteration == 12 &&
+                    terminal.diagnostics().status == EulerLocalSteadyStatus::Converged,
+                "A saved terminal state remains terminal.");
+        if (mode == EulerSpatialDiscretization::Constant)
+        {
+            auto new_options{options};
+            new_options.spatial_mode = EulerSpatialDiscretization::PolynomialParity;
+            const auto field_seed{read_euler_initial_field(path, model)};
+            AxisymmetricEulerSteadySolver seeded{built.mesh, field_seed, gas, bc, new_options, regions};
+            equal_fields(resumed.state(), seeded.state());
+            require(seeded.diagnostics().iteration == 0 && !seeded.restart_state().monitor.observed,
+                    "An explicit seed starts a new convergence history.");
+        }
+    }
+
+    auto nonuniform{uniform};
+    nonuniform.density().front() = 1.2;
+    const EulerLocalSteadyOptions plateau{.cfl = 1e-20,
+                                          .maximum_iterations = 20,
+                                          .check_interval = 1,
+                                          .minimum_iterations = 1,
+                                          .stagnation_checks = 2,
+                                          .stagnation_windows = 2,
+                                          .spatial_mode = EulerSpatialDiscretization::PolynomialParity};
+    const std::vector<EulerIntegralQuantities> sources{uniform.size(), {1e-4, -2e-4, 3e-4, 4e-4}};
+    const EulerLocalCheckpointConfiguration configuration{model, plateau, regions, sources, "stagnation check"};
+    AxisymmetricEulerSteadySolver continuous{built.mesh, nonuniform, gas, bc, plateau, regions, sources};
+    for (Index k = 0; k < 3; ++k)
+        continuous.iterate();
+    const auto path{directory.path / "stagnation.chk"};
+    const auto middle{continuous.restart_state()};
+    require(middle.monitor.have_reference_window && middle.monitor.window_checks == 1,
+            "The snapshot must interrupt a partially accumulated stagnation window.");
+    write_euler_checkpoint(path, configuration, middle);
+    const auto result{read_euler_checkpoint(path, configuration)};
+    AxisymmetricEulerSteadySolver resumed{built.mesh, result, gas, bc, plateau, regions, sources};
+    compare_local(continuous, resumed);
+    for (Index k = 3; k < 6; ++k)
+    {
+        continuous.iterate();
+        resumed.iterate();
+        compare_local(continuous, resumed);
+    }
+    require(resumed.diagnostics().status == EulerLocalSteadyStatus::Stagnated && resumed.diagnostics().iteration == 6,
+            "The restored residual references must select the same stagnant iteration.");
+}
+
+void test_transient_experimental_resume()
+{
+    using namespace cfd;
+    Directory directory;
+    const auto built{build_mesh(verification::make_euler_tube(6, 4))};
+    const CaloricallyPerfectGas gas{1.4, 1};
+    const auto bc{verification::euler_tube_conditions()};
+    const EulerCheckpointModel model{built.mesh, gas, bc};
+    const auto &mesh{built.mesh};
+    for (const auto flux : {EulerNumericalFlux::Rusanov, EulerNumericalFlux::Hllc})
+    {
+        const bool hllc{flux == EulerNumericalFlux::Hllc};
+        ConservativeField field{mesh.cell_count()};
+        for (Index cell = 0; cell < field.size(); ++cell)
+        {
+            const auto x{mesh.cell_centers()[cell].x};
+            field.set_state(cell, gas.to_conservative(hllc ? PrimitiveState{1, x < .5 ? -2.5 : 2.5, 0, .4}
+                                                           : PrimitiveState{1 + .1 * x, .2, 0, 1}));
+        }
+        AxisymmetricEulerOptions options{.maximum_steps = 30,
+                                         .time_integrator = EulerTimeIntegrator::SspRk2,
+                                         .spatial_mode = EulerSpatialDiscretization::PolynomialParity,
+                                         .positivity = EulerPositivity::ConservativeContraction,
+                                         .flux = {flux, hllc ? EulerHllcFallback::Rusanov : EulerHllcFallback::Reject},
+                                         .collect_hllc_fallback_points = hllc};
+        options.limiter.method = ReconstructionLimiter::NishikawaR3;
+        const std::vector<EulerIntegralQuantities> forcing{hllc ? 0U : field.size(), {1e-6, -2e-6, 3e-6, 4e-6}};
+        const EulerSteadyOptions monitor_options{
+            .check_interval = 2, .minimum_steps = 10, .maximum_steps = 30, .maximum_time = .02};
+        const EulerTransientCheckpointConfiguration config{model, options, monitor_options, forcing,
+                                                           "paired transient"};
+        AxisymmetricEulerSolver continuous{mesh, field, gas, bc, options, forcing};
+        EulerSteadyMonitor observer{continuous, monitor_options};
+        (void)observer.observe();
+        constexpr double dt{.0001};
+        EulerCheckpointHistory history{.initial = continuous.diagnostics().integrals, .output_times = {3 * dt, 6 * dt}};
+        const auto run_step = [=](AxisymmetricEulerSolver &solver, EulerSteadyMonitor &monitor,
+                                  EulerCheckpointHistory &h, const Index k) {
+            const auto &d{solver.step(static_cast<double>(k) * dt)};
+            const auto rate{solver.additional_source_rate()};
+            const std::array rates{d.boundary_outflow_rate.mass, d.boundary_outflow_rate.momentum_x,
+                                   d.boundary_outflow_rate.momentum_r, d.boundary_outflow_rate.energy};
+            const std::array added{rate.mass, rate.momentum_x, rate.momentum_r, rate.energy};
+            for (Index eq = 0; eq < rates.size(); ++eq)
+            {
+                h.integrated_boundary.at(eq) += static_cast<long double>(d.time_step) * rates.at(eq);
+                h.integrated_additional.at(eq) += static_cast<long double>(d.time_step) * added.at(eq);
+            }
+            h.integrated_source += static_cast<long double>(d.time_step) * d.radial_pressure_source_rate;
+            h.cumulative_positivity.accumulate(d.positivity);
+            h.cumulative_hllc_fallback.accumulate(d.hllc_fallback);
+            if (h.next_output < h.output_times.size() && h.output_times.at(h.next_output) == d.time)
+                ++h.next_output;
+            if (monitor.needs_observation())
+                (void)monitor.observe();
+        };
+        for (Index k = 1; k <= 3; ++k)
+            run_step(continuous, observer, history, k);
+        require(!hllc || (!continuous.hllc_fallback_points(0).empty() && !continuous.hllc_fallback_points(1).empty()),
+                "The HLLC fixture must actually exercise both fallback stages.");
+        const auto path{directory.path / (hllc ? "hllc.chk" : "rusanov.chk")};
+        write_euler_checkpoint(path, config, {continuous.restart_state(), observer.restart_state(), history});
+        if (!hllc)
+        {
+            auto invalid{observer.restart_state()};
+            auto previous{invalid.previous.state(0)};
+            previous.total_energy_density = 0;
+            invalid.previous.set_state(0, previous);
+            require_throws<std::runtime_error>(
+                [&] {
+                    write_euler_checkpoint(path, config, {continuous.restart_state(), invalid, history},
+                                           EulerCheckpointPublication::Replace);
+                },
+                "Reject an inadmissible previous observation before replacing the checkpoint.");
+        }
+        const auto snapshot{read_euler_checkpoint(path, config)};
+        require(snapshot.monitor.has_value() && snapshot.history.has_value(), "Campaign data must survive.");
+        require(snapshot.solver.diagnostics == continuous.diagnostics() && *snapshot.history == history &&
+                    snapshot.solver.fallback_points == continuous.restart_state().fallback_points,
+                "The accepted transient diagnostics and ledger must survive.");
+        AxisymmetricEulerSolver restarted{mesh, snapshot.solver, gas, bc, options, forcing};
+        EulerSteadyMonitor resumed{restarted, monitor_options, snapshot.monitor.value()};
+        auto resumed_history{snapshot.history.value()};
+        for (Index k = 4; k <= 8; ++k)
+        {
+            run_step(continuous, observer, history, k);
+            run_step(restarted, resumed, resumed_history, k);
+            equal_fields(continuous.state(), restarted.state());
+            require(continuous.diagnostics() == restarted.diagnostics() &&
+                        continuous.restart_state().fallback_points == restarted.restart_state().fallback_points &&
+                        resumed_history == history,
+                    "Physical history must remain identical after replay.");
+            const auto a{observer.restart_state()}, b{resumed.restart_state()};
+            equal_fields(a.previous, b.previous);
+            require(a.last.temporal == b.last.temporal &&
+                        a.last.current.absolute_residual == b.last.current.absolute_residual &&
+                        a.last.normalized_residual == b.last.normalized_residual &&
+                        a.last.field_change == b.last.field_change &&
+                        a.last.current.mass_flow_in == b.last.current.mass_flow_in &&
+                        a.last.current.mass_flow_out == b.last.current.mass_flow_out &&
+                        a.last.mass_flow_change == b.last.mass_flow_change &&
+                        a.last.mass_flow_relative_imbalance == b.last.mass_flow_relative_imbalance &&
+                        a.last.status == b.last.status && a.observed == b.observed &&
+                        a.stable_checks == b.stable_checks,
+                    "The transient observable and its convergence history must also match.");
+        }
+    }
+}
+
+std::string read_bytes(const std::filesystem::path &path)
+{
+    std::ifstream in{path, std::ios::binary};
+    return {std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+}
+
+std::size_t next_line(const std::string &text, const std::size_t start)
+{
+    const auto end{text.find('\n', start)};
+    require(end != std::string::npos, "Malformed test payload.");
+    return end + 1;
+}
+
+void test_continuation_io_failures()
+{
+    using namespace cfd;
+    Directory directory;
+    const auto built{build_mesh(verification::make_euler_tube(4, 4))};
+    const auto other{build_mesh(verification::make_euler_tube(8, 2))};
+    const CaloricallyPerfectGas gas{1.4, 1};
+    const auto bc{verification::euler_tube_conditions()};
+    const EulerCheckpointModel model{built.mesh, gas, bc};
+    const ConservativeField initial{built.mesh.cell_count(), gas.to_conservative({1., .3, 0., 1.})};
+    const std::vector<EulerIntegralQuantities> sources{initial.size(), {1e-5, 0, 0, 0}};
+    const EulerLocalSteadyOptions options{.spatial_mode = EulerSpatialDiscretization::PolynomialParity};
+    const EulerLocalCheckpointConfiguration config{model, options, {}, sources, "different context guards"};
+    AxisymmetricEulerSteadySolver solver{built.mesh, initial, gas, bc, options, {}, sources};
+    solver.iterate();
+    const auto good{directory.path / "latest.chk"};
+    const auto state{solver.restart_state()};
+    write_euler_checkpoint(good, config, state);
+    const auto bytes{read_bytes(good)};
+    require_throws<std::runtime_error>([&] { write_euler_checkpoint(good, config, state); },
+                                       "Default publication must preserve an existing file.");
+    const auto staging{std::filesystem::path{good.string() + ".pending"}};
+    std::filesystem::create_directory(staging);
+    require_throws<std::runtime_error>(
+        [&] { write_euler_checkpoint(good, config, state, EulerCheckpointPublication::Replace); },
+        "Failed staging must preserve the latest checkpoint.");
+    require(read_bytes(good) == bytes, "Failed atomic publication damaged previous bytes.");
+    auto invalid{state};
+    invalid.monitor.window_checks = options.stagnation_checks;
+    require_throws<std::invalid_argument>(
+        [&] { write_euler_checkpoint(good, config, invalid, EulerCheckpointPublication::Replace); },
+        "Reject corrupt monitor counters before writing.");
+    invalid.monitor = state.monitor;
+    invalid.diagnostics.status = static_cast<EulerLocalSteadyStatus>(255);
+    require_throws<std::invalid_argument>(
+        [&] { write_euler_checkpoint(good, config, invalid, EulerCheckpointPublication::Replace); },
+        "Reject an invalid terminal status before writing.");
+    require(read_bytes(good) == bytes, "Invalid replacement damaged previous bytes.");
+    require_throws<std::filesystem::filesystem_error>(
+        [&] { write_euler_checkpoint(directory.path / "absent" / "state.chk", config, state); },
+        "An unavailable output directory must fail explicitly.");
+    require_throws<std::runtime_error>([&] { (void)read_euler_checkpoint(directory.path / "absent.chk", config); },
+                                       "A missing input must fail explicitly.");
+
+    auto changed{config};
+    changed.solver.cfl *= 2;
+    require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(good, changed); },
+                                                    "incompatible numerical", "Reject changed CFL.");
+    changed = config;
+    std::vector<EulerIntegralQuantities> different{sources};
+    different.front().momentum_r = 1e-6;
+    changed.additional_cell_sources = different;
+    require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(good, changed); },
+                                                    "incompatible numerical", "Reject changed integrated forcing.");
+    const EulerCheckpointModel wrong_mesh{other.mesh, gas, bc};
+    require_throws_with_message<std::runtime_error>([&] { (void)read_euler_initial_field(good, wrong_mesh); },
+                                                    "incompatible", "Reject a changed mesh even with the same cells.");
+
+    const auto broken{directory.path / "broken.chk"};
+    const auto payload{bytes.substr(0, bytes.rfind("FNV1A64 "))};
+    const auto write_raw = [&](const std::string_view text) {
+        std::ofstream out{broken, std::ios::binary};
+        out << text;
+    };
+    write_raw(bytes.substr(0, bytes.size() - 13));
+    require_throws<std::runtime_error>([&] { (void)read_euler_checkpoint(broken, config); }, "Reject truncated files.");
+    auto edit{bytes};
+    edit.at(0) = 'X';
+    write_raw(edit);
+    require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(broken, config); }, "checksum",
+                                                    "Reject corruption.");
+    edit = payload;
+    edit.at(edit.find('\n') - 1) = '9';
+    write_checked_payload(broken, edit);
+    require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(broken, config); },
+                                                    "unknown version", "Reject even when the new checksum matches.");
+
+    auto block{next_line(payload, next_line(payload, 0))};
+    for (int k = 0; k < 2; ++k)
+    {
+        const auto start{next_line(payload, block)};
+        block = start + std::stoul(payload.substr(block, start - block));
+    }
+    const auto first_value{next_line(payload, block)};
+    edit = payload;
+    edit.replace(block, first_value - block, "18446744073709551616000\n");
+    write_checked_payload(broken, edit);
+    require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(broken, config); },
+                                                    "invalid scalar", "Reject overflowing lengths before allocation.");
+    for (const auto replacement : {"nan", "-1"})
+    {
+        edit = payload;
+        edit.replace(first_value, payload.find(' ', first_value) - first_value, replacement);
+        write_checked_payload(broken, edit);
+        require_throws<std::runtime_error>([&] { (void)read_euler_initial_field(broken, model); },
+                                           "The seed reader must reject nonfinite/inadmissible means.");
+        require_throws<std::runtime_error>([&] { (void)read_euler_checkpoint(broken, config); },
+                                           "The restart reader must reject nonfinite/inadmissible means.");
+    }
+}
 } // namespace
 
 int main()
@@ -364,5 +717,10 @@ int main()
     failures += cfd::test::run_test("initial and terminal restart history", test_terminal_and_initial_monitor_states);
     failures += cfd::test::run_test("rejections, tiny values and converged history",
                                     test_rejections_tiny_states_and_converged_history);
+    failures += cfd::test::run_test("version 2 local decisions and stagnation history", test_local_resume);
+    failures += cfd::test::run_test("version 2 reconstructed SSP-RK2 and HLLC continuation",
+                                    test_transient_experimental_resume);
+    failures +=
+        cfd::test::run_test("version 2 malformed inputs and transactional output", test_continuation_io_failures);
     return cfd::test::finish_tests(failures, "Euler checkpoint");
 }

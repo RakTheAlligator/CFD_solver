@@ -71,6 +71,9 @@ struct AxisymmetricEulerRestartState
 {
     ConservativeField conservative;
     AxisymmetricEulerResult diagnostics;
+    std::vector<detail::EulerHllcFallbackPoint> fallback_points{};
+    Index first_stage_fallback_count{};
+    Index additional_source_count{};
 };
 
 /// Current-state CFL proposal, before final-time clipping or positivity retries.
@@ -105,14 +108,14 @@ class AxisymmetricEulerSolver
                             std::span<const EulerIntegralQuantities> additional_cell_sources = {});
 
     /// Restores a validated accepted state; scratch is recomputed, timing counters restart at zero.
-    /// Only constant reconstruction with forward Euler is supported by the restart contract.
-    /// Mesh/EOS/BC compatibility across files belongs to the checkpoint reader.
+    /// The caller supplies the original discretization and integrated source rates.
+    /// Exact compatibility across files belongs to the checkpoint reader.
     /// @throws std::invalid_argument For inconsistent times, counters or diagnostics.
     AxisymmetricEulerSolver(BorrowedMesh mesh, const AxisymmetricEulerRestartState &restart, CaloricallyPerfectGas gas,
-                            EulerBoundaryConditions boundary_conditions, AxisymmetricEulerOptions options = {});
+                            EulerBoundaryConditions boundary_conditions, AxisymmetricEulerOptions options = {},
+                            std::span<const EulerIntegralQuantities> additional_cell_sources = {});
 
     /// Deep copy of conservative storage, only when explicitly requested (e.g. checkpoint).
-    /// @throws std::logic_error If configured with additional sources or an experimental discretization.
     [[nodiscard]] AxisymmetricEulerRestartState restart_state() const;
 
     AxisymmetricEulerSolver(const AxisymmetricEulerSolver &) = delete;

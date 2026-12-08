@@ -2,8 +2,10 @@
 #include "cfd/compressible/AxisymmetricEulerSteadySolver.hpp"
 #include "cfd/compressible/EulerFarfieldBoundaryFlux.hpp"
 #include "cfd/compressible/EulerSlipWallFlux.hpp"
+#include "cfd/io/EulerCheckpoint.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
 #include "support/AxisymmetricEulerDiagnostics.hpp"
+#include "support/EulerCheckpointArguments.hpp"
 #include "support/EulerLimiterArguments.hpp"
 #include "support/VerificationStatistics.hpp"
 #include "support/VolumeErrorNorms.hpp"
@@ -801,17 +803,22 @@ void report_steady_mms_balance(const Mesh &mesh, const EulerBoundaryConditions &
     }
 }
 
-int steady_mms(const std::span<char *> args, const std::span<char *> switches)
+int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &checkpoint)
 {
     if (args.size() != 11)
-        throw std::invalid_argument("Usage: cfd_axisymmetric_euler_mms steady annulus|axis N quad|tri "
-                                    "constant|linear|parity CFL TOL MAX_ITER WALL_SECONDS exact|perturbed "
-                                    "[--positivity none|contraction] [--limiter none|nishikawa-r3]");
-    const auto controls{parse_euler_reconstruction(switches)};
+        throw std::invalid_argument(
+            "Usage: cfd_axisymmetric_euler_mms steady annulus|axis N quad|tri "
+            "constant|linear|parity CFL TOL MAX_ITER WALL_SECONDS exact|perturbed "
+            "[--positivity none|contraction] [--limiter none|nishikawa-r3] "
+            "[--restart FILE | --initialize-from FILE] [--checkpoint NEW_FILE] [--stop-after N]");
+    const auto controls{parse_euler_reconstruction(std::span<const std::string_view>{checkpoint.numerical})};
     const std::string_view domain{args[2]}, mesh_type{args[4]}, initialization{args[10]};
     if ((domain != "axis" && domain != "annulus") || (mesh_type != "quad" && mesh_type != "tri") ||
         (initialization != "exact" && initialization != "perturbed"))
         throw std::invalid_argument("Invalid stationary MMS domain, mesh or initialization.");
+    if ((checkpoint.restart || checkpoint.seed) && initialization != "exact")
+        throw std::invalid_argument(
+            "A checkpoint supplies the initial field; use the exact positional form without perturbation.");
     const bool axis{domain == "axis"};
     const auto nx{parse_level(args[3])};
     const auto mode{parse_euler_spatial_mode(args[5])};
@@ -839,19 +846,39 @@ int steady_mms(const std::span<char *> args, const std::span<char *> switches)
     const auto built{build_mesh(std::move(fixture.mesh))};
     const auto &mesh{built.mesh};
     const auto ref{prepare_reference(mesh, axis)};
-    ConservativeField initial{ref.state};
-    if (initialization == "perturbed")
-        for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+    const EulerCheckpointModel model{mesh, gas, fixture.boundaries};
+    const EulerLocalCheckpointConfiguration configuration{model, options, {}, ref.sources, "stationary Euler MMS"};
+    double read_seconds{};
+    bool had_observation{};
+    const auto make_solver = [&]() {
+        const auto read_start{Clock::now()};
+        if (checkpoint.restart)
         {
-            const auto [x, r]{mesh.cell_centers()[cell]};
-            const auto s{std::sin(std::numbers::pi * x)};
-            auto u{initial.state(cell)};
-            u.density *= 1 + .01 * s * std::cos(std::numbers::pi * r);
-            u.momentum_x += .01 * s * (1 - r * r);
-            u.momentum_r += .008 * s * r * (1 - r * r);
-            u.total_energy_density *= 1 + .007 * s;
-            initial.set_state(cell, u);
+            const auto restored{read_euler_checkpoint(*checkpoint.restart, configuration)};
+            had_observation = restored.monitor.observed;
+            read_seconds = seconds(read_start);
+            return std::make_unique<AxisymmetricEulerSteadySolver>(mesh, restored, gas, fixture.boundaries, options,
+                                                                   std::span<const Index>{}, ref.sources);
         }
+        auto initial{checkpoint.seed ? read_euler_initial_field(*checkpoint.seed, model)
+                                     : ConservativeField{ref.state}};
+        if (checkpoint.seed)
+            read_seconds = seconds(read_start);
+        if (initialization == "perturbed")
+            for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+            {
+                const auto [x, r]{mesh.cell_centers()[cell]};
+                const auto s{std::sin(std::numbers::pi * x)};
+                auto u{initial.state(cell)};
+                u.density *= 1 + .01 * s * std::cos(std::numbers::pi * r);
+                u.momentum_x += .01 * s * (1 - r * r);
+                u.momentum_r += .008 * s * r * (1 - r * r);
+                u.total_energy_density *= 1 + .007 * s;
+                initial.set_state(cell, u);
+            }
+        return std::make_unique<AxisymmetricEulerSteadySolver>(mesh, initial, gas, fixture.boundaries, options,
+                                                               std::span<const Index>{}, ref.sources);
+    };
     auto masks{region_masks(mesh, 1.0 / nx, axis, false, true)};
     std::vector<Index> axis_corners;
     // For the annulus use its first ring. For a tube add the axis/external-boundary corners.
@@ -866,7 +893,8 @@ int steady_mms(const std::span<char *> args, const std::span<char *> switches)
             axis_corners.push_back(cell);
         mask.at(region_index(Region::corner_patch)) = (x < .125 || x > .875) && (r < inner + .125 || r > .875);
     }
-    AxisymmetricEulerSteadySolver solver{mesh, initial, gas, fixture.boundaries, options, {}, ref.sources};
+    const auto solver_owner{make_solver()};
+    auto &solver{*solver_owner};
     std::cout.imbue(std::locale::classic());
     std::cout << std::scientific << std::setprecision(17);
     std::cout << "steady_case," << domain << ',' << nx << ',' << mesh_type << ',' << args[5] << ',' << options.cfl
@@ -897,10 +925,16 @@ int steady_mms(const std::span<char *> args, const std::span<char *> switches)
         }
     };
     const auto start{Clock::now()};
-    emit(solver.observe());
+    if (!had_observation)
+        emit(solver.observe());
+    const auto initial_iteration{solver.diagnostics().iteration};
+    if (checkpoint.restart || checkpoint.seed)
+        std::cout << "steady_segment," << (checkpoint.restart ? "restart" : "initialize") << ',' << initial_iteration
+                  << '\n';
     double min_scale{1.0};
     auto last_observation{solver.diagnostics().observation_iteration};
-    while (solver.diagnostics().status == EulerLocalSteadyStatus::Running)
+    while (solver.diagnostics().status == EulerLocalSteadyStatus::Running &&
+           (checkpoint.stop_after == 0 || solver.diagnostics().iteration - initial_iteration < checkpoint.stop_after))
     {
         const auto &result{solver.iterate()};
         min_scale = std::min(min_scale, result.step_scale);
@@ -913,21 +947,30 @@ int steady_mms(const std::span<char *> args, const std::span<char *> switches)
     const auto &d{solver.diagnostics()};
     const auto &p{d.positivity};
     const auto &t{solver.timings()};
-    std::cout << "steady_result," << to_string(d.status) << ',' << to_string(d.failure) << ',' << d.iteration << ','
-              << d.observation_iteration << ',' << seconds(start) << ',' << d.rejected_attempts << ',' << min_scale
-              << ',' << p.corrected_cells << ',' << p.invalid_face_traces << ',' << p.invalid_source_traces << ','
-              << p.minimum_coefficient << '\n';
+    const bool paused{d.status == EulerLocalSteadyStatus::Running};
+    std::cout << "steady_result," << (paused ? "PAUSED" : to_string(d.status)) << ',' << to_string(d.failure) << ','
+              << d.iteration << ',' << d.observation_iteration << ',' << seconds(start) << ',' << d.rejected_attempts
+              << ',' << min_scale << ',' << p.corrected_cells << ',' << p.invalid_face_traces << ','
+              << p.invalid_source_traces << ',' << p.minimum_coefficient << '\n';
     std::cout << "steady_cost," << t.assembly_seconds << ',' << t.reconstruction_seconds << ',' << t.limiting_seconds
               << ',' << t.positivity_seconds << ',' << t.boundary_flux_seconds << ',' << t.time_update_seconds << '\n';
+    if (checkpoint.output)
+    {
+        const auto write_start{Clock::now()};
+        write_euler_checkpoint(*checkpoint.output, configuration, solver.restart_state());
+        std::cout << "steady_checkpoint," << read_seconds << ',' << seconds(write_start) << ','
+                  << std::filesystem::file_size(*checkpoint.output) << '\n';
+    }
     if (d.status == EulerLocalSteadyStatus::NumericalFailure)
     {
         std::cerr << solver.failure_message() << '\n';
         return 2;
     }
 
-    report_steady_mms_balance(mesh, fixture.boundaries, options, solver, ref);
+    if (!paused)
+        report_steady_mms_balance(mesh, fixture.boundaries, options, solver, ref);
     report_steady_mms(mesh, solver, ref, masks, nx);
-    return d.status == EulerLocalSteadyStatus::Converged ? 0 : 3;
+    return paused || d.status == EulerLocalSteadyStatus::Converged ? 0 : 3;
 }
 } // namespace
 
@@ -938,7 +981,7 @@ int main(const int argc, char **argv)
         const std::span<char *> arguments{argv, static_cast<Index>(argc)};
         const auto args{positional_euler_arguments(arguments)};
         if (args.size() >= 2 && std::string_view{args[1]} == "steady")
-            return steady_mms(args, arguments.subspan(args.size()));
+            return steady_mms(args, parse_checkpoint_arguments(arguments.subspan(args.size())));
         const auto controls{parse_euler_reconstruction(arguments.subspan(args.size()))};
         const auto &limiter{controls.limiter};
         if (args.size() < 2 || args.size() > 7 ||

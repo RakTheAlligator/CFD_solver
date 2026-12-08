@@ -44,6 +44,11 @@ std::array<double, 4> components(const ConservativeState &u)
     return {u.density, u.momentum_x, u.momentum_r, u.total_energy_density};
 }
 
+bool nonnegative(const std::span<const double> values)
+{
+    return std::ranges::all_of(values, [](const double q) { return std::isfinite(q) && q >= 0; });
+}
+
 detail::EulerSpatialMode steady_spatial_mode(const EulerLocalSteadyOptions &options)
 {
     using Mode = detail::EulerSpatialMode;
@@ -170,6 +175,79 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(BorrowedMesh mesh_r
     result_.integrals = summary.integrals;
     result_.minimum_density = summary.minimum_density;
     result_.minimum_pressure = summary.minimum_pressure;
+}
+
+EulerLocalSteadyRestartState AxisymmetricEulerSteadySolver::restart_state() const
+{
+    return {
+        ConservativeField{state()},     previous_, result_, monitor_.restart_state(), local_steps_, regions_, failure_,
+        additional_cell_sources_.size()};
+}
+
+AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
+    BorrowedMesh mesh, const EulerLocalSteadyRestartState &restart, CaloricallyPerfectGas gas,
+    EulerBoundaryConditions conditions, EulerLocalSteadyOptions options, const std::span<const Index> cell_regions,
+    const std::span<const EulerIntegralQuantities> additional_cell_sources)
+    : AxisymmetricEulerSteadySolver(mesh, restart.conservative, gas, std::move(conditions), options, cell_regions,
+                                    additional_cell_sources)
+{
+    const auto &d{restart.diagnostics};
+    if (restart.previous_observation.size() != state().size() || restart.local_steps.size() != state().size() ||
+        restart.regions.size() != regions_.size() || restart.additional_source_count != additional_cell_sources.size())
+        throw std::invalid_argument("Local Euler restart cardinality mismatch.");
+    if (d.status > EulerLocalSteadyStatus::NumericalFailure || d.failure > EulerLocalSteadyFailure::Arithmetic ||
+        d.iteration > options_.maximum_iterations || d.observation_iteration > d.iteration ||
+        d.rejected_attempts > options_.maximum_rejected_attempts || d.minimum_density != result_.minimum_density ||
+        d.minimum_pressure != result_.minimum_pressure || d.integrals != result_.integrals ||
+        !std::isfinite(d.step_scale) || d.step_scale <= 0 || d.step_scale > 1 ||
+        !nonnegative(std::array{d.minimum_local_step, d.maximum_local_step, d.radial_pressure_source_rate,
+                                d.mass_flow_in, d.mass_flow_out, d.mass_flow_relative_imbalance, d.flow_change}) ||
+        d.minimum_local_step > d.maximum_local_step ||
+        (d.iteration == 0 ? d.maximum_local_step != 0 : d.minimum_local_step == 0) ||
+        d.mass_flow_relative_imbalance > 1 || !nonnegative(restart.local_steps) ||
+        !(d.positivity.minimum_coefficient >= 0 && d.positivity.minimum_coefficient <= 1) ||
+        ((options_.positivity == EulerPositivity::None || d.iteration == 0) &&
+         d.positivity != EulerPositivityDiagnostics{}) ||
+        (d.status == EulerLocalSteadyStatus::NumericalFailure
+             ? d.failure == EulerLocalSteadyFailure::None || restart.failure_message.empty()
+             : d.failure != EulerLocalSteadyFailure::None || !restart.failure_message.empty()) ||
+        (d.status == EulerLocalSteadyStatus::MaximumIterations && d.iteration != options_.maximum_iterations) ||
+        (d.status == EulerLocalSteadyStatus::Running && d.iteration == options_.maximum_iterations))
+        throw std::invalid_argument("Local Euler restart has inconsistent accepted diagnostics.");
+
+    for (const auto &values : {d.absolute_residual, d.normalized_residual, d.maximum_cell_residual, d.field_change,
+                               d.maximum_cell_change, d.residual_reduction, d.stationary_balance})
+        if (!nonnegative(values))
+            throw std::invalid_argument("Local Euler restart contains invalid observation values.");
+    for (const double rate : {d.boundary_outflow_rate.mass, d.boundary_outflow_rate.momentum_x,
+                              d.boundary_outflow_rate.momentum_r, d.boundary_outflow_rate.energy})
+        if (!std::isfinite(rate))
+            throw std::invalid_argument("Local Euler restart contains an invalid boundary flux.");
+
+    for (Index cell = 0; cell < state().size(); ++cell)
+    {
+        const auto value{restart.previous_observation.state(cell)};
+        (void)spatial_.gas().evaluate(value);
+        if (d.observation_iteration == d.iteration && components(value) != components(state().state(cell)))
+            throw std::invalid_argument("Local Euler restart observation field disagrees with the accepted field.");
+        previous_.set_state(cell, value);
+    }
+    for (Index region = 0; region < regions_.size(); ++region)
+    {
+        const auto &saved{restart.regions.at(region)};
+        const auto &expected{regions_.at(region)};
+        if (saved.region != expected.region || saved.volume != expected.volume ||
+            !nonnegative(saved.absolute_residual) || !nonnegative(saved.normalized_residual) ||
+            !nonnegative(saved.maximum_cell_residual))
+            throw std::invalid_argument("Local Euler restart contains incompatible regional diagnostics.");
+    }
+    monitor_.restore(restart.monitor, d, options_);
+    result_ = d;
+    previous_in_ = d.mass_flow_in;
+    previous_out_ = d.mass_flow_out;
+    local_steps_ = restart.local_steps;
+    regions_ = restart.regions;
+    failure_ = restart.failure_message;
 }
 
 bool AxisymmetricEulerSteadySolver::wall_limit()

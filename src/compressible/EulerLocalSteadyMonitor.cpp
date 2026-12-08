@@ -4,6 +4,8 @@
 #include "cfd/compressible/AxisymmetricEulerSteadySolver.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <stdexcept>
 
 namespace cfd::detail
 {
@@ -21,6 +23,37 @@ bool residual_passes(const double residual, const double initial, const EulerLoc
             reduction_ratio(residual, initial, options.residual_tolerance) <= options.residual_reduction);
 }
 } // namespace
+
+EulerLocalSteadyMonitorState EulerLocalSteadyMonitor::restart_state() const noexcept
+{
+    return {initial_residual_,     window_peaks_, reference_window_peaks_, stable_checks_, window_checks_,
+            unproductive_windows_, observed_,     have_reference_window_};
+}
+
+void EulerLocalSteadyMonitor::restore(const EulerLocalSteadyMonitorState &state, const EulerLocalSteadyResult &result,
+                                      const EulerLocalSteadyOptions &options)
+{
+    for (const auto &group : {state.initial_residual, state.window_peaks, state.reference_window_peaks})
+        if (!std::ranges::all_of(group, [](const double q) { return std::isfinite(q) && q >= 0; }))
+            throw std::invalid_argument("Local Euler restart has invalid monitor residuals.");
+    if ((!state.observed && (state != EulerLocalSteadyMonitorState{} || result.iteration != 0)) ||
+        (!state.have_reference_window &&
+         (state.unproductive_windows != 0 || state.reference_window_peaks != std::array<double, 4>{})) ||
+        (state.window_checks == 0 && state.window_peaks != std::array<double, 4>{} && state.have_reference_window) ||
+        state.stable_checks > options.consecutive_checks || state.window_checks >= options.stagnation_checks ||
+        state.unproductive_windows > options.stagnation_windows ||
+        (result.status == EulerLocalSteadyStatus::Converged && state.stable_checks != options.consecutive_checks) ||
+        (result.status == EulerLocalSteadyStatus::Running && state.stable_checks == options.consecutive_checks))
+        throw std::invalid_argument("Local Euler restart has inconsistent monitor counters.");
+    initial_residual_ = state.initial_residual;
+    window_peaks_ = state.window_peaks;
+    reference_window_peaks_ = state.reference_window_peaks;
+    stable_checks_ = state.stable_checks;
+    window_checks_ = state.window_checks;
+    unproductive_windows_ = state.unproductive_windows;
+    observed_ = state.observed;
+    have_reference_window_ = state.have_reference_window;
+}
 
 bool EulerLocalSteadyMonitor::update_stagnation(const EulerLocalSteadyOptions &options, const bool residuals_pass)
 {

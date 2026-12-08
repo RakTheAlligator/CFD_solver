@@ -173,6 +173,8 @@ add_library(
     src/compressible/EulerFarfieldBoundaryFlux.cpp
     src/io/EulerSteadyCsvWriter.cpp
     src/io/EulerCheckpoint.cpp
+    src/io/EulerCheckpointFormat.cpp
+    src/io/EulerContinuationCheckpoint.cpp
 )
 target_link_libraries(cfd_compressible PUBLIC cfd_core)
 cfd_enable_warnings(cfd_compressible)

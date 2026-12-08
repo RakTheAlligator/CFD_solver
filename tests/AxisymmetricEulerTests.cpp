@@ -67,10 +67,11 @@ void test_additional_sources_and_retry()
             "Source-driven EOS failure must retry with a halved step.");
     require_uniform(trial.state(), {1 - 24 * dt, .5 * dt, -.25 * dt, initial.total_energy_density + .75 * dt});
     require_balance(accepted);
-    require_throws_with_message<std::logic_error>([&] { (void)trial.restart_state(); }, "additional cell sources",
-                                                  "Forced state cannot be exported to an unforced restart format.");
-
     sources[0] = rate;
+    const auto snapshot{trial.restart_state()};
+    require_throws_with_message<std::invalid_argument>(
+        [&] { const cfd::AxisymmetricEulerSolver unforced{built.mesh, snapshot, gas, bc, {.cfl = 1}}; }, "inconsistent",
+        "A forced state cannot be resumed without its source rates.");
     cfd::AxisymmetricEulerSolver rejected{built.mesh, field, gas, bc, {.cfl = 1, .maximum_step_attempts = 1}, sources};
     const auto before{rejected.diagnostics()};
     require_throws_with_message<std::runtime_error>([&] { (void)rejected.step(2 * dt); }, "exhausted",
@@ -296,7 +297,7 @@ void test_input_and_boundary_validation()
             },
             "CFL", "Invalid CFL accepted.");
     }
-    for (const auto options :
+    for (const auto &options :
          {cfd::AxisymmetricEulerOptions{.maximum_step_attempts = 0}, cfd::AxisymmetricEulerOptions{.maximum_steps = 0},
           cfd::AxisymmetricEulerOptions{.maximum_rejected_steps = 0}})
         require_throws_with_message<std::invalid_argument>(

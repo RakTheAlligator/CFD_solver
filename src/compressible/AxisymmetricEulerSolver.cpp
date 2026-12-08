@@ -31,13 +31,6 @@ void validate_options(const AxisymmetricEulerOptions &options)
         throw std::invalid_argument("Unknown Euler time integrator.");
 }
 
-AxisymmetricEulerOptions checkpoint_options(const AxisymmetricEulerOptions options)
-{
-    if (!options.uses_legacy_discretization())
-        throw std::invalid_argument("Euler restart requires constant reconstruction and forward Euler.");
-    return options;
-}
-
 double cfl_step(const std::span<const double> volumes, const std::span<const double> wave_sums, const double cfl)
 {
     long double dt{std::numeric_limits<long double>::infinity()};
@@ -190,17 +183,16 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Co
 
 AxisymmetricEulerRestartState AxisymmetricEulerSolver::restart_state() const
 {
-    if (!options_.uses_legacy_discretization())
-        throw std::logic_error("Euler restart requires constant reconstruction and forward Euler.");
-    if (!additional_cell_sources_.empty())
-        throw std::logic_error("Euler restart does not store additional cell sources.");
-    return {ConservativeField{state()}, result_};
+    return {ConservativeField{state()}, result_, fallback_points_, first_stage_fallback_count_,
+            additional_cell_sources_.size()};
 }
 
 AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const AxisymmetricEulerRestartState &restart,
                                                  CaloricallyPerfectGas gas, EulerBoundaryConditions conditions,
-                                                 AxisymmetricEulerOptions options)
-    : AxisymmetricEulerSolver(mesh_ref, restart.conservative, gas, std::move(conditions), checkpoint_options(options))
+                                                 AxisymmetricEulerOptions options,
+                                                 const std::span<const EulerIntegralQuantities> additional_cell_sources)
+    : AxisymmetricEulerSolver(mesh_ref, restart.conservative, gas, std::move(conditions), options,
+                              additional_cell_sources)
 {
     const auto &d{restart.diagnostics};
     for (const double value :
@@ -214,11 +206,47 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Ax
         d.accepted_steps > options.maximum_steps || d.rejected_steps > options.maximum_rejected_steps ||
         d.integrals != result_.integrals || d.minimum_density != result_.minimum_density ||
         d.maximum_density != result_.maximum_density || d.minimum_pressure != result_.minimum_pressure ||
-        d.maximum_pressure != result_.maximum_pressure)
+        d.maximum_pressure != result_.maximum_pressure ||
+        restart.additional_source_count != additional_cell_sources.size() ||
+        !(d.positivity.minimum_coefficient >= 0 && d.positivity.minimum_coefficient <= 1) ||
+        ((options.positivity == EulerPositivity::None || d.accepted_steps == 0) &&
+         d.positivity != EulerPositivityDiagnostics{}) ||
+        ((options.flux.fallback != EulerHllcFallback::Rusanov || d.accepted_steps == 0) &&
+         d.hllc_fallback != EulerHllcDiagnostics{}))
         throw std::invalid_argument("Euler restart has inconsistent times, counters or accepted-state diagnostics.");
     if (d.accepted_steps == 0 && (d.boundary_outflow_rate != EulerIntegralQuantities{} ||
                                   d.radial_pressure_source_rate != 0 || d.balance_error != EulerIntegralQuantities{}))
         throw std::invalid_argument("Euler restart initial state cannot contain accepted-step rates or defects.");
+    if (restart.first_stage_fallback_count > restart.fallback_points.size() ||
+        (options.time_integrator == EulerTimeIntegrator::ForwardEuler &&
+         restart.first_stage_fallback_count != restart.fallback_points.size()) ||
+        (!options.collect_hllc_fallback_points && !restart.fallback_points.empty()))
+        throw std::invalid_argument("Euler restart has inconsistent fallback stages or collection.");
+    EulerHllcDiagnostics counts;
+    const Index point_count{options.spatial_mode == EulerSpatialDiscretization::Constant ||
+                                    options.spatial_mode == EulerSpatialDiscretization::LinearSurfaceCenter
+                                ? 1U
+                                : 2U};
+    const auto &mesh{mesh_ref.get()};
+    for (Index i = 0; i < restart.fallback_points.size(); ++i)
+    {
+        const auto &point{restart.fallback_points.at(i)};
+        const auto reason{static_cast<Index>(point.reason)};
+        if (point.face >= mesh.face_count() || mesh.face_adjacencies()[point.face].is_boundary() ||
+            point.point >= point_count || reason == 0 || reason > counts.count.size())
+            throw std::invalid_argument("Euler restart has an invalid fallback point.");
+        if (i != 0 && i != restart.first_stage_fallback_count)
+        {
+            const auto &previous{restart.fallback_points.at(i - 1)};
+            if (point.face < previous.face || (point.face == previous.face && point.point <= previous.point))
+                throw std::invalid_argument("Euler restart fallback points must be ordered within each stage.");
+        }
+        ++counts.count.at(reason - 1);
+    }
+    if (options.collect_hllc_fallback_points && counts != d.hllc_fallback)
+        throw std::invalid_argument("Euler restart fallback locations disagree with the accepted counters.");
+    fallback_points_ = restart.fallback_points;
+    first_stage_fallback_count_ = restart.first_stage_fallback_count;
     result_ = d;
 }
 
