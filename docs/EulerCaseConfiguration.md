@@ -27,15 +27,21 @@ untouched. `--active` filters to applicable settings. `--modified` filters to
 explicit values that differ from software defaults. Required inputs have no
 software default and retain their source line in the complete view.
 
-Use a new archive directory to save the terminal summary and effective JSON before execution.
+Use a new archive directory to save a report before execution. Generate HTML
+from either an archive directory or its resolved JSON. The `report` command
+requires a new destination file. The report opens locally in Firefox and needs
+no server, external assets or third-party Python packages.
 
 ```bash
 out=$(mktemp -d output/verification/euler-case-demo.XXXXXXXX)
 "$b/cfd_euler_case" --case cases/eulerTubeTransient --prepare --archive "$out/preview"
+python3 tools/reporting/euler_case.py report "$out/preview" "$out/preview.html"
 
 "$b/cfd_euler_case" --case cases/eulerTubeTransient --output "$out/transient"
 "$b/cfd_euler_case" --case cases/eulerTubeSteady --output "$out/steady"
 # Use the run directory printed by each invocation.
+python3 tools/reporting/euler_case.py report "$out/steady/latest" "$out/steady.html"
+python3 tools/reporting/euler_case.py compare "$out/preview" "$out/steady/latest" --all
 ```
 
 The transient example uses parity, SSP-RK2, HLLC with Rusanov fallback, R3 and
@@ -120,7 +126,7 @@ workflow. Physical and numerical choices always come from the case. A
 known inactive setting is rejected if explicitly provided. A retained
 `0/initialConditions` file is the intentional exception for a checkpoint
 start. Its inactive entries are recorded with their source, and the
-configuration and terminal summary explain why the checkpoint field takes precedence.
+configuration and report explain why the checkpoint field takes precedence.
 
 ## Results and continuation
 
@@ -187,7 +193,7 @@ of the working tree or a guarantee about source changes after configuration.
   solver and owns accepted-step scheduling, result status and publication.
   The numerical code receives the existing option types.
 - `src/configuration/EulerCaseReport.cpp` produces the terminal and schema v1
-  JSON views.
+  JSON views. `tools/reporting/euler_case.py` consumes only the archived schema.
 
 To expose a new solver method after independent verification, add it to the
 owning numerical enum and binding, then add a single typed choice and scope
@@ -195,7 +201,7 @@ check in the relevant configuration family. If it affects exact continuation,
 update and qualify checkpoint compatibility in its owning module. To expose
 an existing field, register the key, type, existing default and constraints
 at its assignment in the resolver. Add a test proving the value reaches the
-solver and the archived row. The terminal and JSON pick up registered
+solver and the archived row. The terminal, JSON and HTML pick up registered
 rows without a second parser or a second set of defaults. A future GUI can
 use the catalogue and resolved schema. Qualify or version schema changes
 before changing their meaning.
@@ -221,7 +227,7 @@ The pinned CI policy for static analysis is documented by `tools/quality.sh tidy
 The new workflow covers perfect-gas Euler on axis-touching TRI/QUAD built-in
 geometries. External RPA geometry remains in the historical application;
 there is no automatic conversion of private RPA cases or MMS forcing data.
-Curves, detailed spatial
+The HTML uses existing JSON and metadata. Curves, detailed spatial
 post-processing and a graphical case editor remain separate future work.
 
 ## Interface references

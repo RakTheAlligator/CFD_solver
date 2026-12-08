@@ -67,6 +67,13 @@ def check_config(case, directory):
     assert not resolved['system/fvSolution', 'convergence/residualTolerance']['active']
     text = run(EXE, '--case', case, '--print-config', '--modified').stdout
     assert 'timeIntegration/CFL' in text and '0.4' in text and 'maximumStepAttempts' not in text
+    html = directory / 'report.html'
+    reporting = ROOT / 'tools/reporting/euler_case.py'
+    run(sys.executable, reporting, 'report', archive, html)
+    rendered = html.read_text(encoding='utf-8')
+    for token in ('0.4', 'HLLC', 'Experimental', 'Inactive', 'input · modified', 'Reproducibility'):
+        assert token in rendered, token
+    assert '<script' not in rendered
     return archive
 
 
@@ -221,13 +228,25 @@ def check_nondefault_limiter(source, directory):
         assert value in line and row['origin'] in line
     assert f"Minimum quality  {data['mesh']['minimumQuality']}" in summary
     assert 'convergence/residualTolerance          Inactive' in summary
+    html = directory / 'nondefault.html'
+    reporter = ROOT / 'tools/reporting/euler_case.py'
+    run(sys.executable, reporter, 'report', completed, html)
+    document = html.read_text(encoding='utf-8')
+    for cells in (
+        f'convection/limiter/regularization</th><td>{regularization}</td><td>0.5</td><td></td><td>input · modified</td><td>Experimental',
+        'convection/limiter/bounds</th><td>WLS</td><td>Vertex</td><td></td><td>input · modified</td><td>Experimental',
+        'convection/gradientMethod</th><td>WeightedLeastSquares</td><td>—</td><td></td><td>derived',
+        'convergence/residualTolerance</th><td>—</td><td>1e-07</td><td></td><td>none</td><td>Inactive',
+        f"minimumQuality</th><td>{data['mesh']['minimumQuality']}</td>",
+    ):
+        assert cells in document, cells
 
 
 def main():
     with tempfile.TemporaryDirectory(prefix='cfd-euler-case-') as name:
         directory = Path(name)
         transient, steady = setup(directory)
-        check_config(transient, directory)
+        archive = check_config(transient, directory)
         check_errors(transient, steady)
         mesh = transient / 'system/meshDict'
         original_mesh = mesh.read_text(encoding='utf-8')
@@ -239,9 +258,14 @@ def main():
             assert stepped['mesh']['cells'] > 0
         finally:
             mesh.write_text(original_mesh, encoding='utf-8')
-        workflow(transient, directory, 'transient')
-        workflow(steady, directory, 'steady')
+        completed = workflow(transient, directory, 'transient')
+        steady_completed = workflow(steady, directory, 'steady')
         check_nondefault_limiter(transient, directory)
+        reporter = ROOT / 'tools/reporting/euler_case.py'
+        diff = run(sys.executable, reporter, 'compare', completed, steady_completed, '--all').stdout
+        assert 'HLLC\tRusanov\tChanged' in diff
+        assert '\tAdded' in diff and '\tRemoved' in diff and '\tIdentical' in diff
+        assert 'mesh:cells\t—\t' in run(sys.executable, reporter, 'compare', archive, completed).stdout
 
 
 if __name__ == '__main__':

@@ -4,7 +4,7 @@ CFD_solver is a modern C++20 finite-volume solver for steady, two-dimensional in
 
 The current solver supports triangular and quadrilateral cell-centered meshes and a case-based command-line workflow.
 
-The separate `cfd_euler_case` application runs file-based axisymmetric compressible Euler cases. It supports configuration validation without meshing, resolved configuration archives and versioned checkpoint continuation. See the [Euler case workflow](docs/EulerCaseConfiguration.md).
+The separate `cfd_euler_case` application runs file-based axisymmetric compressible Euler cases. It supports configuration validation without meshing, standalone HTML reports and versioned checkpoint continuation. See the [Euler case workflow](docs/EulerCaseConfiguration.md).
 
 ## Implemented capabilities
 
