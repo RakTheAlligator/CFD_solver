@@ -179,6 +179,45 @@ add_library(
 target_link_libraries(cfd_compressible PUBLIC cfd_core)
 cfd_enable_warnings(cfd_compressible)
 
+add_library(cfd_euler_configuration STATIC
+    src/configuration/EulerCase.cpp
+    src/configuration/EulerCaseReport.cpp
+)
+target_link_libraries(cfd_euler_configuration PUBLIC cfd_compressible)
+target_include_directories(cfd_euler_configuration PRIVATE ${PROJECT_SOURCE_DIR}/src)
+cfd_enable_warnings(cfd_euler_configuration)
+
+execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    OUTPUT_VARIABLE CFD_CASE_GIT_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET
+    RESULT_VARIABLE CFD_CASE_GIT_RESULT)
+set(CFD_CASE_GIT_STATE "unknown")
+if(CFD_CASE_GIT_RESULT EQUAL 0)
+    execute_process(COMMAND git --no-optional-locks status --porcelain WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+        OUTPUT_VARIABLE CFD_CASE_GIT_STATUS OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET
+        RESULT_VARIABLE CFD_CASE_GIT_STATUS_RESULT)
+    if(CFD_CASE_GIT_STATUS_RESULT EQUAL 0)
+        if(CFD_CASE_GIT_STATUS STREQUAL "")
+            set(CFD_CASE_GIT_STATE "clean")
+        else()
+            set(CFD_CASE_GIT_STATE "modified")
+        endif()
+    endif()
+else()
+    set(CFD_CASE_GIT_REVISION "unknown")
+endif()
+target_compile_definitions(cfd_euler_configuration PRIVATE
+    CFD_CASE_VERSION="${PROJECT_VERSION}"
+    CFD_CASE_REVISION="${CFD_CASE_GIT_REVISION}"
+    CFD_CASE_GIT_STATE="${CFD_CASE_GIT_STATE}"
+    CFD_CASE_BUILD_CONFIGURATION="$<CONFIG>"
+    CFD_CASE_COMPILER="${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
+)
+
+add_executable(cfd_euler_case src/app/EulerCaseMain.cpp src/app/SimpleRunOutput.cpp)
+target_include_directories(cfd_euler_case PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(cfd_euler_case PRIVATE cfd_euler_configuration)
+cfd_enable_warnings(cfd_euler_case)
+
 # -----------------------------------------------------------------------------
 # Main executable
 # -----------------------------------------------------------------------------
@@ -405,6 +444,14 @@ if(BUILD_TESTING)
     cfd_add_test(cfd_euler_checkpoint_tests euler_checkpoint tests/EulerCheckpointTests.cpp)
     target_link_libraries(cfd_euler_checkpoint_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_euler_checkpoint_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    add_executable(cfd_euler_case_reference tests/EulerCaseReference.cpp)
+    target_link_libraries(cfd_euler_case_reference PRIVATE cfd_euler_configuration)
+    cfd_enable_warnings(cfd_euler_case_reference)
+    add_test(NAME euler_case_workflow COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/EulerCaseWorkflowTests.py"
+        $<TARGET_FILE:cfd_euler_case> $<TARGET_FILE:cfd_euler_case_reference> "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(euler_case_workflow PROPERTIES TIMEOUT 25 LABELS "io;integration")
 
     cfd_add_test(
         cfd_incompressible_case_initialization_tests

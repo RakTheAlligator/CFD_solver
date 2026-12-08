@@ -1,0 +1,15 @@
+FoamFile
+{
+    version 2.0;
+    format ascii;
+    class dictionary;
+    object initialConditions;
+}
+
+uniform
+{
+    density 1.2;
+    velocityX 10;
+    velocityR 0;
+    pressure 101325;
+}

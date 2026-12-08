@@ -1,0 +1,788 @@
+#include "cfd/configuration/EulerCase.hpp"
+
+#include "cfd/input/CaseDictionary.hpp"
+#include "cfd/mesh/Mesh.hpp"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <limits>
+#include <set>
+#include <utility>
+
+namespace cfd::configuration
+{
+namespace
+{
+using enum Qualification;
+
+struct Spec
+{
+    std::string_view description;
+    std::string_view units{};
+    std::string_view constraint{};
+    std::string_view active_when{};
+    Qualification qualification{Reference};
+    bool active{true};
+    bool required{false};
+    bool allow_inactive{false};
+};
+
+template <class Enum> struct Choice
+{
+    std::string_view name;
+    Enum value;
+    Qualification qualification{Reference};
+};
+
+struct Document
+{
+    std::string name;
+    input::CaseDictionary syntax;
+};
+
+class Registry
+{
+  public:
+    explicit Registry(std::filesystem::path directory) : directory_(std::move(directory))
+    {
+    }
+
+    [[nodiscard]] bool catalogue() const noexcept
+    {
+        return directory_.empty();
+    }
+
+    void open(std::string relative, const bool optional = false)
+    {
+        finish_document();
+        if (!catalogue() && (!optional || std::filesystem::exists(directory_ / relative)))
+        {
+            const auto object{std::filesystem::path{relative}.filename().string()};
+            document_ = {relative, input::read_case_dictionary(directory_ / relative, object)};
+        }
+        else
+            document_ = {std::move(relative), {}};
+        consumed_.clear();
+        inactive_blocks_.clear();
+    }
+
+    [[nodiscard]] bool has_document() const noexcept
+    {
+        return !document_.syntax.source.empty();
+    }
+
+    void finish_document()
+    {
+        for (const auto &[key, entry] : document_.syntax.entries)
+        {
+            if (!consumed_.contains(key))
+            {
+                if (const auto block{inactive_blocks_.find(key)}; block != inactive_blocks_.end())
+                    fail(key, &entry, "block is inactive; requires " + std::string{block->second});
+                fail(key, &entry, "unknown parameter or block");
+            }
+        }
+        if (has_document())
+            inputs.push_back({document_.name, std::move(document_.syntax.source)});
+        document_ = {};
+    }
+
+    [[nodiscard]] const std::string &source() const noexcept
+    {
+        return document_.syntax.source;
+    }
+
+    void derived(const std::string &key, const std::string_view description, ParameterValue value,
+                 const bool active = true)
+    {
+        if (catalogue())
+            return;
+        record(key, "derived", {description, {}, {}, {}, Reference, active}, nullptr, std::move(value), {}, Reference);
+        parameters.back().derived = true;
+    }
+
+    [[noreturn]] void reject(const std::string_view key, const std::string_view reason) const
+    {
+        const auto found{document_.syntax.entries.find(key)};
+        fail(key, found == document_.syntax.entries.end() ? nullptr : &found->second, reason);
+    }
+
+    template <class E>
+    E choice(const std::string &key, const E fallback, const Spec spec,
+             const std::initializer_list<Choice<E>> alternatives)
+    {
+        const auto *const entry{find(key, spec)};
+        std::string_view selected;
+        if (entry != nullptr)
+            selected = word(key, *entry);
+        const auto by_value{std::ranges::find(alternatives, fallback, &Choice<E>::value)};
+        if (entry == nullptr && by_value != alternatives.end())
+            selected = by_value->name;
+        const auto found{std::ranges::find(alternatives, selected, &Choice<E>::name)};
+        std::vector<ParameterChoice> choices;
+        std::string accepted;
+        for (const auto &alternative : alternatives)
+        {
+            choices.push_back({alternative.name, alternative.qualification});
+            if (alternative.qualification == Unsupported)
+                continue;
+            if (!accepted.empty())
+                accepted += ", ";
+            accepted += alternative.name;
+        }
+        if (found == alternatives.end() || found->qualification == Unsupported)
+            fail(key, entry, "unsupported choice; expected one of " + accepted);
+        const auto fallback_value{by_value == alternatives.end() ? ParameterValue{}
+                                                                 : ParameterValue{std::string{by_value->name}}};
+        record(key, "choice", spec, entry, std::string{selected}, fallback_value, found->qualification,
+               std::move(choices));
+        return found->value;
+    }
+
+    double number(const std::string &key, const double fallback, const Spec spec, const double lower,
+                  const double upper = std::numeric_limits<double>::max(), const bool include_lower = false,
+                  const bool include_upper = true)
+    {
+        const auto *const entry{find(key, spec)};
+        double value{fallback};
+        if (entry != nullptr)
+        {
+            const auto *const parsed{std::get_if<input::DictionaryNumber>(&entry->value)};
+            if (parsed == nullptr)
+                fail(key, entry, "expected a finite number in SI units");
+            value = parsed->value;
+            if (value < lower || (!include_lower && value == lower) || value > upper ||
+                (!include_upper && value == upper))
+                fail(key, entry, spec.constraint);
+        }
+        record(key, "number", spec, entry, value, fallback, spec.qualification);
+        return value;
+    }
+
+    Index index(const std::string &key, const Index fallback, const Spec spec, const Index minimum = 0)
+    {
+        const auto *const entry{find(key, spec)};
+        Index value{fallback};
+        if (entry != nullptr)
+        {
+            const auto *const parsed{std::get_if<input::DictionaryNumber>(&entry->value)};
+            if (parsed == nullptr)
+                fail(key, entry, "expected a decimal integer");
+            std::string_view digits{parsed->spelling};
+            if (digits.starts_with('+'))
+                digits.remove_prefix(1);
+            const auto result{std::from_chars(digits.begin(), digits.end(), value)};
+            if (result.ec != std::errc{} || result.ptr != digits.end() || value < minimum)
+                fail(key, entry, spec.constraint);
+        }
+        record(key, "integer", spec, entry, value, fallback, spec.qualification);
+        return value;
+    }
+
+    bool boolean(const std::string &key, const bool fallback, const Spec spec)
+    {
+        const auto *const entry{find(key, spec)};
+        auto value{fallback};
+        if (entry != nullptr)
+        {
+            const auto text{word(key, *entry)};
+            if (text != "true" && text != "false")
+                fail(key, entry, "expected true or false");
+            value = text == "true";
+        }
+        record(key, "boolean", spec, entry, value, fallback, spec.qualification);
+        return value;
+    }
+
+    std::string text(const std::string &key, const Spec spec)
+    {
+        const auto *const entry{find(key, spec)};
+        const std::string value{entry != nullptr ? word(key, *entry) : std::string_view{}};
+        if (entry != nullptr && value.empty())
+            fail(key, entry, "expected a nonempty value");
+        record(key, "string", spec, entry, value, {}, spec.qualification);
+        return value;
+    }
+
+    std::vector<Parameter> parameters;
+    std::vector<InputDocument> inputs;
+
+  private:
+    [[noreturn]] void fail(const std::string_view key, const input::DictionaryEntry *entry,
+                           const std::string_view reason) const
+    {
+        std::string received;
+        if (entry != nullptr)
+        {
+            if (const auto *number = std::get_if<input::DictionaryNumber>(&entry->value))
+                received = number->spelling;
+            else if (const auto *value = std::get_if<std::string>(&entry->value))
+                received = *value;
+            else
+                received = "{...}";
+        }
+        const auto line{entry != nullptr ? ":" + std::to_string(entry->line) : std::string{}};
+        const auto detail{entry != nullptr ? " = '" + received + "'" : std::string{}};
+        throw std::runtime_error((directory_ / document_.name).string() + line + ": " + std::string{key} + detail +
+                                 ": " + std::string{reason});
+    }
+
+    [[nodiscard]] const std::string &word(const std::string &key, const input::DictionaryEntry &entry) const
+    {
+        if (const auto *value = std::get_if<std::string>(&entry.value))
+            return *value;
+        fail(key, &entry, "expected a name or quoted string");
+    }
+
+    [[nodiscard]] const input::DictionaryEntry *find(const std::string &key, const Spec spec)
+    {
+        for (auto end{key.find('/')}; end != std::string::npos; end = key.find('/', end + 1))
+        {
+            const auto parent{key.substr(0, end)};
+            if (const auto p{document_.syntax.entries.find(parent)}; p != document_.syntax.entries.end())
+            {
+                if (!std::holds_alternative<std::monostate>(p->second.value))
+                    fail(parent, &p->second, "expected a block");
+                if (spec.active || spec.allow_inactive)
+                    consumed_.insert(parent);
+                else
+                    inactive_blocks_.try_emplace(parent, spec.active_when);
+            }
+        }
+        const auto entry{document_.syntax.entries.find(key)};
+        if (entry == document_.syntax.entries.end())
+        {
+            if (spec.active && spec.required && !catalogue())
+                fail(key, nullptr, "required parameter is missing");
+            return nullptr;
+        }
+        if (!spec.active && !spec.allow_inactive)
+            fail(key, &entry->second, "parameter is inactive; requires " + std::string{spec.active_when});
+        consumed_.insert(key);
+        return &entry->second;
+    }
+
+    void record(const std::string &key, const std::string_view type, const Spec spec,
+                const input::DictionaryEntry *entry, ParameterValue value, ParameterValue fallback,
+                const Qualification qualification, std::vector<ParameterChoice> choices = {})
+    {
+        parameters.push_back({document_.name, key, type, spec.description, spec.units, spec.constraint,
+                              spec.active_when, qualification, std::move(choices),
+                              spec.active ? std::move(value) : ParameterValue{},
+                              spec.required ? ParameterValue{} : std::move(fallback), entry ? entry->line : 0,
+                              spec.active, spec.required});
+    }
+
+    std::filesystem::path directory_;
+    Document document_;
+    std::set<std::string, std::less<>> consumed_;
+    std::map<std::string, std::string_view, std::less<>> inactive_blocks_;
+};
+
+constexpr auto positive = "must be strictly positive";
+constexpr auto count = "must be an integer greater than zero";
+constexpr auto cfl = "must be in (0, 1]";
+
+struct SpatialOptions
+{
+    EulerSpatialDiscretization reconstruction{EulerSpatialDiscretization::Constant};
+    EulerReconstructionLimiterOptions limiter;
+    EulerPositivity positivity{EulerPositivity::None};
+    EulerFluxOptions flux;
+};
+
+SpatialOptions spatial_options(Registry &r, const bool steady)
+{
+    r.open("system/fvSchemes");
+    using Space = EulerSpatialDiscretization;
+    using Limiter = ReconstructionLimiter;
+    using Bounds = EulerLimiterBounds;
+    using Positivity = EulerPositivity;
+    using Flux = EulerNumericalFlux;
+    using Fallback = EulerHllcFallback;
+    const auto reconstruction{r.choice<Space>("convection/reconstruction", Space::Constant,
+                                              {"Conservative reconstruction"},
+                                              {{"Constant", Space::Constant},
+                                               {"Linear", Space::Linear, Verified},
+                                               {"AxisParity", Space::PolynomialParity, Verified}})};
+    const bool reconstructed{reconstruction != Space::Constant};
+    const auto flux{r.choice<Flux>("convection/flux", Flux::Rusanov,
+                                   {"Internal numerical flux", {}, "HLLC requires the Transient regime"},
+                                   {{"Rusanov", Flux::Rusanov}, {"HLLC", Flux::Hllc, Experimental}})};
+    if (steady && flux == Flux::Hllc && !r.catalogue())
+        r.reject("convection/flux", "HLLC currently requires the Transient regime; select Rusanov for Steady");
+    const auto fallback{
+        r.choice<Fallback>("convection/fallback", Fallback::Reject,
+                           {"Fallback for HLLC model failures",
+                            {},
+                            {},
+                            "HLLC transient flux",
+                            Experimental,
+                            !steady && flux == Flux::Hllc},
+                           {{"Reject", Fallback::Reject, Experimental}, {"Rusanov", Fallback::Rusanov, Experimental}})};
+    EulerReconstructionLimiterOptions limiter;
+    limiter.method = r.choice<Limiter>("convection/limiter/type", limiter.method,
+                                       {"Slope limiter", {}, {}, "Linear or AxisParity", Reference, reconstructed},
+                                       {{"None", Limiter::None}, {"NishikawaR3", Limiter::NishikawaR3, Experimental}});
+    const bool limited{limiter.method == Limiter::NishikawaR3};
+    limiter.bounds = r.choice<Bounds>("convection/limiter/bounds", limiter.bounds,
+                                      {"Slope limiter bounds", {}, {}, "NishikawaR3", Experimental, limited},
+                                      {{"Face", Bounds::FaceNeighbors, Experimental},
+                                       {"WLS", Bounds::ReconstructionStencil, Experimental},
+                                       {"Vertex", Bounds::VertexNeighbors, Experimental}});
+    limiter.regularization =
+        r.number("convection/limiter/regularization", limiter.regularization,
+                 {"R3 regularization coefficient", {}, "must be nonnegative", "NishikawaR3", Experimental, limited}, 0,
+                 std::numeric_limits<double>::max(), true);
+    limiter.reference_length =
+        r.number("convection/limiter/referenceLength", limiter.reference_length,
+                 {"R3 reference length", "m", positive, "NishikawaR3", Experimental, limited}, 0);
+    limiter.reference_density =
+        r.number("convection/limiter/referenceDensity", limiter.reference_density,
+                 {"R3 reference density", "kg/m³", positive, "NishikawaR3", Experimental, limited}, 0);
+    limiter.reference_speed =
+        r.number("convection/limiter/referenceSpeed", limiter.reference_speed,
+                 {"R3 reference speed", "m/s", positive, "NishikawaR3", Experimental, limited}, 0);
+    const auto positivity{r.choice<Positivity>(
+        "convection/positivity", Positivity::None,
+        {"Reconstruction positivity", {}, {}, "Linear or AxisParity", Reference, reconstructed},
+        {{"None", Positivity::None}, {"Contraction", Positivity::ConservativeContraction, Experimental}})};
+    r.derived("convection/gradientMethod", "Gradient method used by reconstruction",
+              std::string{"WeightedLeastSquares"}, reconstructed);
+    return {reconstruction, limiter, positivity, {flux, fallback}};
+}
+
+void steady_options(Registry &r, EulerLocalSteadyOptions &s, const bool active)
+{
+    const auto spec = [active](const std::string_view description, const std::string_view constraint,
+                               const std::string_view units = {}) {
+        return Spec{description, units, constraint, "Steady regime", Verified, active};
+    };
+    s.cfl = r.number("pseudoTime/CFL", s.cfl, spec("Local pseudo-time CFL", cfl), 0, 1);
+    s.maximum_iterations =
+        r.index("pseudoTime/maximumIterations", s.maximum_iterations, spec("Lifetime iteration limit", count), 1);
+    s.maximum_step_attempts = r.index("pseudoTime/maximumStepAttempts", s.maximum_step_attempts,
+                                      spec("Attempts per iteration including the first", count), 1);
+    s.maximum_rejected_attempts = r.index("pseudoTime/maximumRejectedAttempts", s.maximum_rejected_attempts,
+                                          spec("Lifetime rejected attempts", count), 1);
+    s.maximum_wall_seconds = r.number("pseudoTime/maximumWallSeconds", s.maximum_wall_seconds,
+                                      spec("Wall time budget per process", positive, "s"), 0);
+    s.check_interval =
+        r.index("convergence/observationInterval", s.check_interval, spec("Iterations between observations", count), 1);
+    s.minimum_iterations =
+        r.index("convergence/minimumIterations", s.minimum_iterations, spec("Earliest convergence decision", count), 1);
+    if (active && s.minimum_iterations > s.maximum_iterations)
+        r.reject("convergence/minimumIterations", "must not exceed pseudoTime/maximumIterations");
+    s.consecutive_checks =
+        r.index("convergence/confirmations", s.consecutive_checks, spec("Consecutive passing observations", count), 1);
+    s.reference_density = r.number("convergence/referenceDensity", s.reference_density,
+                                   spec("Residual scale density", positive, "kg/m³"), 0);
+    s.reference_velocity = r.number("convergence/referenceVelocity", s.reference_velocity,
+                                    spec("Residual scale velocity", positive, "m/s"), 0);
+    s.reference_length =
+        r.number("convergence/referenceLength", s.reference_length, spec("Residual scale length", positive, "m"), 0);
+    s.residual_tolerance = r.number("convergence/residualTolerance", s.residual_tolerance,
+                                    spec("Global and maximum cell-normalized residual tolerance", positive), 0);
+    s.residual_reduction =
+        r.number("convergence/residualReduction", s.residual_reduction,
+                 spec("Maximum residual ratio relative to its initial reference", "must be in (0, 1]"), 0, 1);
+    s.field_change_tolerance = r.number("convergence/fieldChangeTolerance", s.field_change_tolerance,
+                                        spec("Normalized conservative field change tolerance", positive), 0);
+    s.flow_change_tolerance = r.number("convergence/flowChangeTolerance", s.flow_change_tolerance,
+                                       spec("Normalized mass-flow change tolerance", positive), 0);
+    s.balance_tolerance = r.number("convergence/balanceTolerance", s.balance_tolerance,
+                                   spec("Normalized stationary balance tolerance", positive), 0);
+    s.maximum_residual_growth =
+        r.number("convergence/maximumResidualGrowth", s.maximum_residual_growth,
+                 spec("Divergence threshold relative to initial residual or tolerance", "must exceed one"), 1);
+    s.stagnation_checks = r.index("convergence/stagnationChecks", s.stagnation_checks,
+                                  spec("Observations per stagnation window", count), 1);
+    s.stagnation_windows = r.index("convergence/stagnationWindows", s.stagnation_windows,
+                                   spec("Unproductive windows before stagnation", count), 1);
+    s.minimum_residual_progress =
+        r.number("convergence/minimumResidualProgress", s.minimum_residual_progress,
+                 spec("Required decrease of peak residual in a window", "must be in (0, 1)"), 0, 1, false, false);
+}
+
+TransientCaseOptions transient_options(Registry &r, const bool active)
+{
+    TransientCaseOptions result;
+    auto &s{result.solver};
+    const auto spec = [active](const std::string_view description, const std::string_view constraint,
+                               const std::string_view units = {}, const bool required = false) {
+        return Spec{description, units, constraint, "Transient regime", Reference, active, required};
+    };
+    using Time = EulerTimeIntegrator;
+    s.time_integrator =
+        r.choice<Time>("timeIntegration/scheme", s.time_integrator, spec("Physical-time integrator", {}),
+                       {{"ForwardEuler", Time::ForwardEuler}, {"SSP-RK2", Time::SspRk2, Verified}});
+    result.final_time = r.number("timeIntegration/finalTime", 1, spec("Final physical time", positive, "s", true), 0);
+    s.cfl = r.number("timeIntegration/CFL", s.cfl, spec("Global physical-time CFL", cfl), 0, 1);
+    s.maximum_steps =
+        r.index("timeIntegration/maximumSteps", s.maximum_steps, spec("Lifetime accepted steps", count), 1);
+    s.maximum_rejected_steps = r.index("timeIntegration/maximumRejectedSteps", s.maximum_rejected_steps,
+                                       spec("Lifetime rejected steps", count), 1);
+    s.maximum_step_attempts = r.index("timeIntegration/maximumStepAttempts", s.maximum_step_attempts,
+                                      spec("Attempts per step including the first", count), 1);
+    return result;
+}
+
+PrimitiveState primitive(Registry &r, const std::string &key, const bool active, const std::string_view dependency,
+                         const bool allow_inactive = false)
+{
+    const auto spec = [=](const std::string_view desc, const std::string_view units,
+                          const std::string_view constraint) {
+        return Spec{desc, units, constraint, dependency, Reference, active, true, allow_inactive};
+    };
+    const double lowest{std::numeric_limits<double>::lowest()};
+    return {r.number(key + "/density", 1, spec("Static density", "kg/m³", positive), 0),
+            r.number(key + "/velocityX", 0, spec("Axial velocity", "m/s", {}), lowest,
+                     std::numeric_limits<double>::max(), true),
+            r.number(key + "/velocityR", 0, spec("Radial velocity", "m/s", {}), lowest,
+                     std::numeric_limits<double>::max(), true),
+            r.number(key + "/pressure", 1, spec("Absolute static pressure", "Pa", positive), 0)};
+}
+
+EulerBoundaryCondition boundary(Registry &r, const std::string &key, const bool axis, const CaloricallyPerfectGas &gas)
+{
+    using BC = EulerBoundaryConditionType;
+    const auto type{r.choice<BC>(key + "/type", axis ? BC::Axis : BC::SlipWall,
+                                 {"Euler boundary closure", {}, {}, {}, Reference, true, true},
+                                 {{"Axis", BC::Axis},
+                                  {"SlipWall", BC::SlipWall},
+                                  {"Transmissive", BC::Transmissive},
+                                  {"Farfield", BC::Farfield},
+                                  {"TotalConditionsInlet", BC::TotalConditionsInlet},
+                                  {"MassFlowInlet", BC::MassFlowInlet},
+                                  {"SupersonicInlet", BC::SupersonicInlet},
+                                  {"PressureOutlet", BC::PressureOutlet},
+                                  {"SupersonicOutlet", BC::SupersonicOutlet}})};
+    if ((type == BC::Axis) != axis)
+        r.reject(key + "/type", "Axis is required on the geometric axis and can only be used there");
+    const bool has_state{type == BC::Farfield || type == BC::SupersonicInlet};
+    const auto state{primitive(r, key + "/state", has_state, "Farfield or SupersonicInlet")};
+    const bool has_direction{type == BC::TotalConditionsInlet || type == BC::MassFlowInlet};
+    const auto temperature{r.number(key + "/totalTemperature", 1,
+                                    {"Total inlet temperature", "K", positive, "TotalConditionsInlet or MassFlowInlet",
+                                     Reference, has_direction, true},
+                                    0)};
+    const double lowest{std::numeric_limits<double>::lowest()};
+    const Vector2 direction{r.number(key + "/directionX", 1,
+                                     {"Axial direction component",
+                                      {},
+                                      {},
+                                      "TotalConditionsInlet or MassFlowInlet",
+                                      Reference,
+                                      has_direction,
+                                      true},
+                                     lowest, std::numeric_limits<double>::max(), true),
+                            r.number(key + "/directionR", 0,
+                                     {"Radial direction component",
+                                      {},
+                                      {},
+                                      "TotalConditionsInlet or MassFlowInlet",
+                                      Reference,
+                                      has_direction,
+                                      true},
+                                     lowest, std::numeric_limits<double>::max(), true)};
+    const auto p0{r.number(key + "/totalPressure", 1,
+                           {"Absolute total pressure", "Pa", positive, "TotalConditionsInlet", Reference,
+                            type == BC::TotalConditionsInlet, true},
+                           0)};
+    const auto flow{r.number(key + "/inwardMassFlow", 1,
+                             {"Imposed positive inward group flow", "kg/s", positive, "MassFlowInlet", Reference,
+                              type == BC::MassFlowInlet, true},
+                             0)};
+    const auto pressure{r.number(
+        key + "/pressure", 1,
+        {"Absolute outlet pressure", "Pa", positive, "PressureOutlet", Reference, type == BC::PressureOutlet, true},
+        0)};
+    if (has_direction && direction.x == 0 && direction.y == 0)
+        r.reject(key + "/directionX", "inlet direction must be nonzero");
+    if (has_state)
+    {
+        try
+        {
+            (void)gas.to_conservative(state);
+        }
+        catch (const std::runtime_error &error)
+        {
+            r.reject(key + "/state", error.what());
+        }
+    }
+    if (has_direction)
+    {
+        try
+        {
+            const auto condition{type == BC::TotalConditionsInlet
+                                     ? EulerBoundaryCondition::total_conditions_inlet(p0, temperature, direction)
+                                     : EulerBoundaryCondition::mass_flow_inlet(flow, temperature, direction)};
+            r.derived(key + "/unitDirectionX", "Normalized direction used by the boundary", condition.direction().x);
+            r.derived(key + "/unitDirectionR", "Normalized direction used by the boundary", condition.direction().y);
+            return condition;
+        }
+        catch (const std::invalid_argument &error)
+        {
+            r.reject(key + "/directionX", error.what());
+        }
+    }
+    switch (type)
+    {
+    case BC::Farfield:
+        return EulerBoundaryCondition::farfield(state);
+    case BC::SupersonicInlet:
+        return EulerBoundaryCondition::supersonic_inlet(state);
+    case BC::PressureOutlet:
+        return EulerBoundaryCondition::pressure_outlet(pressure);
+    default:
+        return EulerBoundaryCondition{type};
+    }
+}
+
+input::MeshInput mesh_options(Registry &r, const std::filesystem::path &directory)
+{
+    r.open("system/meshDict");
+    enum class Shape : std::uint8_t
+    {
+        Rectangle,
+        Step,
+        Rpa
+    };
+    const auto shape{r.choice<Shape>("geometry/type", Shape::Rectangle,
+                                     {"Meridional geometry", {}, {}, {}, Reference, true, true},
+                                     {{"rectangle", Shape::Rectangle},
+                                      {"backwardFacingStep", Shape::Step, Experimental},
+                                      {"rpaNozzle", Shape::Rpa, Unsupported}})};
+    const bool step{shape == Shape::Step};
+    const auto rectangle = [](const std::string_view description, const bool active) {
+        return Spec{description, "m", positive, active ? "" : "selected geometry", Reference, active, true};
+    };
+    (void)r.number("geometry/length", 1, rectangle("Axial length", !step), 0);
+    (void)r.number("geometry/height", 1, rectangle("Outer radius", !step), 0);
+    (void)r.number("geometry/upstreamLength", 1, rectangle("Upstream length", step), 0);
+    (void)r.number("geometry/downstreamLength", 1, rectangle("Downstream length", step), 0);
+    const auto height{r.number("geometry/channelHeight", 1, rectangle("Channel radius", step), 0)};
+    const auto step_height{r.number("geometry/stepHeight", .5, rectangle("Step height", step), 0)};
+    if (step && step_height >= height)
+        r.reject("geometry/stepHeight", "must be smaller than geometry/channelHeight");
+    const auto cells{r.choice<CellType>(
+        "mesh/cellType", CellType::Triangle, {"Gmsh cell topology", {}, {}, {}, Reference, true, true},
+        {{"triangle", CellType::Triangle}, {"quadrilateral", CellType::Quadrilateral}})};
+    (void)r.number("mesh/size", 1, {"Target Gmsh length", "m", positive, {}, Reference, true, true}, 0);
+    const AutomaticMeshingOptions defaults;
+    const BackwardFacingStepMeshingOptions step_defaults;
+    const bool can_grade{step && cells == CellType::Quadrilateral};
+    const bool automatic{
+        r.boolean("mesh/automaticMeshing", defaults.enabled,
+                  {"Structured step meshing", {}, {}, "backwardFacingStep quadrilaterals", Reference, can_grade})};
+    const auto grading = [active = automatic && can_grade](const std::string_view description,
+                                                           const std::string_view constraint) {
+        return Spec{description, {}, constraint, "automatic step meshing", Reference, active};
+    };
+    (void)r.number("mesh/maximumGrowthRate", defaults.maximum_growth_rate,
+                   grading("Maximum cell growth ratio", "must exceed one"), 1);
+    (void)r.number("mesh/wallRefinementFactor", defaults.wall_refinement_factor, grading("Wall refinement factor", cfl),
+                   0, 1);
+    const auto wall_layers{r.index("mesh/wallRefinementLayers", defaults.wall_refinement_layers,
+                                   grading("Wall transition layers", count), 1)};
+    (void)r.number("mesh/stepRefinementFactor", step_defaults.step_refinement_factor,
+                   grading("Step refinement factor", cfl), 0, 1);
+    const auto step_layers{r.index("mesh/stepRefinementLayers", step_defaults.step_refinement_layers,
+                                   grading("Step transition layers", count), 1)};
+    const auto maximum_layers{static_cast<Index>(std::numeric_limits<int>::max())};
+    if (wall_layers >= maximum_layers)
+        r.reject("mesh/wallRefinementLayers", "must be representable by Gmsh");
+    if (step_layers >= maximum_layers)
+        r.reject("mesh/stepRefinementLayers", "must be representable by Gmsh");
+    return r.catalogue() ? input::MeshInput{} : input::read_mesh_dict_source(directory / "system/meshDict", r.source());
+}
+
+std::pair<Initialization, OutputOptions> run_options(Registry &r, const bool steady, TransientCaseOptions &transient,
+                                                     const std::filesystem::path &directory, bool &timings,
+                                                     const EulerFluxOptions flux)
+{
+    r.open("system/controlDict");
+    Initialization initialization;
+    using Method = StartMethod;
+    initialization.method =
+        r.choice<Method>("initialization/type", Method::Uniform, {"How to obtain the initial field"},
+                         {{"Uniform", Method::Uniform},
+                          {"Restart", Method::Restart, Verified},
+                          {"InitializeFrom", Method::InitializeFrom, Verified}});
+    const bool has_checkpoint{initialization.method != Method::Uniform};
+    const auto checkpoint{
+        r.text("initialization/file",
+               {"Path to source checkpoint", {}, {}, "Restart or InitializeFrom", Verified, has_checkpoint, true})};
+    if (has_checkpoint)
+    {
+        initialization.checkpoint = (directory / checkpoint).lexically_normal();
+        if (!r.catalogue() && !std::filesystem::is_regular_file(initialization.checkpoint))
+            r.reject("initialization/file", "checkpoint must be an existing regular file");
+    }
+    OutputOptions output;
+    output.write_fields = r.boolean("output/writeFields", output.write_fields, {"Write conservative VTU fields"});
+    output.field_every = r.index("output/fieldEvery", output.field_every,
+                                 {"Accepted steps between VTU exports; zero writes the final state only",
+                                  {},
+                                  "must be a nonnegative integer",
+                                  "writeFields enabled",
+                                  Reference,
+                                  output.write_fields});
+    output.checkpoint_every = r.index(
+        "output/checkpointEvery", output.checkpoint_every,
+        {"Accepted steps between v2 checkpoints; zero disables periodic writes", {}, "must be a nonnegative integer"});
+    output.final_checkpoint =
+        r.boolean("output/finalCheckpoint", output.final_checkpoint, {"Write the accepted state and history at stop"});
+    output.stop_after =
+        r.index("output/stopAfter", output.stop_after,
+                {"Accepted-step cap for this segment; zero disables the cap", {}, "must be a nonnegative integer"});
+    if (output.stop_after > 0 && !output.final_checkpoint)
+        r.reject("output/stopAfter", "a controlled pause requires output/finalCheckpoint true");
+    transient.monitor_every = r.index("monitoring/every", transient.monitor_every,
+                                      {"Accepted steps between physical-time CSV samples",
+                                       {},
+                                       count,
+                                       "Transient regime; Steady uses convergence/observationInterval",
+                                       Reference,
+                                       !steady},
+                                      1);
+    timings = r.boolean("monitoring/timings", timings, {"Collect internal solver timings"});
+    const bool collectable{!steady && flux.method == EulerNumericalFlux::Hllc &&
+                           flux.fallback == EulerHllcFallback::Rusanov &&
+                           (output.final_checkpoint || output.checkpoint_every != 0)};
+    transient.solver.collect_hllc_fallback_points =
+        r.boolean("monitoring/checkpointFallbackPoints", transient.solver.collect_hllc_fallback_points,
+                  {"Include accepted fallback locations in checkpoints",
+                   {},
+                   {},
+                   "HLLC with Rusanov fallback and checkpoint output",
+                   Experimental,
+                   collectable});
+    return {std::move(initialization), output};
+}
+
+EulerCaseSettings read_settings(Registry &r, const std::filesystem::path &directory)
+{
+    r.open("system/fvSolution");
+    const bool steady{r.choice<bool>("solver/regime", false, {"Simulation regime"},
+                                     {{"Transient", false}, {"Steady", true, Verified}})};
+    auto transient{transient_options(r, !steady)};
+    EulerLocalSteadyOptions local;
+    steady_options(r, local, steady);
+    r.derived("solver/stepSelection", "Step selection used by the solver",
+              std::string{steady ? "ExplicitLocalPseudoTime" : "GlobalPhysicalTime"});
+    const auto space{spatial_options(r, steady)};
+    r.open("constant/thermophysicalProperties");
+    (void)r.choice<bool>("physics/equations", true, {"Equation system"}, {{"Euler", true}});
+    (void)r.choice<bool>("physics/geometry", true, {"Geometric conservation formulation"}, {{"Axisymmetric", true}});
+    (void)r.choice<bool>("physics/gas", true, {"Equation of state"}, {{"CaloricallyPerfect", true}});
+    const auto gamma{r.number("physics/gamma", 1.4, {"Ratio of specific heats", {}, "must exceed one"}, 1)};
+    const auto constant{r.number("physics/gasConstant", 287.05, {"Specific gas constant", "J/(kg·K)", positive}, 0)};
+    const CaloricallyPerfectGas gas{gamma, constant};
+    const auto mesh{mesh_options(r, directory)};
+    r.open("constant/boundaryConditions");
+    std::vector<NamedEulerBoundary> boundaries;
+    for (const std::string_view name : {"axis", "wall", "inlet", "outlet"})
+        boundaries.push_back({std::string{name}, boundary(r, "boundaries/" + std::string{name}, name == "axis", gas)});
+    bool timings{};
+    auto [initialization, output] = run_options(r, steady, transient, directory, timings, space.flux);
+    const bool uniform{initialization.method == StartMethod::Uniform};
+    r.open("0/initialConditions", !uniform);
+    initialization.uniform = primitive(r, "uniform", uniform, "Uniform initialization", true);
+    if (uniform)
+    {
+        if (initialization.uniform.velocity_r != 0)
+            r.reject("uniform/velocityR", "a uniform axis-touching state requires zero radial velocity");
+        try
+        {
+            (void)gas.to_conservative(initialization.uniform);
+        }
+        catch (const std::runtime_error &error)
+        {
+            r.reject("uniform", error.what());
+        }
+    }
+    r.finish_document();
+    const auto apply_spatial = [&](auto &solver) {
+        solver.spatial_mode = space.reconstruction;
+        solver.limiter = space.limiter;
+        solver.positivity = space.positivity;
+        solver.flux = space.flux;
+        solver.collect_timings = timings;
+    };
+    apply_spatial(transient.solver);
+    apply_spatial(local);
+    return {mesh,
+            gas,
+            std::move(boundaries),
+            steady ? std::variant<TransientCaseOptions, EulerLocalSteadyOptions>{local}
+                   : std::variant<TransientCaseOptions, EulerLocalSteadyOptions>{transient},
+            std::move(initialization),
+            output};
+}
+} // namespace
+
+EulerCase::EulerCase(EulerCaseSettings settings, std::filesystem::path directory, std::vector<Parameter> parameters,
+                     std::vector<InputDocument> inputs)
+    : settings_(std::move(settings)), directory_(std::move(directory)), parameters_(std::move(parameters)),
+      inputs_(std::move(inputs))
+{
+}
+
+EulerCase read_euler_case(const std::filesystem::path &directory)
+{
+    auto root{std::filesystem::absolute(directory).lexically_normal()};
+    if (root.has_relative_path() && root.filename().empty())
+        root = root.parent_path();
+    Registry registry{root};
+    auto settings{read_settings(registry, root)};
+    return {std::move(settings), root, std::move(registry.parameters), std::move(registry.inputs)};
+}
+
+std::vector<Parameter> euler_case_catalogue()
+{
+    Registry registry{{}};
+    (void)read_settings(registry, {});
+    return std::move(registry.parameters);
+}
+
+MeshBuildResult build_euler_case_mesh(const input::MeshInput &options)
+{
+    auto raw{generate_mesh(options.geometry, options.generation_options, options.automatic_meshing,
+                           options.backward_facing_step_meshing, options.rpa_nozzle_meshing)};
+    const auto wall{std::ranges::find(raw.boundary_groups, "wall", &BoundaryGroup::name)};
+    if (wall == raw.boundary_groups.end())
+        throw std::runtime_error("Expected a wall group before axis extraction.");
+    const auto axis{raw.boundary_groups.size()};
+    const auto wall_id{wall->id};
+    Index count{};
+    for (auto &edge : raw.boundary_edges)
+        if (edge.boundary_id == wall_id && raw.nodes.at(edge.node_ids[0]).y == 0 &&
+            raw.nodes.at(edge.node_ids[1]).y == 0)
+        {
+            edge.boundary_id = axis;
+            ++count;
+        }
+    if (count == 0)
+        throw std::runtime_error("The prepared mesh has no axis edges at r=0.");
+    raw.boundary_groups.push_back({axis, "axis"});
+    return build_mesh(std::move(raw));
+}
+
+EulerBoundaryConditions resolve_euler_boundaries(const Mesh &mesh, const std::span<const NamedEulerBoundary> named)
+{
+    if (named.size() != mesh.boundary_groups().size())
+        throw std::invalid_argument("Euler boundary conditions must cover every prepared mesh boundary.");
+    std::vector<EulerBoundaryCondition> ordered;
+    ordered.reserve(named.size());
+    for (const auto &group : mesh.boundary_groups())
+    {
+        const auto match{std::ranges::find(named, group.name, &NamedEulerBoundary::name)};
+        if (match == named.end())
+            throw std::invalid_argument("Euler mesh has no condition for boundary '" + group.name + "'.");
+        ordered.push_back(match->condition);
+    }
+    return {mesh.boundary_groups().size(), std::move(ordered)};
+}
+} // namespace cfd::configuration

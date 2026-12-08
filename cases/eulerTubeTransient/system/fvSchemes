@@ -1,0 +1,20 @@
+FoamFile
+{
+    version 2.0;
+    format ascii;
+    class dictionary;
+    object fvSchemes;
+}
+
+convection
+{
+    flux HLLC;
+    fallback Rusanov;
+    reconstruction AxisParity;
+    limiter
+    {
+        type NishikawaR3;
+        bounds Vertex;
+    }
+    positivity Contraction;
+}
