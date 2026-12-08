@@ -185,6 +185,20 @@ void test_invalid_and_near_vacuum_states()
     require_throws<std::runtime_error>([&] { (void)evaluate({1, -6, 0, 1}, {1, 6, 0, 1}); }, "Vacuum must fail.");
     const auto rarefied{evaluate({1, -5, 0, 1}, {1, 5, 0, 1})};
     require(gas.evaluate(rarefied.boundary_state).primitive.pressure > 0.0, "Positive expansion was clipped.");
+
+    // For two symmetric rarefactions the left acoustic invariant determines
+    // the star sound speed directly. The contact is at the sampling point.
+    const double separation{2.0 * std::sqrt(gas.gamma()) / (gas.gamma() - 1.0) * (1.0 - 1.0e-6)};
+    const auto left{gas.evaluate(gas.to_conservative({1, -separation, 0, 1}))};
+    const long double gamma{gas.gamma()}, sound{left.thermodynamics.sound_speed};
+    const long double ratio{1.0L + (gamma - 1.0L) * left.primitive.velocity_x / (2.0L * sound)};
+    const auto expanded{evaluate({1, -separation, 0, 1}, {1, separation, 0, 1})};
+    const auto trace{gas.evaluate(expanded.boundary_state).primitive};
+    const double density_ratio{static_cast<double>(std::pow(ratio, 2.0L / (gamma - 1.0L)))};
+    const double pressure_ratio{static_cast<double>(std::pow(ratio, 2.0L * gamma / (gamma - 1.0L)))};
+    require_near(trace.density / (left.primitive.density * density_ratio), 1.0, 5.0e-9, "Near-vacuum star density.");
+    require_near(trace.pressure / (left.primitive.pressure * pressure_ratio), 1.0, 5.0e-9,
+                 "Near-vacuum star pressure.");
     require_throws<std::runtime_error>(
         [&] { (void)cfd::compute_euler_farfield_boundary_flux({}, {1, 0}, BC::farfield({1, 0, 0, 1}), gas); },
         "Invalid interior.");

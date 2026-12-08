@@ -318,6 +318,9 @@ if(BUILD_VERIFICATION)
     cfd_add_verification(cfd_axisymmetric_euler_farfield verification/AxisymmetricEulerFarfield.cpp)
     target_link_libraries(cfd_axisymmetric_euler_farfield PRIVATE cfd_compressible)
 
+    cfd_add_verification(cfd_euler_farfield_performance verification/EulerFarfieldPerformance.cpp)
+    target_link_libraries(cfd_euler_farfield_performance PRIVATE cfd_compressible)
+
     cfd_add_verification(cfd_axisymmetric_euler_rpa_exploratory verification/AxisymmetricEulerRpaExploratory.cpp)
     target_link_libraries(cfd_axisymmetric_euler_rpa_exploratory PRIVATE cfd_compressible)
     cfd_add_verification(cfd_rpa_hybrid_mesh verification/RpaHybridMesh.cpp)
