@@ -6,6 +6,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 
 namespace cfd
@@ -47,73 +48,196 @@ struct WaveCurve
     {
     }
 
-    long double operator()(const long double log_pressure) const
+    long double operator()(const long double log_pressure, long double *slope = nullptr) const
     {
         const long double log_ratio{log_pressure - log_initial_pressure};
         if (log_ratio <= 0.0L)
-            return expansion_scale * std::expm1(expansion_exponent * log_ratio);
+        {
+            const long double exponent{expansion_exponent * log_ratio};
+            const long double change{std::expm1(exponent)};
+            if (slope != nullptr)
+                *slope = expansion_scale * expansion_exponent * (change > -0.5L ? 1.0L + change : std::exp(exponent));
+            return expansion_scale * change;
+        }
         const long double pressure{std::exp(log_pressure)};
-        return (pressure - initial.get().pressure) * std::sqrt(shock_scale / (pressure + shock_offset));
+        const long double jump{pressure - initial.get().pressure};
+        const long double denominator{pressure + shock_offset};
+        const long double factor{std::sqrt(shock_scale / denominator)};
+        if (slope != nullptr)
+            *slope = pressure * factor * (1.0L - 0.5L * jump / denominator);
+        return jump * factor;
     }
 };
+
+struct PressurePoint
+{
+    long double logarithm;
+    long double value;
+    double pressure;
+};
+
+struct PressureBracket
+{
+    PressurePoint low, high;
+
+    [[nodiscard]] bool adjacent() const
+    {
+        return std::nextafter(low.pressure, std::numeric_limits<double>::infinity()) >= high.pressure;
+    }
+
+    [[nodiscard]] double closest_pressure() const
+    {
+        return std::abs(low.value) < std::abs(high.value) ? low.pressure : high.pressure;
+    }
+
+    [[nodiscard]] long double width() const
+    {
+        return high.logarithm - low.logarithm;
+    }
+
+    void update(const long double logarithm, const long double value)
+    {
+        if (!std::isfinite(value))
+            throw std::runtime_error("Euler farfield: invalid pressure wave curve.");
+        auto &endpoint{value < 0.0L ? low : high};
+        endpoint = {logarithm, value, checked(std::exp(logarithm))};
+    }
+};
+
+// A small Newton correction only triggers this check. Acceptance requires an
+// evaluated root at a double pressure or opposite signs at adjacent doubles.
+std::optional<double> adjacent_root(const auto &function, const double pressure, const long double min_log,
+                                    const long double max_log)
+{
+    const long double logarithm{std::log(static_cast<long double>(pressure))};
+    if (logarithm < min_log || logarithm > max_log)
+        return {};
+    const long double value{function(logarithm)};
+    if (!std::isfinite(value))
+        return {};
+    if (value == 0.0L)
+        return pressure;
+    const bool below{value < 0.0L};
+    const double neighbor{std::nextafter(pressure, below ? std::numeric_limits<double>::infinity() : 0.0)};
+    if (!(neighbor > 0.0) || !std::isfinite(neighbor))
+        return {};
+    const long double neighbor_log{std::log(static_cast<long double>(neighbor))};
+    if (neighbor_log < min_log || neighbor_log > max_log || neighbor_log == logarithm)
+        return {};
+    const long double neighbor_value{function(neighbor_log)};
+    if (!std::isfinite(neighbor_value) || (neighbor_value != 0.0L && (neighbor_value < 0.0L) == below))
+        return {};
+    if (std::abs(value) == std::abs(neighbor_value))
+        return std::max(pressure, neighbor);
+    return std::abs(value) < std::abs(neighbor_value) ? pressure : neighbor;
+}
+
+std::optional<long double> try_newton(const auto &function, PressureBracket &bracket)
+{
+    const auto min_log{bracket.low.logarithm}, max_log{bracket.high.logarithm};
+    long double proposed{min_log};
+    // Limit acceleration work separately so bisection keeps its full budget.
+    for (int attempt = 0; attempt < 24; ++attempt)
+    {
+        if (bracket.adjacent())
+            return bracket.closest_pressure();
+        const auto width{bracket.width()};
+        const bool use_newton{proposed > bracket.low.logarithm && proposed < bracket.high.logarithm};
+        const auto trial{use_newton ? proposed : bracket.low.logarithm + width / 2.0L};
+        if (trial == bracket.low.logarithm || trial == bracket.high.logarithm)
+            return std::exp(trial);
+        long double derivative{};
+        const auto value{function(trial, &derivative)};
+        if (value == 0.0L)
+            return std::exp(trial);
+        const bool usable_derivative{std::isfinite(derivative) && derivative > 0.0L};
+        const auto correction{usable_derivative ? value / derivative : 0.0L};
+        // A rounded neighbor can lie just outside the active bracket.
+        // Its sign is still usable inside the original mixed bracket.
+        if (usable_derivative && std::abs(correction) <= 4.0L * std::numeric_limits<double>::epsilon())
+            if (const auto root{adjacent_root(function, checked(std::exp(trial)), min_log, max_log)})
+                return *root;
+        bracket.update(trial, value);
+        // Force a midpoint next if a Newton step barely shrank the bracket.
+        proposed = usable_derivative && (!use_newton || bracket.width() < 0.75L * width) ? trial - correction
+                                                                                         : bracket.low.logarithm;
+    }
+    return {};
+}
+
+long double bisect_pressure(const auto &function, PressureBracket bracket)
+{
+    for (int iteration = 0; iteration < 128; ++iteration)
+    {
+        if (bracket.adjacent())
+            return bracket.closest_pressure();
+        const auto middle{bracket.low.logarithm + bracket.width() / 2.0L};
+        if (middle == bracket.low.logarithm || middle == bracket.high.logarithm)
+            return std::exp(middle);
+        const auto value{function(middle)};
+        if (value == 0.0L)
+            return std::exp(middle);
+        bracket.update(middle, value);
+    }
+    throw std::runtime_error("Euler farfield: pressure root did not resolve.");
+}
 
 long double star_pressure(const WaveCurve &left, const WaveCurve &right, const long double gamma)
 {
     const auto &left_state{left.initial.get()}, &right_state{right.initial.get()};
     if (right_state.un - left_state.un >= 2.0L * (left_state.sound + right_state.sound) / (gamma - 1.0L))
         throw EulerBoundaryCompatibilityError("Euler farfield: vacuum-generating normal Riemann data are unsupported.");
-    const auto function = [&](const long double log_pressure) {
-        return left(log_pressure) + right(log_pressure) + right_state.un - left_state.un;
+    const auto function = [&](const long double log_pressure, long double *slope = nullptr) {
+        long double left_slope{}, right_slope{};
+        const auto value = left(log_pressure, slope != nullptr ? &left_slope : nullptr) +
+                           right(log_pressure, slope != nullptr ? &right_slope : nullptr) + right_state.un -
+                           left_state.un;
+        if (slope != nullptr)
+            *slope = left_slope + right_slope;
+        return value;
     };
-    long double lower{std::log(static_cast<long double>(std::numeric_limits<double>::denorm_min()))};
+    const long double min_log{std::log(static_cast<long double>(std::numeric_limits<double>::denorm_min()))};
+    const long double max_log{std::log(static_cast<long double>(std::numeric_limits<double>::max()))};
+    long double lower{std::min(left.log_initial_pressure, right.log_initial_pressure)};
     long double upper{std::max(left.log_initial_pressure, right.log_initial_pressure)};
-    const long double maximum{std::log(static_cast<long double>(std::numeric_limits<double>::max()))};
-    long double lower_value{function(lower)};
-    if (lower_value == 0.0L)
-        return std::exp(lower);
-    if (!(lower_value < 0.0L))
-        throw std::runtime_error("Euler farfield: positive star pressure is below the representable range.");
     long double upper_value{function(upper)};
+    long double lower_value{};
+    // A strict sign change between the side pressures brackets a mixed wave.
+    // Equal pressures and two-shock data go straight to the full lower bound.
+    bool mixed_bracket{};
+    if (lower < upper && std::isfinite(upper_value) && upper_value >= 0.0L)
+    {
+        lower_value = function(lower);
+        if (lower_value == 0.0L)
+            return std::exp(lower);
+        mixed_bracket = std::isfinite(lower_value) && lower_value < 0.0L;
+    }
+    if (!mixed_bracket)
+    {
+        lower = min_log;
+        lower_value = function(lower);
+        if (lower_value == 0.0L)
+            return std::exp(lower);
+        if (!(lower_value < 0.0L))
+            throw std::runtime_error("Euler farfield: positive star pressure is below the representable range.");
+    }
     while (upper_value < 0.0L)
     {
-        if (upper == maximum)
+        if (upper == max_log)
             throw std::runtime_error("Euler farfield: star pressure exceeds the representable range.");
-        upper = std::min(maximum, upper + std::log(2.0L));
+        upper = std::min(max_log, upper + std::log(2.0L));
         upper_value = function(upper);
     }
     if (upper_value == 0.0L)
         return std::exp(upper);
-    // Log-pressure bisection resolves even near-vacuum positive roots without a
-    // pressure floor. Stop on representational stagnation, not an empirical epsilon.
-    // Bisection changes only one endpoint. Keep the rounded pressure and
-    // wave sum at the other endpoint for the representability test.
-    double low_pressure{checked(std::exp(lower))}, high_pressure{checked(std::exp(upper))};
-    for (int iteration = 0; iteration < 128; ++iteration)
-    {
-        if (std::nextafter(low_pressure, std::numeric_limits<double>::infinity()) >= high_pressure)
-            return std::abs(lower_value) < std::abs(upper_value) ? low_pressure : high_pressure;
-        const long double middle{lower + (upper - lower) / 2.0L};
-        if (middle == lower || middle == upper)
-            return std::exp(middle);
-        const long double value{function(middle)};
-        if (!std::isfinite(value))
-            throw std::runtime_error("Euler farfield: invalid pressure wave curve.");
-        if (value == 0.0L)
-            return std::exp(middle);
-        if (value > 0.0L)
-        {
-            upper = middle;
-            upper_value = value;
-            high_pressure = checked(std::exp(upper));
-        }
-        else
-        {
-            lower = middle;
-            lower_value = value;
-            low_pressure = checked(std::exp(lower));
-        }
-    }
-    throw std::runtime_error("Euler farfield: pressure root did not resolve.");
+    if (!(upper_value > 0.0L))
+        throw std::runtime_error("Euler farfield: invalid pressure wave curve.");
+    PressureBracket bracket{{lower, lower_value, checked(std::exp(lower))},
+                            {upper, upper_value, checked(std::exp(upper))}};
+    if (mixed_bracket)
+        if (const auto root{try_newton(function, bracket)})
+            return *root;
+    return bisect_pressure(function, bracket);
 }
 
 NormalState star_state(const NormalState &side, const long double pressure, const long double un,
