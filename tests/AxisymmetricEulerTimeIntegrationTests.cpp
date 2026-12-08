@@ -18,7 +18,6 @@ using namespace cfd;
 using namespace cfd::verification;
 using cfd::test::require;
 using cfd::test::require_near;
-using cfd::test::require_throws;
 using cfd::test::require_throws_with_message;
 using BC = EulerBoundaryConditionType;
 using Vector = std::array<double, 4>;
@@ -124,36 +123,40 @@ void test_independent_stage_weights()
     require(solver.diagnostics() == accepted, "Instantaneous diagnostic modified the last accepted step");
 }
 
-void test_uniform_source_and_checkpoint_contracts()
+void test_uniform_source_and_restart_contracts()
 {
     const auto built{build_mesh(make_euler_tube(4, 4))};
     const auto initial_value{gas.to_conservative({1, .4, 0, 1})};
     const ConservativeField field{built.mesh.cell_count(), initial_value};
     const std::vector<EulerIntegralQuantities> zeros(field.size());
+    const auto bc{euler_tube_conditions()};
     for (const auto time : {EulerTimeIntegrator::ForwardEuler, rk2})
     {
         for (const auto space : {EulerSpatialDiscretization::Constant, linear})
         {
             const AxisymmetricEulerOptions options{.time_integrator = time, .spatial_mode = space};
-            AxisymmetricEulerSolver plain{built.mesh, field, gas, euler_tube_conditions(), options};
-            AxisymmetricEulerSolver forced{built.mesh, field, gas, euler_tube_conditions(), options, zeros};
+            AxisymmetricEulerSolver plain{built.mesh, field, gas, bc, options};
+            AxisymmetricEulerSolver forced{built.mesh, field, gas, bc, options, zeros};
             const auto update{plain.step(.01)};
             require(forced.step(.01) == update, "Explicit zero source changed the accepted step");
             check_same_field(plain.state(), forced.state());
             for (Index cell = 0; cell < field.size(); ++cell)
                 check_vector(values(plain.state().state(cell)), values(initial_value), "Uniform state preservation");
             check_vector(values(update.balance_error), {}, "Uniform conservative balance");
-            if (!options.uses_legacy_discretization())
-                require_throws<std::logic_error>([&] { (void)plain.restart_state(); }, "Experimental restart export");
+            const auto snapshot{forced.restart_state()};
+            require_throws_with_message<std::invalid_argument>(
+                [&] { (void)AxisymmetricEulerSolver{built.mesh, snapshot, gas, bc, options}; }, "inconsistent",
+                "Restart must require the original source cardinality, including explicit zero sources.");
+            require(forced.diagnostics() == update, "A failed restoration cannot change accepted diagnostics.");
+            check_same_field(forced.state(), plain.state());
+
+            AxisymmetricEulerSolver resumed{built.mesh, snapshot, gas, bc, options, zeros};
+            require(resumed.diagnostics() == update, "Restart must restore accepted time and diagnostics.");
+            check_same_field(resumed.state(), forced.state());
+            require(resumed.step(.02) == forced.step(.02), "Continuation must reproduce the next accepted step.");
+            check_same_field(resumed.state(), forced.state());
         }
     }
-    AxisymmetricEulerSolver plain{built.mesh, field, gas, euler_tube_conditions()};
-    const auto snapshot{plain.restart_state()};
-    const auto resume = [&](const AxisymmetricEulerOptions options) {
-        (void)AxisymmetricEulerSolver{built.mesh, snapshot, gas, euler_tube_conditions(), options};
-    };
-    require_throws<std::invalid_argument>([&] { resume({.time_integrator = rk2}); }, "RK2 from legacy restart");
-    require_throws<std::invalid_argument>([&] { resume({.spatial_mode = linear}); }, "Linear from legacy restart");
 }
 
 void test_rejection_at_both_stages()
@@ -266,7 +269,7 @@ int main()
     const int coefficients{
         run_test("Independent SSP-RK2 stages and flux/source weights", test_independent_stage_weights)};
     const int contracts{
-        run_test("Uniform flow, zero sources and restart contracts", test_uniform_source_and_checkpoint_contracts)};
+        run_test("Uniform flow, zero sources and restart contracts", test_uniform_source_and_restart_contracts)};
     const int retry{run_test("SSP-RK2 transactional first- and second-stage rejection", test_rejection_at_both_stages)};
     const int boundary{run_test("SSP-RK2 characteristic stage rejection", test_stage_boundary_rejection)};
     const int reconstruction{

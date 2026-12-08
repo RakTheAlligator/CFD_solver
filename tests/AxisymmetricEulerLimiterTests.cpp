@@ -330,13 +330,32 @@ void incompatible_options()
                 mesh, gas, euler_tube_conditions(), EulerSpatialMode::Linear, EulerStencilExtent::Automatic, options};
         },
         "Unknown limiter");
-    ConservativeField field{mesh.cell_count(), gas.to_conservative({1, 0, 0, 1})};
-    AxisymmetricEulerSolver solver{mesh,
-                                   field,
-                                   gas,
-                                   euler_tube_conditions(),
-                                   {.spatial_mode = EulerSpatialDiscretization::Linear, .limiter = regularized}};
-    require_throws<std::logic_error>([&] { (void)solver.restart_state(); }, "Limited restarts must be rejected");
+}
+
+void test_limited_restart()
+{
+    const auto built{build_mesh(make_euler_tube(4, 4))};
+    const auto &mesh{built.mesh};
+    const CaloricallyPerfectGas gas{1.4, 1};
+    const auto bc{euler_tube_conditions()};
+    const AxisymmetricEulerOptions options{.spatial_mode = EulerSpatialDiscretization::Linear, .limiter = regularized};
+    ConservativeField field{mesh.cell_count()};
+    for (Index cell = 0; cell < field.size(); ++cell)
+        field.set_state(cell, gas.to_conservative({1 + .1 * mesh.cell_centers()[cell].x, .2, 0, 1}));
+
+    AxisymmetricEulerSolver continuous{mesh, field, gas, bc, options};
+    const auto accepted{continuous.step(.001)};
+    const auto snapshot{continuous.restart_state()};
+    AxisymmetricEulerSolver resumed{mesh, snapshot, gas, bc, options};
+    require(resumed.diagnostics() == accepted, "R3 restart must preserve accepted diagnostics.");
+    for (Index cell = 0; cell < field.size(); ++cell)
+        require(values(resumed.state().state(cell)) == values(continuous.state().state(cell)),
+                "R3 restart must restore the accepted field.");
+
+    require(resumed.step(.002) == continuous.step(.002), "R3 continuation must reproduce the next accepted step.");
+    for (Index cell = 0; cell < field.size(); ++cell)
+        require(values(resumed.state().state(cell)) == values(continuous.state().state(cell)),
+                "R3 continuation must reproduce the conservative field.");
 }
 } // namespace
 
@@ -348,6 +367,7 @@ int main()
     const auto diagonals{run_test("R3 diagonal bounds and one-sided corner", diagonal_bounds)};
     const auto units{run_test("R3 affine saturation and reference units", affine_saturation_and_units)};
     const auto balance{run_test("R3 uniform balance and conservative SSP-RK2 startup", uniform_and_balance)};
-    const auto contracts{run_test("R3 configuration and restart contracts", incompatible_options)};
-    return finish_tests(polynomial + diagonals + units + balance + contracts, "Axisymmetric Euler limiter");
+    const auto contracts{run_test("R3 configuration contracts", incompatible_options)};
+    const auto restart{run_test("R3 accepted-state continuation", test_limited_restart)};
+    return finish_tests(polynomial + diagonals + units + balance + contracts + restart, "Axisymmetric Euler limiter");
 }

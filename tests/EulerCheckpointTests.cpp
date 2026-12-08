@@ -124,6 +124,10 @@ void test_continuous_and_checkpointed_are_identical()
     const auto loaded{cfd::read_euler_checkpoint(path, config)};
     const auto legacy_seed{cfd::read_euler_initial_field(path, {built.mesh, gas, bc})};
     equal_fields(legacy_seed, interrupted.state());
+    const cfd::EulerTransientCheckpointConfiguration version_two{{built.mesh, gas, bc}, solver_options, options};
+    require_throws_with_message<std::runtime_error>([&] { (void)cfd::read_euler_checkpoint(path, version_two); },
+                                                    "version 1",
+                                                    "Exact restart of a v1 file must use the historical reader.");
     auto experimental{config};
     experimental.solver.time_integrator = cfd::EulerTimeIntegrator::SspRk2;
     require_throws_with_message<std::invalid_argument>([&] { (void)cfd::read_euler_checkpoint(path, experimental); },
@@ -561,7 +565,8 @@ void test_transient_experimental_resume()
                 "Reject an inadmissible previous observation before replacing the checkpoint.");
         }
         const auto snapshot{read_euler_checkpoint(path, config)};
-        require(snapshot.monitor.has_value() && snapshot.history.has_value(), "Campaign data must survive.");
+        if (!snapshot.monitor || !snapshot.history)
+            throw std::runtime_error("Campaign data must survive.");
         require(snapshot.solver.diagnostics == continuous.diagnostics() && *snapshot.history == history &&
                     snapshot.solver.fallback_points == continuous.restart_state().fallback_points,
                 "The accepted transient diagnostics and ledger must survive.");
@@ -598,6 +603,63 @@ std::string read_bytes(const std::filesystem::path &path)
 {
     std::ifstream in{path, std::ios::binary};
     return {std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+}
+
+void test_transient_restart_and_initialization()
+{
+    using namespace cfd;
+    Directory directory;
+    const auto built{build_mesh(verification::make_euler_tube(4, 4))};
+    const auto &mesh{built.mesh};
+    const CaloricallyPerfectGas gas{1.4, 1};
+    const auto bc{verification::euler_tube_conditions()};
+    const EulerCheckpointModel model{mesh, gas, bc};
+    ConservativeField field{mesh.cell_count()};
+    for (Index cell = 0; cell < field.size(); ++cell)
+        field.set_state(cell, gas.to_conservative({1 + .1 * mesh.cell_centers()[cell].x, .2, 0, 1}));
+    const AxisymmetricEulerOptions controls{.spatial_mode = EulerSpatialDiscretization::Linear,
+                                            .limiter = {.method = ReconstructionLimiter::NishikawaR3}};
+    const EulerTransientCheckpointConfiguration config{model, controls};
+    AxisymmetricEulerSolver continuous{mesh, field, gas, bc, controls};
+    const auto accepted{continuous.step(.001)};
+    const auto saved{continuous.restart_state()};
+    const auto path{directory.path / "transient.chk"};
+    write_euler_checkpoint(path, config, {saved});
+    const auto bytes{read_bytes(path)};
+
+    const auto reject = [&](const AxisymmetricEulerOptions changed) {
+        require_throws_with_message<std::runtime_error>(
+            [&] { (void)read_euler_checkpoint(path, EulerTransientCheckpointConfiguration{model, changed}); },
+            "incompatible numerical settings", "Exact file restart must preserve its numerical settings.");
+    };
+    auto changed{controls};
+    changed.time_integrator = EulerTimeIntegrator::SspRk2;
+    reject(changed);
+    changed = controls;
+    changed.limiter.method = ReconstructionLimiter::None;
+    reject(changed);
+    changed = controls;
+    changed.spatial_mode = EulerSpatialDiscretization::PolynomialParity;
+    reject(changed);
+    const EulerCheckpointConfiguration legacy{mesh, gas, bc, {}, {}, {}};
+    require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(path, legacy); },
+                                                    "unknown version", "The v1 reader must reject a v2 file.");
+    require(read_bytes(path) == bytes, "Rejected exact reads must preserve the checkpoint bytes.");
+
+    changed = {.time_integrator = EulerTimeIntegrator::SspRk2};
+    const auto seed{read_euler_initial_field(path, model)};
+    AxisymmetricEulerSolver initialized{mesh, seed, gas, bc, changed};
+    equal_fields(initialized.state(), saved.conservative);
+    const auto &start{initialized.diagnostics()};
+    require(start.time == 0 && start.time_step == 0 && start.accepted_steps == 0 && start.rejected_steps == 0,
+            "Initializing with new methods must start a new time history.");
+
+    const auto restored{read_euler_checkpoint(path, config)};
+    AxisymmetricEulerSolver resumed{mesh, restored.solver, gas, bc, controls};
+    equal_fields(resumed.state(), saved.conservative);
+    require(resumed.diagnostics() == accepted, "Exact continuation must keep the original diagnostics.");
+    require(resumed.step(.002) == continuous.step(.002), "The v2 restart must reproduce the next Forward Euler step.");
+    equal_fields(resumed.state(), continuous.state());
 }
 
 std::size_t next_line(const std::string &text, const std::size_t start)
@@ -720,6 +782,8 @@ int main()
     failures += cfd::test::run_test("version 2 local decisions and stagnation history", test_local_resume);
     failures += cfd::test::run_test("version 2 reconstructed SSP-RK2 and HLLC continuation",
                                     test_transient_experimental_resume);
+    failures += cfd::test::run_test("version 2 Forward Euler continuation and explicit initialization",
+                                    test_transient_restart_and_initialization);
     failures +=
         cfd::test::run_test("version 2 malformed inputs and transactional output", test_continuation_io_failures);
     return cfd::test::finish_tests(failures, "Euler checkpoint");
