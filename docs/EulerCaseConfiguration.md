@@ -68,7 +68,7 @@ Use number literals in SI, including absolute pressures and temperatures.
 | `constant/thermophysicalProperties` | `physics` block with equations, geometry, gas, gamma and specific gas constant. Defaults select Euler, Axisymmetric, CaloricallyPerfect, `1.4` and `287.05 J/(kg·K)`. |
 | `constant/boundaryConditions` | One condition in each of `boundaries/axis`, `wall`, `inlet`, `outlet`. |
 | `system/fvSchemes` | `convection` block for numerical flux, fallback, reconstruction, `limiter` and positivity. |
-| `system/fvSolution` | `solver/regime`, `timeIntegration` for physical time, or `pseudoTime` and `convergence` for local steady iterations. |
+| `system/fvSolution` | `solver/regime`, `timeIntegration` for physical time, or `pseudoTime`, `convergence` and optional `residualSmoothing` for local steady iterations. |
 | `system/controlDict` | `initialization`, `output` and `monitoring`. |
 | `0/initialConditions` | Required for `Uniform`. `uniform` holds density, both velocity components and absolute pressure. A uniform state on an axis-touching mesh requires zero radial velocity. |
 
@@ -120,6 +120,39 @@ and does not stop transient runs. Steady observations use
 `convergence/observationInterval`; file output adds no convergence checks.
 `maximumWallSeconds` is a local-steadiness budget per process. All other
 steady convergence controls and lifetime limits participate in v2 identity.
+
+For a steady case, the optional `residualSmoothing` block in
+`system/fvSolution` selects the local update direction. The default
+is `None`. To reproduce the settings used on the qualified regular
+QUAD MMS tube at CFL 0.50, add the following top-level block.
+
+```foam
+residualSmoothing
+{
+    type ImplicitJacobi;
+    coefficient 0.50;
+    sweeps 4;
+}
+```
+
+`ImplicitJacobi` is experimental. Supply an explicit finite coefficient
+in `[0, 1]`. The sweep count is `2` or `4` and defaults to `4`. A coefficient
+of zero uses the unfiltered numerical update. Remove the block, or set
+`type None` and remove both parameters, to select the historical method.
+The block is inactive for transient Euler. The catalogue, resolved JSON,
+terminal summary, HTML report and comparison use the same registered
+settings. `--dry-run` checks the dictionary and `--prepare` also constructs
+the mesh and validates the initial field or continuation. With timing
+enabled, an active filter adds `residual_smoothing_seconds` to the timing
+CSV as part of the measured update time.
+
+The favorable QUAD result is specific to the tested smooth tube. On the
+TRI and hybrid tubes, ε = 0.10 with four sweeps at CFL 0.50 reached both
+tolerances at N=16 and 32. The gains were small or negative, and ε = 0.50
+produced instability at N=16. Geometry changes can also remove the gain.
+Strongly discontinuous flows need further qualification. See the
+[scientific campaign](AxisymmetricEulerSteadyIRSCampaign.md) and
+[integration and verification notes](EulerResidualSmoothing.md).
 
 Only CLI output location and presentation choices can override the file
 workflow. Physical and numerical choices always come from the case. A

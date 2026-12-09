@@ -360,6 +360,23 @@ void steady_options(Registry &r, EulerLocalSteadyOptions &s, const bool active)
         return Spec{description, units, constraint, "Steady regime", Verified, active};
     };
     s.cfl = r.number("pseudoTime/CFL", s.cfl, spec("Local pseudo-time CFL", cfl), 0, 1);
+    auto &smoothing{s.residual_smoothing};
+    using Smoothing = EulerResidualSmoothing;
+    smoothing.method =
+        r.choice<Smoothing>("residualSmoothing/type", smoothing.method,
+                            {"Stationary update direction filter", {}, {}, "Steady regime", Reference, active},
+                            {{"None", Smoothing::None}, {"ImplicitJacobi", Smoothing::ImplicitJacobi, Experimental}});
+    const bool smoothed{active && smoothing.method == Smoothing::ImplicitJacobi};
+    smoothing.coefficient = r.number(
+        "residualSmoothing/coefficient", smoothing.coefficient,
+        {"Harmonic-volume graph weight", {}, "must be in [0, 1]", "ImplicitJacobi", Experimental, smoothed, true}, 0, 1,
+        true);
+    const auto sweeps{
+        r.index("residualSmoothing/sweeps", smoothing.sweeps,
+                {"Fixed Jacobi sweep count", {}, "must be 2 or 4", "ImplicitJacobi", Experimental, smoothed}, 2)};
+    if (sweeps != 2 && sweeps != 4)
+        r.reject("residualSmoothing/sweeps", "must be 2 or 4");
+    smoothing.sweeps = static_cast<unsigned>(sweeps);
     s.maximum_iterations =
         r.index("pseudoTime/maximumIterations", s.maximum_iterations, spec("Lifetime iteration limit", count), 1);
     s.maximum_step_attempts = r.index("pseudoTime/maximumStepAttempts", s.maximum_step_attempts,

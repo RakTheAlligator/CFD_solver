@@ -263,16 +263,23 @@ void write_balance(const fs::path &run, const EulerCheckpointHistory &history, c
     out.close();
 }
 
-void write_timings(const fs::path &run, const AxisymmetricEulerTimings &timings)
+void write_timings(const fs::path &run, const AxisymmetricEulerTimings &timings,
+                   const std::optional<double> smoothing_seconds)
 {
     const auto folder{run / "performance"};
     fs::create_directory(folder);
     write_text(folder / "timings.csv", [&](auto &out) {
         out << "assembly_seconds,boundary_flux_seconds,time_update_seconds,reconstruction_seconds,limiting_seconds,"
-               "positivity_seconds\n"
+               "positivity_seconds";
+        if (smoothing_seconds)
+            out << ",residual_smoothing_seconds";
+        out << '\n'
             << timings.assembly_seconds << ',' << timings.boundary_flux_seconds << ',' << timings.time_update_seconds
             << ',' << timings.reconstruction_seconds << ',' << timings.limiting_seconds << ','
-            << timings.positivity_seconds << '\n';
+            << timings.positivity_seconds;
+        if (smoothing_seconds)
+            out << ',' << *smoothing_seconds;
+        out << '\n';
     });
 }
 
@@ -423,7 +430,12 @@ int execute_case(const Arguments &args, const EulerCase &c, const PreparedMeshRe
         archive_configuration(run, c, &report);
         outcome = execute(run);
         if (timings)
-            write_timings(run, solver.timings());
+        {
+            std::optional<double> smoothing;
+            if constexpr (std::is_same_v<Solver, AxisymmetricEulerSteadySolver>)
+                smoothing = solver.residual_smoothing_seconds();
+            write_timings(run, solver.timings(), smoothing);
+        }
         if (outcome.status == "CONVERGED")
         {
             // Commit the status before publishing this converged result.

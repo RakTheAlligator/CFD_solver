@@ -253,6 +253,7 @@ int run(const Problem &problem, const std::string &mode, const fs::path &directo
     const auto start{Clock::now()};
     const auto cpu_start{std::clock()};
     double step_seconds{}, diagnostic_seconds{}, export_seconds{};
+    std::optional<double> smoothing_seconds;
     const auto elapsed = [&] { return std::chrono::duration<double>(Clock::now() - start).count(); };
     const auto export_every{std::max(options.check_interval, options.maximum_iterations / 10)};
     cfd::Index iteration{};
@@ -297,6 +298,7 @@ int run(const Problem &problem, const std::string &mode, const fs::path &directo
         final = solver.diagnostics();
         status = cfd::to_string(final.status);
         failure = solver.failure_message();
+        smoothing_seconds = solver.residual_smoothing_seconds();
     }
     else
     {
@@ -389,6 +391,13 @@ int run(const Problem &problem, const std::string &mode, const fs::path &directo
                 << "\nlimiter_bounds=" << cfd::verification::euler_limiter_bounds_name(options.limiter.bounds)
                 << "\npositivity=" << (options.positivity == cfd::EulerPositivity::None ? "none" : "contraction")
                 << '\n';
+    if (options.residual_smoothing.method == cfd::EulerResidualSmoothing::ImplicitJacobi)
+    {
+        summary << "residual_smoothing=implicit-jacobi\nirs_coefficient=" << options.residual_smoothing.coefficient
+                << "\nirs_sweeps=" << options.residual_smoothing.sweeps << '\n';
+        if (smoothing_seconds)
+            summary << "residual_smoothing_seconds=" << *smoothing_seconds << '\n';
+    }
     if (!initialization.empty())
         summary << "initialization=" << initialization << '\n' << "ambient_pressure=" << ambient_pressure << '\n';
     summary.close();
@@ -412,11 +421,13 @@ int main(int argc, char **argv)
         const auto &args{parsed.positional};
         const auto argument_count{args.size()};
         if (argument_count < 8 || argument_count > 10)
-            throw std::invalid_argument("Usage: cfd_axisymmetric_euler_steady MODE CASE NEW_OUTPUT CFL MAX_ITER "
-                                        "CHECK_INTERVAL WALL_SECONDS [RPA_CASE [uniform|quasi1d]] "
-                                        "[--ambient-pressure PA] [--reconstruction constant|linear|parity] "
-                                        "[--limiter none|nishikawa-r3] [--positivity none|contraction]\n"
-                                        "MODE=steady|transient, CASE=tube|nozzle|rpa");
+            throw std::invalid_argument(
+                "Usage: cfd_axisymmetric_euler_steady MODE CASE NEW_OUTPUT CFL MAX_ITER "
+                "CHECK_INTERVAL WALL_SECONDS [RPA_CASE [uniform|quasi1d]] "
+                "[--ambient-pressure PA] [--reconstruction constant|linear|parity] "
+                "[--limiter none|nishikawa-r3] [--positivity none|contraction] "
+                "[--residual-smoothing none|implicit-jacobi --irs-coefficient EPS --irs-sweeps 2|4]\n"
+                "MODE=steady|transient, CASE=tube|nozzle|rpa");
         const std::string mode{args[1]}, name{args[2]};
         if (mode != "steady" && mode != "transient")
             throw std::invalid_argument("MODE must be steady or transient.");
@@ -432,9 +443,16 @@ int main(int argc, char **argv)
             throw std::invalid_argument("Output directory must be empty; existing results are never overwritten.");
         cfd::EulerLocalSteadyOptions options;
         options.spatial_mode = parsed.spatial_mode;
-        options.limiter = parsed.numerics.limiter;
-        options.positivity = parsed.numerics.positivity;
-        options.flux = parsed.numerics.flux;
+        options.limiter = parsed.numerics.spatial.limiter;
+        options.positivity = parsed.numerics.spatial.positivity;
+        options.flux = parsed.numerics.spatial.flux;
+        options.residual_smoothing = parsed.numerics.smoothing;
+        if (options.residual_smoothing.method != cfd::EulerResidualSmoothing::None)
+        {
+            if (mode != "steady")
+                throw std::invalid_argument("Residual smoothing requires steady mode.");
+            options.collect_timings = true;
+        }
         if (options.flux.method != cfd::EulerNumericalFlux::Rusanov ||
             options.flux.fallback != cfd::EulerHllcFallback::Reject)
             throw std::invalid_argument("The steady comparison driver supports only Rusanov without fallback.");

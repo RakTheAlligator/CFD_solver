@@ -165,6 +165,7 @@ add_library(
     src/compressible/AxisymmetricEulerSpatialOperator.cpp
     src/compressible/AxisymmetricEulerSolver.cpp
     src/compressible/AxisymmetricEulerSteadySolver.cpp
+    src/compressible/EulerImplicitResidualSmoothing.cpp
     src/compressible/EulerLocalSteadyMonitor.cpp
     src/compressible/EulerSlipWallFlux.cpp
     src/compressible/EulerBoundaryConditions.cpp

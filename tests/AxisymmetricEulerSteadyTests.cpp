@@ -183,6 +183,79 @@ void test_cell_permutation_preserves_euler_updates()
     }
 }
 
+void test_implicit_residual_smoothing()
+{
+    using namespace cfd;
+    const auto mesh{build_mesh(verification::make_euler_tube(3, 1))};
+    const std::array volumes{1.0, 2.0, 4.0};
+    const EulerResidualSmoothingOptions smoothing{EulerResidualSmoothing::ImplicitJacobi, .5, 4};
+    detail::EulerImplicitResidualSmoothing filter{mesh.mesh, volumes, smoothing};
+    ConservativeField field{3};
+    field.set_state(0, {1, 0, 0, 0});
+    filter.compute(field);
+    // Independent four-pass solution of the Jacobi recurrence for the path.
+    const std::array expected{13.0 / 20, 23.0 / 100, 1.0 / 8};
+    for (Index cell = 0; cell < field.size(); ++cell)
+        require_near(filter.integrated(cell)[0], expected.at(cell), tolerance, "Unequal-volume graph direction.");
+    for (Index cell = 0; cell < field.size(); ++cell)
+        field.set_state(cell, {volumes.at(cell), 2 * volumes.at(cell), -volumes.at(cell), 0});
+    filter.compute(field);
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        const auto direction{filter.integrated(cell)};
+        const double volume{volumes.at(cell)};
+        require_near(direction[0], volume, tolerance, "Constant density rate.");
+        require_near(direction[1], 2 * volume, tolerance, "Constant axial rate.");
+        require_near(direction[2], -volume, tolerance, "Constant radial rate.");
+        require(direction[3] == 0, "A zero residual component must stay zero when buffers are reused.");
+    }
+
+    auto raw{verification::make_euler_tube(2, 1)};
+    for (auto &point : raw.nodes)
+        if (point.x == .5)
+            point.x = .25;
+    const auto tube{build_mesh(std::move(raw))};
+    const EulerBoundaryConditions walls{4, {Type::Axis, Type::SlipWall, Type::SlipWall, Type::SlipWall}};
+    ConservativeField initial{2, gas.to_conservative({1, 0, 0, 1})};
+    initial.set_state(1, gas.to_conservative({2, 0, 0, 1}));
+    auto active{options()};
+    active.collect_timings = true;
+    active.residual_smoothing = {EulerResidualSmoothing::ImplicitJacobi, .5, 2};
+    auto zero{active};
+    zero.residual_smoothing.coefficient = 0;
+    AxisymmetricEulerSteadySolver baseline{tube.mesh, initial, gas, walls, options()};
+    AxisymmetricEulerSteadySolver neutral{tube.mesh, initial, gas, walls, zero};
+    AxisymmetricEulerSteadySolver filtered{tube.mesh, initial, gas, walls, active};
+    require(filtered.observe() == baseline.observe(), "The monitor must see the raw residual before any filtering.");
+    require(filtered.iterate().iteration == 1, "The filtered candidate should be admissible.");
+    require(neutral.iterate() == baseline.iterate(), "Zero coefficient must follow the historical update.");
+    same_field(neutral.state(), baseline.state());
+    require(!neutral.residual_smoothing_seconds() && filtered.residual_smoothing_seconds().has_value(),
+            "Timing is available only for active measured smoothing.");
+    const double mass_rate{std::numbers::pi * .5 * std::sqrt(1.4)};
+    // V=(pi/4,3pi/4), so the Jacobi row factors are 3/4 and 1/4 at epsilon=1/2.
+    // Applying two passes to the density rates gives integrated rates +/- 19/35 times the original flux.
+    const auto cell_volumes{filtered.geometry().cell_volumes()};
+    for (Index cell = 0; cell < initial.size(); ++cell)
+    {
+        require(filtered.local_steps()[cell] == baseline.local_steps()[cell],
+                "IRS must preserve the raw spectral step.");
+        const double sign{cell == 0 ? 1.0 : -1.0};
+        require_near(filtered.state().density()[cell] - initial.density()[cell],
+                     sign * (19.0 / 35) * mass_rate * filtered.local_steps()[cell] / cell_volumes[cell], tolerance,
+                     "The Jacobi update must use the filtered rate and the raw pseudo-step.");
+    }
+    for (const auto change : {EulerResidualSmoothingOptions{EulerResidualSmoothing::ImplicitJacobi, .1, 2},
+                              EulerResidualSmoothingOptions{EulerResidualSmoothing::ImplicitJacobi, .5, 4}})
+    {
+        active.residual_smoothing = change;
+        AxisymmetricEulerSteadySolver different{tube.mesh, initial, gas, walls, active};
+        require(different.iterate().iteration == 1, "Alternate IRS configuration should be admissible.");
+        require(std::abs(different.state().density()[0] - filtered.state().density()[0]) > 1e-5,
+                "A changed weight or sweep count must affect the nontrivial update direction.");
+    }
+}
+
 void test_rejection_is_global_and_transactional()
 {
     const auto built{cfd::build_mesh(cfd::verification::make_euler_tube(1, 1))};
@@ -223,6 +296,22 @@ void test_rejection_is_global_and_transactional()
     require(partial.iterate().status == Status::NumericalFailure, "Expected multicell candidate rejection.");
     cfd::test::require_contains(partial.failure_message(), "cell=1", "Must fail after writing an earlier candidate.");
     same_field(partial.state(), two);
+
+    o.residual_smoothing = {cfd::EulerResidualSmoothing::ImplicitJacobi, .1, 4};
+    cfd::AxisymmetricEulerSteadySolver filtered{pair.mesh, two, gas, bc, o};
+    const auto raw_observation{filtered.observe()};
+    const auto &failed{filtered.iterate()};
+    require(failed.status == Status::NumericalFailure && failed.iteration == 0 && failed.rejected_attempts == 1 &&
+                failed.maximum_cell_residual == raw_observation.maximum_cell_residual &&
+                failed.stationary_balance == raw_observation.stationary_balance,
+            "A failed filtered candidate must preserve the raw accepted observation and balance.");
+    same_field(filtered.state(), two);
+    o.maximum_rejected_attempts = 20;
+    o.maximum_step_attempts = 20;
+    cfd::AxisymmetricEulerSteadySolver filtered_retry{pair.mesh, two, gas, bc, o};
+    const auto &accepted{filtered_retry.iterate()};
+    require(accepted.iteration == 1 && accepted.rejected_attempts == 1 && accepted.step_scale == .5,
+            "IRS must preserve global halving of a rejected update.");
 }
 
 cfd::ConservativeState analytical_boundary_trial(const double alpha)
@@ -842,6 +931,7 @@ int main(const int argc, char **argv)
         return cfd::test::finish_tests(failures, "axisymmetric Euler reconstructed local steady");
     }
     failures += cfd::test::run_test("Euler cell permutation", test_cell_permutation_preserves_euler_updates);
+    failures += cfd::test::run_test("Euler implicit residual smoothing direction", test_implicit_residual_smoothing);
     failures += cfd::test::run_test("Local steady uniform TRI/QUAD and radial source",
                                     test_uniform_stationary_tri_quad_axis_source);
     failures += cfd::test::run_test("Local CFL, Jacobi and conservative internal residual",

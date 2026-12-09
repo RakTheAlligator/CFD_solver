@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
+#include "cfd/compressible/detail/EulerImplicitResidualSmoothing.hpp"
 #include "cfd/compressible/detail/EulerLocalSteadyMonitor.hpp"
 
 #include <optional>
@@ -40,6 +41,7 @@ struct EulerLocalSteadyOptions
     EulerReconstructionLimiterOptions limiter{};
     EulerPositivity positivity{EulerPositivity::None};
     EulerFluxOptions flux{}; ///< Rusanov with no HLLC fallback is the only supported steady flux.
+    EulerResidualSmoothingOptions residual_smoothing{};
 };
 
 enum class EulerLocalSteadyStatus : std::uint8_t
@@ -111,6 +113,7 @@ struct EulerLocalSteadyRestartState
     std::vector<EulerRegionResidual> regions;
     std::string failure_message;
     Index additional_source_count{};
+    EulerResidualSmoothingOptions residual_smoothing{};
 };
 
 /// Explicit local pseudo-time / Jacobi iteration of the existing Euler FV residual.
@@ -185,6 +188,14 @@ class AxisymmetricEulerSteadySolver
         return timings_;
     }
 
+    /// Time spent filtering the update direction in this process, when applicable and measured.
+    [[nodiscard]] std::optional<double> residual_smoothing_seconds() const noexcept
+    {
+        if (smoothing_ && options_.collect_timings)
+            return residual_smoothing_seconds_;
+        return std::nullopt;
+    }
+
     [[nodiscard]] const std::string &failure_message() const noexcept
     {
         return failure_;
@@ -223,6 +234,8 @@ class AxisymmetricEulerSteadySolver
     bool spatial_residual_ready_{};
     bool accepted_in_alternate_assembly_{};
     std::optional<detail::EulerSpatialAssembly> alternate_assembly_;
+    std::optional<detail::EulerImplicitResidualSmoothing> smoothing_;
+    double residual_smoothing_seconds_{};
     AxisymmetricEulerTimings timings_;
     EulerLocalSteadyOptions options_;
     ConservativeField previous_;

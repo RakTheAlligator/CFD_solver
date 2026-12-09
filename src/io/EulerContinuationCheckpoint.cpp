@@ -82,6 +82,10 @@ std::string numerics_text(const EulerLocalCheckpointConfiguration &configuration
     put(out, configuration.cell_regions.size());
     for (const auto region : configuration.cell_regions)
         put(out, region);
+    const auto &smoothing{s.residual_smoothing};
+    validate_euler_residual_smoothing(smoothing);
+    if (smoothing.method == EulerResidualSmoothing::ImplicitJacobi)
+        put(out, std::string_view{"IRS-Jacobi-1"}, smoothing.coefficient, smoothing.sweeps);
     return out.str();
 }
 
@@ -454,6 +458,7 @@ EulerLocalSteadyRestartState read_euler_checkpoint(const std::filesystem::path &
     auto in{open_exact(path, configuration.model, "LOCAL_STEADY", numerics_text(configuration))};
     auto snapshot{get_local_state(in, configuration.model)};
     expect_end(in);
+    snapshot.residual_smoothing = configuration.solver.residual_smoothing;
     validate(configuration, snapshot);
     return snapshot;
 }

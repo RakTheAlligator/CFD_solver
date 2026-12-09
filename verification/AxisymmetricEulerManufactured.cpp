@@ -7,6 +7,7 @@
 #include "support/AxisymmetricEulerDiagnostics.hpp"
 #include "support/EulerCheckpointArguments.hpp"
 #include "support/EulerLimiterArguments.hpp"
+#include "support/EulerSteadyNumericalArguments.hpp"
 #include "support/VerificationStatistics.hpp"
 #include "support/VolumeErrorNorms.hpp"
 
@@ -811,8 +812,9 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
             "Usage: cfd_axisymmetric_euler_mms steady annulus|axis N quad|tri|hybrid "
             "constant|linear|parity CFL TOL MAX_ITER WALL_SECONDS exact|perturbed "
             "[--positivity none|contraction] [--limiter none|nishikawa-r3] "
+            "[--residual-smoothing none|implicit-jacobi --irs-coefficient EPS --irs-sweeps 2|4] "
             "[--restart FILE | --initialize-from FILE] [--checkpoint NEW_FILE] [--stop-after N] [--timings on|off]");
-    const auto controls{parse_euler_reconstruction(std::span<const std::string_view>{checkpoint.numerical})};
+    const auto controls{parse_euler_steady_numerics(checkpoint.numerical)};
     const std::string_view domain{args[2]}, mesh_type{args[4]}, initialization{args[10]};
     if ((domain != "axis" && domain != "annulus") ||
         (mesh_type != "quad" && mesh_type != "tri" && mesh_type != "hybrid") ||
@@ -840,9 +842,10 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
                                           .balance_tolerance = tolerance,
                                           .collect_timings = checkpoint.collect_timings,
                                           .spatial_mode = mode,
-                                          .limiter = controls.limiter,
-                                          .positivity = controls.positivity,
-                                          .flux = controls.flux};
+                                          .limiter = controls.spatial.limiter,
+                                          .positivity = controls.spatial.positivity,
+                                          .flux = controls.spatial.flux,
+                                          .residual_smoothing = controls.smoothing};
     const auto setup{Clock::now()};
     auto fixture{make_axisymmetric_mms_case(nx, axis, parse_topology(mesh_type))};
     const auto built{build_mesh(std::move(fixture.mesh))};
@@ -980,6 +983,11 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
               << p.invalid_source_traces << ',' << p.minimum_coefficient << '\n';
     std::cout << "steady_cost," << t.assembly_seconds << ',' << t.reconstruction_seconds << ',' << t.limiting_seconds
               << ',' << t.positivity_seconds << ',' << t.boundary_flux_seconds << ',' << t.time_update_seconds << '\n';
+    if (options.residual_smoothing.method == EulerResidualSmoothing::ImplicitJacobi)
+        std::cout << "steady_irs,implicit-jacobi," << options.residual_smoothing.coefficient << ','
+                  << options.residual_smoothing.sweeps << '\n';
+    if (const auto smoothing_seconds{solver.residual_smoothing_seconds()})
+        std::cout << "irs_cost," << *smoothing_seconds << '\n';
     std::cout << "steady_minima," << min_density << ',' << min_pressure << '\n';
     if (checkpoint.output)
     {

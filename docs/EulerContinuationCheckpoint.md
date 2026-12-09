@@ -52,6 +52,14 @@ integrated units as the spatial residual.
   to create an extra output time changes the sequence of accepted steps.
   The optional ledger retains the historical limit of 256 output times.
 
+For local steady Euler, `ImplicitJacobi` is part of the numerical identity.
+An IRS continuation requires the original method, coefficient and sweep
+count. Changing any of them requires explicit `InitializeFrom`, which
+copies the accepted conservative field and starts a fresh monitor. The
+graph and work buffers are rebuilt from the ordered mesh and options. Each
+update starts its sweeps from the accepted state's raw residual, so the
+checkpoint carries no filter workspace or profiling history.
+
 Profiling and the local wall-clock budget can change between segments.
 Wall time and profiling counters start afresh. A checkpoint of a terminal
 result, including a wall-limit stop, preserves that terminal result. Use
@@ -87,6 +95,17 @@ replay, including the extended-precision balance ledger. Serialized
 diagnostics are checked using the same restart constructors as in-memory
 snapshots; consequently exact I/O includes solver construction/validation
 work. Snapshots and file buffers are allocated on explicit I/O calls.
+
+An IRS `LOCAL_STEADY` v2 file appends the tag `IRS-Jacobi-1`, coefficient
+and sweep count to its length-delimited numerical block. The physical
+block and state payload retain their layouts. Older software rejects
+IRS files for exact continuation through the existing byte-for-byte
+identity check. The `None` representation stays identical to the
+historical v2 representation, and historical stationary files retain
+their unfiltered meaning. A selected `ImplicitJacobi` with zero
+coefficient retains its explicit method identity. v1 and transient v2
+representations are unaffected by the steady extension. See
+[residual smoothing](EulerResidualSmoothing.md) for the numerical contract.
 
 A writer closes and checks the staged file on the destination filesystem
 before publication. The default `NewFile` policy preserves any existing
