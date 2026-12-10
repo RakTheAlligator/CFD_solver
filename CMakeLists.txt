@@ -329,6 +329,9 @@ if(BUILD_VERIFICATION)
     cfd_add_verification(cfd_axisymmetric_euler_steady verification/AxisymmetricEulerSteady.cpp)
     target_link_libraries(cfd_axisymmetric_euler_steady PRIVATE cfd_compressible)
 
+    cfd_add_verification(cfd_axisymmetric_euler_steady_shock verification/AxisymmetricEulerSteadyShock.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_steady_shock PRIVATE cfd_euler_lusgs_experiment)
+
     cfd_add_verification(cfd_axisymmetric_euler_farfield verification/AxisymmetricEulerFarfield.cpp)
     target_link_libraries(cfd_axisymmetric_euler_farfield PRIVATE cfd_compressible)
 
