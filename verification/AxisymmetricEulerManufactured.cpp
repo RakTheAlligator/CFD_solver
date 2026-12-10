@@ -7,6 +7,7 @@
 #include "support/AxisymmetricEulerDiagnostics.hpp"
 #include "support/EulerCheckpointArguments.hpp"
 #include "support/EulerLimiterArguments.hpp"
+#include "support/EulerLuSgsSteady.hpp"
 #include "support/EulerSteadyNumericalArguments.hpp"
 #include "support/VerificationStatistics.hpp"
 #include "support/VolumeErrorNorms.hpp"
@@ -687,12 +688,14 @@ void report_orders(const RegionalNorms &previous, const RegionalNorms &current, 
     }
 }
 
-Index parse_level(const std::string_view token)
+Index parse_level(const std::string_view token, const bool extended = false)
 {
     Index value{};
     const auto result{std::from_chars(token.begin(), token.end(), value)};
-    if (result.ec != std::errc{} || result.ptr != token.end() || std::ranges::find(levels, value) == levels.end())
-        throw std::invalid_argument("MMS levels must be 8, 16, 32 or 64.");
+    const bool standard{std::ranges::find(levels, value) != levels.end()};
+    if (result.ec != std::errc{} || result.ptr != token.end() || !(standard || (extended && value == 128)))
+        throw std::invalid_argument(extended ? "MMS levels must be 8, 16, 32, 64 or 128."
+                                             : "MMS levels must be 8, 16, 32 or 64.");
     return value;
 }
 
@@ -813,8 +816,32 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
             "constant|linear|parity CFL TOL MAX_ITER WALL_SECONDS exact|perturbed "
             "[--positivity none|contraction] [--limiter none|nishikawa-r3] "
             "[--residual-smoothing none|implicit-jacobi --irs-coefficient EPS --irs-sweeps 2|4] "
-            "[--restart FILE | --initialize-from FILE] [--checkpoint NEW_FILE] [--stop-after N] [--timings on|off]");
-    const auto controls{parse_euler_steady_numerics(checkpoint.numerical)};
+            "[--restart FILE | --initialize-from FILE] [--checkpoint NEW_FILE] [--stop-after N] [--timings on|off] "
+            "[--steady-method forward-euler|scalar-lusgs|block-lusgs]");
+    std::optional<lusgs::SteadyMethod> method;
+    std::vector<std::string_view> numerical;
+    for (Index i = 0; i < checkpoint.numerical.size(); i += 2)
+    {
+        const auto key{checkpoint.numerical.at(i)}, value{checkpoint.numerical.at(i + 1)};
+        if (key == "--steady-method")
+        {
+            if (method)
+                throw std::invalid_argument("Duplicate experimental steady method.");
+            method = lusgs::parse_steady_method(value);
+        }
+        else
+        {
+            numerical.push_back(key);
+            numerical.push_back(value);
+        }
+    }
+    const auto controls{parse_euler_steady_numerics(numerical)};
+    const bool uses_checkpoint{checkpoint.restart || checkpoint.seed || checkpoint.output ||
+                               checkpoint.stop_after != 0};
+    const bool scalar{method == lusgs::SteadyMethod::Scalar};
+    if (method && (controls.smoothing.method != EulerResidualSmoothing::None || (!scalar && uses_checkpoint)))
+        throw std::invalid_argument(
+            "All steady experiment methods require no IRS; only Scalar LU-SGS supports continuation.");
     const std::string_view domain{args[2]}, mesh_type{args[4]}, initialization{args[10]};
     if ((domain != "axis" && domain != "annulus") ||
         (mesh_type != "quad" && mesh_type != "tri" && mesh_type != "hybrid") ||
@@ -824,13 +851,16 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
         throw std::invalid_argument(
             "A checkpoint supplies the initial field; use the exact positional form without perturbation.");
     const bool axis{domain == "axis"};
-    const auto nx{parse_level(args[3])};
+    // Larger runs are restricted to the two methods in the stationary qualification.
+    const bool extended{method && method != lusgs::SteadyMethod::BlockCoupled};
+    const auto nx{parse_level(args[3], extended)};
     const auto mode{parse_euler_spatial_mode(args[5])};
     const double tolerance{parse_steady_number<double>(args[7])};
     const Index iterations{parse_steady_number<Index>(args[8])};
     const double wall{parse_steady_number<double>(args[9])};
-    if (iterations > 100000 || wall > 45.0)
-        throw std::invalid_argument("Stationary MMS limits: at most 100000 iterations and 45 s.");
+    if (iterations > 100000 || wall > (extended ? 600.0 : 45.0))
+        throw std::invalid_argument(extended ? "Stationary MMS limits: at most 100000 iterations and 600 s."
+                                             : "Stationary MMS limits: at most 100000 iterations and 45 s.");
     const EulerLocalSteadyOptions options{.cfl = parse_steady_number<double>(args[6]),
                                           .maximum_iterations = iterations,
                                           .check_interval = 25,
@@ -845,7 +875,9 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
                                           .limiter = controls.spatial.limiter,
                                           .positivity = controls.spatial.positivity,
                                           .flux = controls.spatial.flux,
-                                          .residual_smoothing = controls.smoothing};
+                                          .residual_smoothing = controls.smoothing,
+                                          .method = scalar ? EulerLocalSteadyMethod::ScalarLUSGS
+                                                           : EulerLocalSteadyMethod::ForwardEulerLocal};
     const auto setup{Clock::now()};
     auto fixture{make_axisymmetric_mms_case(nx, axis, parse_topology(mesh_type))};
     const auto built{build_mesh(std::move(fixture.mesh))};
@@ -858,7 +890,8 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
     const EulerLocalCheckpointConfiguration configuration{model, options, {}, ref.sources, "stationary Euler MMS"};
     double read_seconds{};
     bool had_observation{};
-    const auto make_solver = [&]() {
+    std::unique_ptr<lusgs::SteadyExperiment> experiment;
+    const auto make_solver = [&]() -> std::unique_ptr<AxisymmetricEulerSteadySolver> {
         const auto read_start{Clock::now()};
         if (checkpoint.restart)
         {
@@ -884,6 +917,12 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
                 u.total_energy_density *= 1 + .007 * s;
                 initial.set_state(cell, u);
             }
+        if (method && !uses_checkpoint)
+        {
+            experiment = std::make_unique<lusgs::SteadyExperiment>(mesh, initial, gas, fixture.boundaries, options,
+                                                                   ref.sources, *method);
+            return {};
+        }
         return std::make_unique<AxisymmetricEulerSteadySolver>(mesh, initial, gas, fixture.boundaries, options,
                                                                std::span<const Index>{}, ref.sources);
     };
@@ -905,7 +944,7 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
     const auto solver_setup{Clock::now()};
     const auto solver_owner{make_solver()};
     const auto solver_setup_seconds{seconds(solver_setup)};
-    auto &solver{*solver_owner};
+    auto &solver{experiment ? experiment->solver() : *solver_owner};
     std::cout.imbue(std::locale::classic());
     std::cout << std::scientific << std::setprecision(17);
     std::cout << "steady_case," << domain << ',' << nx << ',' << mesh_type << ',' << args[5] << ',' << options.cfl
@@ -989,6 +1028,17 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
     if (const auto smoothing_seconds{solver.residual_smoothing_seconds()})
         std::cout << "irs_cost," << *smoothing_seconds << '\n';
     std::cout << "steady_minima," << min_density << ',' << min_pressure << '\n';
+    if (experiment && method)
+    {
+        const auto profile{experiment->statistics()};
+        std::cout << "steady_experiment," << lusgs::steady_method_name(*method) << ',' << experiment->assemblies()
+                  << ',' << profile.failed_directions << ',' << profile.minimum_block_rcond << ','
+                  << profile.omitted_wall_blocks << ',' << experiment->memory_bytes() << '\n';
+        std::cout << "steady_implicit_cost," << profile.preparation_seconds << ',' << profile.factorization_seconds
+                  << ',' << profile.forward_seconds << ',' << profile.backward_seconds << ','
+                  << experiment->candidate_seconds() << '\n';
+    }
+
     if (checkpoint.output)
     {
         const auto write_start{Clock::now()};
@@ -996,8 +1046,37 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
         std::cout << "steady_checkpoint," << read_seconds << ',' << seconds(write_start) << ','
                   << std::filesystem::file_size(*checkpoint.output) << '\n';
     }
+    if (experiment && experiment->has_raw_residual())
+    {
+        const auto &residual{experiment->raw_residual()};
+        const auto volumes{solver.geometry().cell_volumes()};
+        std::array<long double, 4> magnitude{};
+        std::array<Index, 4> peaks{};
+        for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+        {
+            const auto local{components(residual.state(cell))};
+            for (Index k = 0; k < peaks.size(); ++k)
+            {
+                const long double value{std::abs(local.at(k)) / volumes[cell]};
+                if (value > magnitude.at(k))
+                {
+                    magnitude.at(k) = value;
+                    peaks.at(k) = cell;
+                }
+            }
+        }
+        for (Index k = 0; k < peaks.size(); ++k)
+        {
+            const auto cell{peaks.at(k)};
+            const auto [x, r]{mesh.cell_centers()[cell]};
+            std::cout << "steady_residual_peak," << equations.at(k) << ',' << cell << ',' << x << ',' << r << ','
+                      << magnitude.at(k) << '\n';
+        }
+    }
     if (d.status == EulerLocalSteadyStatus::NumericalFailure)
     {
+        if (experiment)
+            report_steady_mms(mesh, solver, ref, masks, nx);
         std::cerr << solver.failure_message() << '\n';
         return 2;
     }

@@ -68,6 +68,21 @@ std::string numerics_text(const EulerTransientCheckpointConfiguration &configura
     return out.str();
 }
 
+constexpr std::string_view legacy_local_kind{"LOCAL_STEADY"};
+constexpr std::string_view scalar_local_kind{"LOCAL_STEADY_SCALAR_LUSGS"};
+
+std::string_view local_kind(const EulerLocalSteadyMethod method)
+{
+    switch (method)
+    {
+    case EulerLocalSteadyMethod::ForwardEulerLocal:
+        return legacy_local_kind;
+    case EulerLocalSteadyMethod::ScalarLUSGS:
+        return scalar_local_kind;
+    }
+    throw std::invalid_argument("Euler checkpoint: unknown local pseudo-time method.");
+}
+
 std::string numerics_text(const EulerLocalCheckpointConfiguration &configuration)
 {
     auto out{text_stream()};
@@ -86,6 +101,8 @@ std::string numerics_text(const EulerLocalCheckpointConfiguration &configuration
     validate_euler_residual_smoothing(smoothing);
     if (smoothing.method == EulerResidualSmoothing::ImplicitJacobi)
         put(out, std::string_view{"IRS-Jacobi-1"}, smoothing.coefficient, smoothing.sweeps);
+    if (s.method == EulerLocalSteadyMethod::ScalarLUSGS)
+        put(out, std::string_view{"ScalarLUSGS-RusanovFrozen-1"});
     return out.str();
 }
 
@@ -447,16 +464,30 @@ void write_euler_checkpoint(const std::filesystem::path &path, const EulerLocalC
 {
     validate(configuration, snapshot);
     auto out{text_stream()};
-    header(out, "LOCAL_STEADY", model_text(configuration.model), numerics_text(configuration));
+    header(out, local_kind(configuration.solver.method), model_text(configuration.model), numerics_text(configuration));
     put_local_state(out, snapshot);
+    if (const auto &history = snapshot.scalar_lusgs)
+        put(out, history->assemblies, history->failed_directions, history->accepted_assembly_ready ? 1 : 0);
     publish(path, out.view(), replace(policy));
 }
 
 EulerLocalSteadyRestartState read_euler_checkpoint(const std::filesystem::path &path,
                                                    const EulerLocalCheckpointConfiguration &configuration)
 {
-    auto in{open_exact(path, configuration.model, "LOCAL_STEADY", numerics_text(configuration))};
+    const auto &options{configuration.solver};
+    auto in{open_exact(path, configuration.model, local_kind(options.method), numerics_text(configuration))};
     auto snapshot{get_local_state(in, configuration.model)};
+    snapshot.method = options.method;
+    if (options.method == EulerLocalSteadyMethod::ScalarLUSGS)
+    {
+        EulerScalarLuSgsContinuation history;
+        get(in, history.assemblies);
+        get(in, history.failed_directions);
+        history.accepted_assembly_ready = get_flag(in);
+        history.pseudo_time = {options.cfl, options.maximum_iterations, options.maximum_step_attempts,
+                               options.maximum_rejected_attempts};
+        snapshot.scalar_lusgs = history;
+    }
     expect_end(in);
     snapshot.residual_smoothing = configuration.solver.residual_smoothing;
     validate(configuration, snapshot);
@@ -544,7 +575,7 @@ ConservativeField read_euler_initial_field(const std::filesystem::path &path, co
         return seed_version_one(in, model, mesh);
 
     std::string kind;
-    if (!(in >> kind) || (kind != "LOCAL_STEADY" && kind != "TRANSIENT"))
+    if (!(in >> kind) || (kind != legacy_local_kind && kind != scalar_local_kind && kind != "TRANSIENT"))
         throw std::runtime_error("Euler checkpoint: unknown solver kind.");
     expect_block(in, model_text(model), "Euler checkpoint: incompatible mesh/EOS/BC identity.");
     in.ignore(block_length(in)); // This operation intentionally replaces the stored numerical choices.
