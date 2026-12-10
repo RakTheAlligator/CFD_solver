@@ -1,7 +1,7 @@
 #pragma once
 
-#include "EulerLimiterArguments.hpp"
 #include "EulerRpaExploratory.hpp"
+#include "EulerSteadyNumericalArguments.hpp"
 
 #include <charconv>
 #include <span>
@@ -19,7 +19,7 @@ struct EulerSteadyArguments
     double ambient_pressure{EulerRpaModel::ambient_pressure};
     bool ambient_pressure_supplied{};
     detail::EulerSpatialMode spatial_mode{detail::EulerSpatialMode::Constant};
-    EulerReconstructionArguments numerics{};
+    EulerSteadyNumericalArguments numerics{};
 };
 
 inline EulerSteadyArguments parse_euler_steady_arguments(const std::span<const std::string_view> arguments)
@@ -70,7 +70,7 @@ inline EulerSteadyArguments parse_euler_steady_arguments(const std::span<const s
     }
     if (result.ambient_pressure_supplied && (result.positional.size() < 3 || result.positional[2] != "rpa"))
         throw std::invalid_argument("--ambient-pressure is supported only for CASE=rpa.");
-    result.numerics = parse_euler_reconstruction(std::span<const std::string_view>{numerical_arguments});
+    result.numerics = parse_euler_steady_numerics(numerical_arguments);
     return result;
 }
 } // namespace cfd::verification

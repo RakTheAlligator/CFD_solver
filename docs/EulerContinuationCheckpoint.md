@@ -52,6 +52,22 @@ integrated units as the spatial residual.
   to create an extra output time changes the sequence of accepted steps.
   The optional ledger retains the historical limit of 256 output times.
 
+For local steady Euler, `ImplicitJacobi` is part of the numerical identity.
+An IRS continuation requires the original method, coefficient and sweep
+count. Changing any of them requires explicit `InitializeFrom`, which
+copies the accepted conservative field and starts a fresh monitor. The
+graph and work buffers are rebuilt from the ordered mesh and options. Each
+update starts its sweeps from the accepted state's raw residual, so the
+checkpoint carries no filter workspace or profiling history.
+
+For Scalar LU-SGS, exact continuation also retains the lifetime assembly
+attempt and failed-direction counts, and records whether the accepted raw
+assembly was available at the split. The new solver builds the implicit
+workspace from the ordered mesh, then reconstructs the accepted assembly
+on demand from the stored field. This rebuild contributes to measured
+profiling but does not increment the trajectory's saved assembly counter.
+A restored iteration reuses the saved monitor cadence.
+
 Profiling and the local wall-clock budget can change between segments.
 Wall time and profiling counters start afresh. A checkpoint of a terminal
 result, including a wall-limit stop, preserves that terminal result. Use
@@ -87,6 +103,27 @@ replay, including the extended-precision balance ledger. Serialized
 diagnostics are checked using the same restart constructors as in-memory
 snapshots; consequently exact I/O includes solver construction/validation
 work. Snapshots and file buffers are allocated on explicit I/O calls.
+
+An IRS `LOCAL_STEADY` v2 file appends the tag `IRS-Jacobi-1`, coefficient
+and sweep count to its length-delimited numerical block. The physical
+block and state payload retain their layouts. Older software rejects
+IRS files for exact continuation through the existing byte-for-byte
+identity check. The `None` representation stays identical to the
+historical v2 representation, and historical stationary files retain
+their unfiltered meaning. A selected `ImplicitJacobi` with zero
+coefficient retains its explicit method identity. v1 and transient v2
+representations are unaffected by the steady extension. See
+[residual smoothing](EulerResidualSmoothing.md) for the numerical contract.
+
+A Scalar LU-SGS v2 file uses kind `LOCAL_STEADY_SCALAR_LUSGS`,
+the numerical identifier `ScalarLUSGS-RusanovFrozen-1` and an additional
+continuation record after the stationary payload. Previous readers reject
+the kind explicitly. A current exact reader requires the method, the
+pseudo-CFL and the iteration and retry limits to match. The plain
+`LOCAL_STEADY` kind and the IRS extension retain their previous bytes.
+To switch methods in either direction, use `InitializeFrom` with the same
+ordered mesh, equation of state and boundary definitions. See the
+[Scalar LU-SGS integration](AxisymmetricEulerScalarLuSgsIntegration.md).
 
 A writer closes and checks the staged file on the destination filesystem
 before publication. The default `NewFile` policy preserves any existing

@@ -1,17 +1,31 @@
 #pragma once
 
+#include "cfd/compressible/EulerLocalSteadyMethod.hpp"
 #include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
+#include "cfd/compressible/detail/EulerImplicitResidualSmoothing.hpp"
 #include "cfd/compressible/detail/EulerLocalSteadyMonitor.hpp"
 
+#include <memory>
 #include <optional>
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <string>
 
 namespace cfd
 {
+
+namespace detail
+{
+class EulerScalarLuSgs;
+}
+
+namespace verification::lusgs
+{
+class SteadyExperiment;
+}
 
 struct EulerLocalSteadyOptions
 {
@@ -40,6 +54,8 @@ struct EulerLocalSteadyOptions
     EulerReconstructionLimiterOptions limiter{};
     EulerPositivity positivity{EulerPositivity::None};
     EulerFluxOptions flux{}; ///< Rusanov with no HLLC fallback is the only supported steady flux.
+    EulerResidualSmoothingOptions residual_smoothing{};
+    EulerLocalSteadyMethod method{EulerLocalSteadyMethod::ForwardEulerLocal};
 };
 
 enum class EulerLocalSteadyStatus : std::uint8_t
@@ -111,9 +127,13 @@ struct EulerLocalSteadyRestartState
     std::vector<EulerRegionResidual> regions;
     std::string failure_message;
     Index additional_source_count{};
+    EulerResidualSmoothingOptions residual_smoothing{};
+    EulerLocalSteadyMethod method{EulerLocalSteadyMethod::ForwardEulerLocal};
+    std::optional<EulerScalarLuSgsContinuation> scalar_lusgs{};
 };
 
-/// Explicit local pseudo-time / Jacobi iteration of the existing Euler FV residual.
+/// Local pseudo-time iteration of the existing Euler FV residual.
+/// ForwardEulerLocal is the default. ScalarLUSGS is an experimental direction.
 /// Select this type for steady solves; AxisymmetricEulerSolver remains physical/global.
 /// No physical time, temporal ledger, or transient checkpoint/restart is exposed.
 /// Mesh must outlive the solver and remain unmoved. An initial accepted field is
@@ -151,7 +171,7 @@ class AxisymmetricEulerSteadySolver
     AxisymmetricEulerSteadySolver &operator=(const AxisymmetricEulerSteadySolver &) = delete;
     AxisymmetricEulerSteadySolver(AxisymmetricEulerSteadySolver &&) = delete;
     AxisymmetricEulerSteadySolver &operator=(AxisymmetricEulerSteadySolver &&) = delete;
-    ~AxisymmetricEulerSteadySolver() = default;
+    ~AxisymmetricEulerSteadySolver();
 
     [[nodiscard]] const ConservativeField &state() const noexcept
     {
@@ -185,6 +205,19 @@ class AxisymmetricEulerSteadySolver
         return timings_;
     }
 
+    /// Time spent filtering the update direction in this process, when applicable and measured.
+    [[nodiscard]] std::optional<double> residual_smoothing_seconds() const noexcept
+    {
+        if (smoothing_ && options_.collect_timings)
+            return residual_smoothing_seconds_;
+        return std::nullopt;
+    }
+
+    /// Timings and allocated memory are local to this process. Counters survive exact continuation.
+    [[nodiscard]] std::optional<EulerScalarLuSgsTimings> scalar_lusgs_timings() const noexcept;
+    [[nodiscard]] std::optional<EulerScalarLuSgsContinuation> scalar_lusgs_history() const noexcept;
+    [[nodiscard]] Index scalar_lusgs_workspace_bytes() const noexcept;
+
     [[nodiscard]] const std::string &failure_message() const noexcept
     {
         return failure_;
@@ -208,12 +241,21 @@ class AxisymmetricEulerSteadySolver
     const EulerLocalSteadyResult &solve();
 
   private:
+    friend class verification::lusgs::SteadyExperiment;
+    using ExperimentalDirection = std::function<void(const ConservativeField &, const detail::EulerSpatialAssembly &,
+                                                     std::span<const double>, std::span<std::array<double, 4>>)>;
+    AxisymmetricEulerSteadySolver(BorrowedMesh mesh, const ConservativeField &initial, CaloricallyPerfectGas gas,
+                                  EulerBoundaryConditions conditions, EulerLocalSteadyOptions options,
+                                  std::span<const Index> cell_regions,
+                                  std::span<const EulerIntegralQuantities> additional_cell_sources,
+                                  std::optional<ExperimentalDirection> experimental_direction, double maximum_cfl);
+
     void prepare_spatial_residual();
     void observe_current();
     void update_candidate();
     bool candidate_boundaries_compatible(const ConservativeField &candidate, double alpha);
     bool candidate_assembly_compatible(const ConservativeField &candidate, double alpha);
-    void assemble(const ConservativeField &field, bool alternate);
+    void assemble(const ConservativeField &field, bool alternate, bool count_toward_history = true);
     [[nodiscard]] const detail::EulerSpatialAssembly &accepted_assembly() const;
     bool wall_limit();
     void fail(const std::runtime_error &error);
@@ -223,6 +265,17 @@ class AxisymmetricEulerSteadySolver
     bool spatial_residual_ready_{};
     bool accepted_in_alternate_assembly_{};
     std::optional<detail::EulerSpatialAssembly> alternate_assembly_;
+    std::optional<detail::EulerImplicitResidualSmoothing> smoothing_;
+    double residual_smoothing_seconds_{};
+    // An empty callable selects native Euler with the same full candidate assembly as LU-SGS.
+    std::optional<ExperimentalDirection> experimental_direction_;
+    std::unique_ptr<detail::EulerScalarLuSgs> scalar_lusgs_;
+    Index scalar_failed_directions_{};
+    bool rebuild_accepted_assembly_{};
+    std::vector<std::array<double, 4>> implicit_increment_;
+    std::vector<double> proposed_steps_;
+    Index measured_assemblies_{};
+    double candidate_seconds_{};
     AxisymmetricEulerTimings timings_;
     EulerLocalSteadyOptions options_;
     ConservativeField previous_;

@@ -199,6 +199,11 @@ class AxisymmetricEulerSpatialOperator
         return geometry_;
     }
 
+    [[nodiscard]] const EulerBoundaryConditions &boundaries() const noexcept
+    {
+        return boundary_conditions_;
+    }
+
     [[nodiscard]] const CaloricallyPerfectGas &gas() const noexcept
     {
         return gas_;

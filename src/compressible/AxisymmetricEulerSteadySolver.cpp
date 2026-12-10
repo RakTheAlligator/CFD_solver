@@ -1,5 +1,6 @@
 #include "cfd/compressible/AxisymmetricEulerSteadySolver.hpp"
 #include "cfd/compressible/EulerCharacteristicBoundaryFlux.hpp"
+#include "cfd/compressible/detail/EulerScalarLuSgs.hpp"
 #include "cfd/mesh/Mesh.hpp"
 
 #include <algorithm>
@@ -20,15 +21,16 @@ double checked(const long double value)
     return static_cast<double>(value);
 }
 
-void validate(const EulerLocalSteadyOptions &o)
+void validate(const EulerLocalSteadyOptions &o, const double maximum_cfl)
 {
+    validate_euler_residual_smoothing(o.residual_smoothing);
     for (const double value :
          {o.maximum_wall_seconds, o.reference_density, o.reference_velocity, o.reference_length, o.residual_tolerance,
           o.field_change_tolerance, o.flow_change_tolerance, o.balance_tolerance})
         if (!std::isfinite(value) || !(value > 0.0))
             throw std::invalid_argument(
                 "Euler local steady scales, tolerances and wall limit must be finite positive.");
-    if (!std::isfinite(o.cfl) || !(o.cfl > 0.0 && o.cfl <= 1.0) || !std::isfinite(o.residual_reduction) ||
+    if (!std::isfinite(o.cfl) || !(o.cfl > 0.0 && o.cfl <= maximum_cfl) || !std::isfinite(o.residual_reduction) ||
         !(o.residual_reduction > 0.0 && o.residual_reduction <= 1.0) || !std::isfinite(o.minimum_residual_progress) ||
         !(o.minimum_residual_progress > 0.0 && o.minimum_residual_progress < 1.0) ||
         !std::isfinite(o.maximum_residual_growth) || !(o.maximum_residual_growth > 1.0))
@@ -49,6 +51,11 @@ bool nonnegative(const std::span<const double> values)
     return std::ranges::all_of(values, [](const double q) { return std::isfinite(q) && q >= 0; });
 }
 
+EulerLocalSteadyPseudoTimeIdentity pseudo_time_identity(const EulerLocalSteadyOptions &options)
+{
+    return {options.cfl, options.maximum_iterations, options.maximum_step_attempts, options.maximum_rejected_attempts};
+}
+
 detail::EulerSpatialMode steady_spatial_mode(const EulerLocalSteadyOptions &options)
 {
     using Mode = detail::EulerSpatialMode;
@@ -61,6 +68,32 @@ detail::EulerSpatialMode steady_spatial_mode(const EulerLocalSteadyOptions &opti
     return options.spatial_mode;
 }
 } // namespace
+
+double maximum_local_steady_cfl(const EulerLocalSteadyMethod method)
+{
+    switch (method)
+    {
+    case EulerLocalSteadyMethod::ForwardEulerLocal:
+        return 1.0;
+    case EulerLocalSteadyMethod::ScalarLUSGS:
+        return 64.0;
+    }
+    throw std::invalid_argument("Unknown Euler local steady method.");
+}
+
+const char *to_string(const EulerLocalSteadyMethod method) noexcept
+{
+    switch (method)
+    {
+    case EulerLocalSteadyMethod::ForwardEulerLocal:
+        return "ForwardEulerLocal";
+    case EulerLocalSteadyMethod::ScalarLUSGS:
+        return "ScalarLUSGS";
+    }
+    return "UNKNOWN";
+}
+
+AxisymmetricEulerSteadySolver::~AxisymmetricEulerSteadySolver() = default;
 
 const char *to_string(const EulerLocalSteadyStatus status) noexcept
 {
@@ -108,14 +141,42 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(BorrowedMesh mesh_r
                                                              EulerLocalSteadyOptions options,
                                                              const std::span<const Index> cell_regions,
                                                              const std::span<const EulerIntegralQuantities> sources)
+    : AxisymmetricEulerSteadySolver(mesh_ref, initial, gas, std::move(conditions), options, cell_regions, sources, {},
+                                    maximum_local_steady_cfl(options.method))
+{
+}
+
+AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
+    BorrowedMesh mesh_ref, const ConservativeField &initial, CaloricallyPerfectGas gas,
+    EulerBoundaryConditions conditions, EulerLocalSteadyOptions options, const std::span<const Index> cell_regions,
+    const std::span<const EulerIntegralQuantities> sources, std::optional<ExperimentalDirection> experimental_direction,
+    const double maximum_cfl)
     : spatial_(mesh_ref, gas, std::move(conditions), steady_spatial_mode(options), EulerStencilExtent::Automatic,
                options.limiter, options.positivity, options.flux),
-      states_{ConservativeField{initial}, ConservativeField{mesh_ref.get().cell_count()}}, options_(options),
-      previous_(initial), local_steps_(mesh_ref.get().cell_count()), region_index_(mesh_ref.get().cell_count())
+      states_{ConservativeField{initial}, ConservativeField{mesh_ref.get().cell_count()}},
+      experimental_direction_(std::move(experimental_direction)), options_(options), previous_(initial),
+      local_steps_(mesh_ref.get().cell_count()), region_index_(mesh_ref.get().cell_count())
 {
     const Mesh &mesh{mesh_ref.get()};
-    validate(options_);
-    if (options_.spatial_mode == detail::EulerSpatialMode::Constant)
+    validate(options_, maximum_cfl);
+    const auto &smoothing{options_.residual_smoothing};
+    const bool scalar{options_.method == EulerLocalSteadyMethod::ScalarLUSGS};
+    if (scalar && experimental_direction_)
+        throw std::invalid_argument("ScalarLUSGS cannot be combined with a verification direction.");
+    if ((scalar || experimental_direction_) && smoothing.method != EulerResidualSmoothing::None)
+        throw std::invalid_argument("ScalarLUSGS and verification updates cannot use residual smoothing.");
+    if (scalar)
+        scalar_lusgs_ = std::make_unique<detail::EulerScalarLuSgs>(geometry(), spatial_.boundaries(), gas,
+                                                                   options_.collect_timings);
+    if (scalar || experimental_direction_)
+    {
+        if (scalar || *experimental_direction_)
+            implicit_increment_.resize(mesh.cell_count());
+        proposed_steps_.resize(mesh.cell_count());
+    }
+    if (smoothing.method == EulerResidualSmoothing::ImplicitJacobi && smoothing.coefficient != 0.0)
+        smoothing_.emplace(mesh, geometry().cell_volumes(), smoothing);
+    if (options_.spatial_mode == detail::EulerSpatialMode::Constant && !experimental_direction_ && !scalar_lusgs_)
     {
         for (Index face = 0; face < mesh.face_count(); ++face)
             if (mesh.face_adjacencies()[face].is_boundary() && spatial_.face_areas()[face] > 0.0)
@@ -179,9 +240,19 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(BorrowedMesh mesh_r
 
 EulerLocalSteadyRestartState AxisymmetricEulerSteadySolver::restart_state() const
 {
-    return {
-        ConservativeField{state()},     previous_, result_, monitor_.restart_state(), local_steps_, regions_, failure_,
-        additional_cell_sources_.size()};
+    if (experimental_direction_)
+        throw std::logic_error("Experimental steady updates do not support exact continuation.");
+    return {ConservativeField{state()},
+            previous_,
+            result_,
+            monitor_.restart_state(),
+            local_steps_,
+            regions_,
+            failure_,
+            additional_cell_sources_.size(),
+            options_.residual_smoothing,
+            options_.method,
+            scalar_lusgs_history()};
 }
 
 AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
@@ -191,6 +262,12 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     : AxisymmetricEulerSteadySolver(mesh, restart.conservative, gas, std::move(conditions), options, cell_regions,
                                     additional_cell_sources)
 {
+    if (options_.method != restart.method || static_cast<bool>(scalar_lusgs_) != restart.scalar_lusgs.has_value())
+        throw std::invalid_argument("Local Euler restart has an incompatible pseudo-time method.");
+    const auto &smoothing{options_.residual_smoothing};
+    if (smoothing.method != restart.residual_smoothing.method ||
+        (smoothing.method != EulerResidualSmoothing::None && smoothing != restart.residual_smoothing))
+        throw std::invalid_argument("Local Euler restart has incompatible residual smoothing options.");
     const auto &d{restart.diagnostics};
     if (restart.previous_observation.size() != state().size() || restart.local_steps.size() != state().size() ||
         restart.regions.size() != regions_.size() || restart.additional_source_count != additional_cell_sources.size())
@@ -248,6 +325,42 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     local_steps_ = restart.local_steps;
     regions_ = restart.regions;
     failure_ = restart.failure_message;
+    if (const auto &saved{restart.scalar_lusgs}; saved)
+    {
+        if (saved->pseudo_time != pseudo_time_identity(options_) || saved->assemblies < d.iteration ||
+            (saved->accepted_assembly_ready && saved->assemblies == 0) ||
+            (d.iteration != 0 && !saved->accepted_assembly_ready) || saved->failed_directions > 1 ||
+            (saved->failed_directions != 0 && d.status != EulerLocalSteadyStatus::NumericalFailure))
+            throw std::invalid_argument(
+                "Local Euler restart has incompatible ScalarLUSGS history or pseudo-time settings.");
+        measured_assemblies_ = saved->assemblies;
+        scalar_failed_directions_ = saved->failed_directions;
+        rebuild_accepted_assembly_ = saved->accepted_assembly_ready;
+    }
+}
+
+std::optional<EulerScalarLuSgsTimings> AxisymmetricEulerSteadySolver::scalar_lusgs_timings() const noexcept
+{
+    if (scalar_lusgs_ && options_.collect_timings)
+        return scalar_lusgs_->timings();
+    return std::nullopt;
+}
+
+std::optional<EulerScalarLuSgsContinuation> AxisymmetricEulerSteadySolver::scalar_lusgs_history() const noexcept
+{
+    if (!scalar_lusgs_)
+        return std::nullopt;
+    return EulerScalarLuSgsContinuation{measured_assemblies_, scalar_failed_directions_,
+                                        spatial_residual_ready_ || rebuild_accepted_assembly_,
+                                        pseudo_time_identity(options_)};
+}
+
+Index AxisymmetricEulerSteadySolver::scalar_lusgs_workspace_bytes() const noexcept
+{
+    if (!scalar_lusgs_)
+        return 0;
+    return scalar_lusgs_->memory_bytes() + implicit_increment_.capacity() * sizeof(implicit_increment_[0]) +
+           proposed_steps_.capacity() * sizeof(double);
 }
 
 bool AxisymmetricEulerSteadySolver::wall_limit()
@@ -302,13 +415,19 @@ void AxisymmetricEulerSteadySolver::prepare_spatial_residual()
     static_cast<void>(spatial_.mesh());
     if (!spatial_residual_ready_)
     {
-        assemble(state(), accepted_in_alternate_assembly_);
+        // The reconstructed cache belongs to setup. From this point the counters
+        // continue at the saved trajectory's value.
+        assemble(state(), accepted_in_alternate_assembly_, !rebuild_accepted_assembly_);
+        rebuild_accepted_assembly_ = false;
         spatial_residual_ready_ = true;
     }
 }
 
-void AxisymmetricEulerSteadySolver::assemble(const ConservativeField &field, const bool alternate)
+void AxisymmetricEulerSteadySolver::assemble(const ConservativeField &field, const bool alternate,
+                                             const bool count_toward_history)
 {
+    if (count_toward_history && (experimental_direction_ || scalar_lusgs_))
+        ++measured_assemblies_;
     const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
     auto *boundary{options_.collect_timings ? &timings_.boundary_flux_seconds : nullptr};
     auto *reconstruction{options_.collect_timings ? &timings_.reconstruction_seconds : nullptr};
@@ -468,28 +587,49 @@ bool AxisymmetricEulerSteadySolver::candidate_assembly_compatible(const Conserva
 void AxisymmetricEulerSteadySolver::update_candidate()
 {
     const auto &assembly{accepted_assembly()};
+    auto &steps{(experimental_direction_ || scalar_lusgs_) ? proposed_steps_ : local_steps_};
     for (Index cell = 0; cell < state().size(); ++cell)
     {
         const double volume{geometry().cell_volumes()[cell]}, wave{assembly.wave_sums()[cell]};
         if (!std::isfinite(volume) || !(volume > 0) || !std::isfinite(wave) || !(wave > 0))
             throw std::runtime_error("Euler local steady requires positive finite cell volume and spectral sum.");
-        local_steps_[cell] = checked(static_cast<long double>(options_.cfl) * volume / wave);
-        if (!(local_steps_[cell] > 0))
+        steps[cell] = checked(static_cast<long double>(options_.cfl) * volume / wave);
+        if (!(steps[cell] > 0))
             throw std::runtime_error("Euler local steady pseudo-step underflows to zero.");
     }
-    auto &candidate{states_.at(1 - current_)};
-    double alpha{1.0};
-    for (Index attempt = 0; attempt < options_.maximum_step_attempts; ++attempt)
+    if (smoothing_)
     {
-        result_.failure = EulerLocalSteadyFailure::None;
-        bool admissible{true};
+        const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
+        smoothing_->compute(assembly.residual());
+        if (options_.collect_timings)
+            residual_smoothing_seconds_ += std::chrono::duration<double>(Clock::now() - start).count();
+    }
+    const bool verification_update{experimental_direction_ && *experimental_direction_};
+    const bool implicit_update{scalar_lusgs_ || verification_update};
+    if (scalar_lusgs_)
+    {
+        try
+        {
+            scalar_lusgs_->compute(state(), assembly.residual(), steps, implicit_increment_);
+        }
+        catch (const std::runtime_error &)
+        {
+            ++scalar_failed_directions_;
+            throw;
+        }
+    }
+    else if (verification_update)
+        experimental_direction_.value()(state(), assembly, steps, implicit_increment_);
+    auto &candidate{states_.at(1 - current_)};
+    const auto form_candidate = [&](const double alpha, const auto &direction) {
         for (Index cell = 0; cell < state().size(); ++cell)
         {
-            const auto u{components(state().state(cell))}, r{components(assembly.residual().state(cell))};
-            const double dt{checked(static_cast<long double>(alpha) * local_steps_[cell])};
+            const auto u{components(state().state(cell))}, r{direction(cell)};
+            const double dt{checked(static_cast<long double>(alpha) * steps[cell])};
             if (!(dt > 0))
                 throw std::runtime_error("Euler local steady effective pseudo-step underflows to zero.");
-            const long double scale{static_cast<long double>(dt) / geometry().cell_volumes()[cell]};
+            const long double scale{implicit_update ? static_cast<long double>(alpha)
+                                                    : static_cast<long double>(dt) / geometry().cell_volumes()[cell]};
             try
             {
                 const ConservativeState value{checked(u[0] + scale * r[0]), checked(u[1] + scale * r[1]),
@@ -505,27 +645,47 @@ void AxisymmetricEulerSteadySolver::update_candidate()
                         << ", dtau=" << dt << ": " << error.what();
                 failure_ = message.str();
                 result_.failure = EulerLocalSteadyFailure::CandidateMean;
-                admissible = false;
-                break;
+                return false;
             }
         }
-        const bool reconstructed{alternate_assembly_.has_value()};
-        if (admissible && (reconstructed ? candidate_assembly_compatible(candidate, alpha)
-                                         : candidate_boundaries_compatible(candidate, alpha)))
+        return true;
+    };
+    const bool profile_candidates{(experimental_direction_ || scalar_lusgs_) && options_.collect_timings};
+    double alpha{1.0};
+    for (Index attempt = 0; attempt < options_.maximum_step_attempts; ++attempt)
+    {
+        const auto candidate_start{profile_candidates ? Clock::now() : Clock::time_point{}};
+        const double assembly_before{timings_.assembly_seconds};
+        const auto record_candidate_seconds = [&] {
+            if (profile_candidates)
+                candidate_seconds_ +=
+                    std::max(0.0, std::chrono::duration<double>(Clock::now() - candidate_start).count() -
+                                      (timings_.assembly_seconds - assembly_before));
+        };
+        result_.failure = EulerLocalSteadyFailure::None;
+        const bool admissible{
+            implicit_update ? form_candidate(alpha, [&](const Index cell) { return implicit_increment_[cell]; })
+            : smoothing_
+                ? form_candidate(alpha, [&](const Index cell) { return smoothing_->integrated(cell); })
+                : form_candidate(alpha, [&](const Index cell) { return components(assembly.residual().state(cell)); })};
+        const bool full_candidate_assembly{alternate_assembly_.has_value()};
+        if (admissible && (full_candidate_assembly ? candidate_assembly_compatible(candidate, alpha)
+                                                   : candidate_boundaries_compatible(candidate, alpha)))
         {
             const auto summary{spatial_.summarize(candidate)};
             result_.positivity.accumulate(assembly.positivity());
             current_ = 1 - current_;
-            spatial_residual_ready_ = reconstructed;
-            if (reconstructed)
+            spatial_residual_ready_ = full_candidate_assembly;
+            if (full_candidate_assembly)
                 accepted_in_alternate_assembly_ = !accepted_in_alternate_assembly_;
             ++result_.iteration;
             result_.step_scale = alpha;
             result_.minimum_local_step = std::numeric_limits<double>::infinity();
             result_.maximum_local_step = 0;
-            for (auto &dt : local_steps_)
+            for (Index cell = 0; cell < steps.size(); ++cell)
             {
-                dt = checked(static_cast<long double>(alpha) * dt);
+                const double dt{checked(static_cast<long double>(alpha) * steps[cell])};
+                local_steps_[cell] = dt;
                 result_.minimum_local_step = std::min(result_.minimum_local_step, dt);
                 result_.maximum_local_step = std::max(result_.maximum_local_step, dt);
             }
@@ -533,8 +693,10 @@ void AxisymmetricEulerSteadySolver::update_candidate()
             result_.minimum_density = summary.minimum_density;
             result_.minimum_pressure = summary.minimum_pressure;
             failure_.clear();
+            record_candidate_seconds();
             return;
         }
+        record_candidate_seconds();
         ++result_.rejected_attempts;
         if (result_.rejected_attempts >= options_.maximum_rejected_attempts)
             throw std::runtime_error("Euler local steady rejection limit. " + failure_);

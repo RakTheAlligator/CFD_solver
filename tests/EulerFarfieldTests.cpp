@@ -166,6 +166,28 @@ void test_shocks_sonic_fans_and_orientation()
     require_near(fan.normal_mach, 1.0, tolerance, "Sonic fan not sampled at zero wave speed.");
 }
 
+void test_side_pressure_transitions()
+{
+    // Prescribe the normal velocity jump from the right rarefaction so that
+    // the star pressure is the left pressure and the contact moves outward.
+    constexpr double left_pressure{1.0}, right_pressure{2.0}, contact_speed{0.2};
+    const double exponent{(gas.gamma() - 1.0) / (2.0 * gas.gamma())};
+    const double right_wave{2.0 * std::sqrt(gas.gamma() * right_pressure) / (gas.gamma() - 1.0) *
+                            (std::pow(left_pressure / right_pressure, exponent) - 1.0)};
+    const double velocity{contact_speed - right_wave};
+    for (const double right_velocity :
+         {std::nextafter(velocity, 0.0), velocity, std::nextafter(velocity, 2.0 * velocity)})
+    {
+        const auto result{evaluate({1, contact_speed, .1, left_pressure}, {1, right_velocity, -.2, right_pressure})};
+        require_flux(result, {1, contact_speed, .1, left_pressure}, {1, 0});
+        require(result.regime == Regime::SubsonicOutflow, "Wave switch changed the sampled regime.");
+    }
+
+    const double adjacent{std::nextafter(left_pressure, right_pressure)};
+    const auto near_contact{evaluate({1, contact_speed, .1, left_pressure}, {3, contact_speed, -.2, adjacent})};
+    require_flux(near_contact, {1, contact_speed, .1, left_pressure}, {1, 0});
+}
+
 void test_invalid_and_near_vacuum_states()
 {
     const auto valid{gas.to_conservative({1.0, 0.0, 0.0, 1.0})};
@@ -185,6 +207,20 @@ void test_invalid_and_near_vacuum_states()
     require_throws<std::runtime_error>([&] { (void)evaluate({1, -6, 0, 1}, {1, 6, 0, 1}); }, "Vacuum must fail.");
     const auto rarefied{evaluate({1, -5, 0, 1}, {1, 5, 0, 1})};
     require(gas.evaluate(rarefied.boundary_state).primitive.pressure > 0.0, "Positive expansion was clipped.");
+
+    // For two symmetric rarefactions the left acoustic invariant determines
+    // the star sound speed directly. The contact is at the sampling point.
+    const double separation{2.0 * std::sqrt(gas.gamma()) / (gas.gamma() - 1.0) * (1.0 - 1.0e-6)};
+    const auto left{gas.evaluate(gas.to_conservative({1, -separation, 0, 1}))};
+    const long double gamma{gas.gamma()}, sound{left.thermodynamics.sound_speed};
+    const long double ratio{1.0L + (gamma - 1.0L) * left.primitive.velocity_x / (2.0L * sound)};
+    const auto expanded{evaluate({1, -separation, 0, 1}, {1, separation, 0, 1})};
+    const auto trace{gas.evaluate(expanded.boundary_state).primitive};
+    const double density_ratio{static_cast<double>(std::pow(ratio, 2.0L / (gamma - 1.0L)))};
+    const double pressure_ratio{static_cast<double>(std::pow(ratio, 2.0L * gamma / (gamma - 1.0L)))};
+    require_near(trace.density / (left.primitive.density * density_ratio), 1.0, 5.0e-9, "Near-vacuum star density.");
+    require_near(trace.pressure / (left.primitive.pressure * pressure_ratio), 1.0, 5.0e-9,
+                 "Near-vacuum star pressure.");
     require_throws<std::runtime_error>(
         [&] { (void)cfd::compute_euler_farfield_boundary_flux({}, {1, 0}, BC::farfield({1, 0, 0, 1}), gas); },
         "Invalid interior.");
@@ -263,6 +299,7 @@ int main()
     failures +=
         cfd::test::run_test("invariants/entropy/backflow", test_acoustic_invariants_entropy_tangent_and_backflow);
     failures += cfd::test::run_test("shocks/sonic transitions/orientation", test_shocks_sonic_fans_and_orientation);
+    failures += cfd::test::run_test("side pressure transitions", test_side_pressure_transitions);
     failures += cfd::test::run_test("invalid/vacuum states", test_invalid_and_near_vacuum_states);
     failures += cfd::test::run_test("uniform solver/mixed group", test_solver_uniform_preservation_and_mixed_group);
     return cfd::test::finish_tests(failures, "Euler farfield");

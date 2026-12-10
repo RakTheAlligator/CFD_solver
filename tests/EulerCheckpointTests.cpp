@@ -385,7 +385,8 @@ void compare_local(const cfd::AxisymmetricEulerSteadySolver &a, const cfd::Axisy
     equal_fields(left.previous_observation, right.previous_observation);
     require(left.diagnostics == right.diagnostics && left.monitor == right.monitor &&
                 left.local_steps == right.local_steps && left.regions == right.regions &&
-                left.failure_message == right.failure_message,
+                left.failure_message == right.failure_message && left.residual_smoothing == right.residual_smoothing &&
+                left.method == right.method && left.scalar_lusgs == right.scalar_lusgs,
             "The complete accepted and observed local histories must match.");
 }
 
@@ -487,6 +488,183 @@ void test_local_resume()
     }
     require(resumed.diagnostics().status == EulerLocalSteadyStatus::Stagnated && resumed.diagnostics().iteration == 6,
             "The restored residual references must select the same stagnant iteration.");
+}
+
+std::string read_bytes(const std::filesystem::path &path)
+{
+    std::ifstream in{path, std::ios::binary};
+    return {std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+}
+
+void test_local_scalar_lusgs_resume()
+{
+    using namespace cfd;
+    Directory directory;
+    const auto built{build_mesh(verification::make_euler_tube(4, 4))};
+    const CaloricallyPerfectGas gas{1.4, 1};
+    const auto bc{verification::euler_tube_conditions()};
+    const EulerCheckpointModel model{built.mesh, gas, bc};
+    ConservativeField field{built.mesh.cell_count(), gas.to_conservative({1, .3, 0, 1})};
+    field.density().front() = 1.05;
+    const EulerLocalSteadyOptions options{.cfl = 2,
+                                          .maximum_iterations = 12,
+                                          .check_interval = 3,
+                                          .minimum_iterations = 12,
+                                          .spatial_mode = EulerSpatialDiscretization::PolynomialParity,
+                                          .positivity = EulerPositivity::ConservativeContraction,
+                                          .method = EulerLocalSteadyMethod::ScalarLUSGS};
+    const EulerLocalCheckpointConfiguration configuration{model, options};
+    AxisymmetricEulerSteadySolver continuous{built.mesh, field, gas, bc, options};
+    const auto virgin_path{directory.path / "virgin.chk"};
+    write_euler_checkpoint(virgin_path, configuration, continuous.restart_state());
+    const AxisymmetricEulerSteadySolver virgin{built.mesh, read_euler_checkpoint(virgin_path, configuration), gas, bc,
+                                               options};
+    compare_local(continuous, virgin);
+    for (Index step = 0; step < 5; ++step)
+        continuous.iterate();
+    const auto snapshot{continuous.restart_state()};
+    require(snapshot.diagnostics.iteration == 5 && snapshot.diagnostics.observation_iteration == 3 &&
+                snapshot.scalar_lusgs && snapshot.scalar_lusgs->assemblies == 6 &&
+                snapshot.scalar_lusgs->accepted_assembly_ready,
+            "Scalar continuation saves the accepted assembly identity between monitor observations.");
+    const auto path{directory.path / "scalar.chk"};
+    write_euler_checkpoint(path, configuration, snapshot);
+    const auto bytes{read_bytes(path)};
+    require(bytes.starts_with("CFD_EULER_CHECKPOINT 2\nLOCAL_STEADY_SCALAR_LUSGS\n") &&
+                bytes.find("ScalarLUSGS-RusanovFrozen-1") != std::string::npos,
+            "Scalar continuation uses a distinct kind and frozen Jacobian identity.");
+    AxisymmetricEulerSteadySolver resumed{built.mesh, read_euler_checkpoint(path, configuration), gas, bc, options};
+    compare_local(continuous, resumed);
+    while (continuous.diagnostics().status == EulerLocalSteadyStatus::Running)
+    {
+        continuous.iterate();
+        resumed.iterate();
+        compare_local(continuous, resumed);
+    }
+    require(resumed.diagnostics().iteration == options.maximum_iterations, "Both trajectories reach the same limit.");
+    const auto full_path{directory.path / "full.chk"}, resumed_path{directory.path / "resumed.chk"};
+    write_euler_checkpoint(full_path, configuration, continuous.restart_state());
+    write_euler_checkpoint(resumed_path, configuration, resumed.restart_state());
+    require(read_bytes(full_path) == read_bytes(resumed_path), "Split and uninterrupted checkpoint bytes must match.");
+
+    auto incompatible{configuration};
+    incompatible.solver.cfl = 4;
+    require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(path, incompatible); },
+                                                    "incompatible numerical", "Scalar CFL is part of exact restart.");
+    require_throws_with_message<std::invalid_argument>(
+        [&] { (void)AxisymmetricEulerSteadySolver{built.mesh, snapshot, gas, bc, incompatible.solver}; },
+        "pseudo-time settings", "In-memory scalar continuation also protects the CFL.");
+    incompatible = configuration;
+    incompatible.solver.maximum_step_attempts += 1;
+    require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(path, incompatible); },
+                                                    "incompatible numerical", "Scalar retry limits are fixed.");
+    auto invalid_history{snapshot};
+    invalid_history.scalar_lusgs =
+        EulerScalarLuSgsContinuation{.assemblies = 6,
+                                     .pseudo_time = {options.cfl, options.maximum_iterations,
+                                                     options.maximum_step_attempts, options.maximum_rejected_attempts}};
+    require_throws_with_message<std::invalid_argument>(
+        [&] { (void)AxisymmetricEulerSteadySolver{built.mesh, invalid_history, gas, bc, options}; },
+        "incompatible ScalarLUSGS history", "An accepted scalar update requires logical cache availability.");
+
+    auto explicit_configuration{configuration};
+    explicit_configuration.solver.cfl = .5;
+    explicit_configuration.solver.method = EulerLocalSteadyMethod::ForwardEulerLocal;
+    AxisymmetricEulerSteadySolver explicit_solver{built.mesh, field, gas, bc, explicit_configuration.solver};
+    explicit_solver.iterate();
+    const auto explicit_path{directory.path / "explicit.chk"};
+    write_euler_checkpoint(explicit_path, explicit_configuration, explicit_solver.restart_state());
+    require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(path, explicit_configuration); },
+                                                    "incompatible solver kind",
+                                                    "Explicit exact reader rejects scalar.");
+    require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(explicit_path, configuration); },
+                                                    "incompatible solver kind",
+                                                    "Scalar exact reader rejects explicit.");
+    const AxisymmetricEulerSteadySolver seeded_scalar{built.mesh, read_euler_initial_field(explicit_path, model), gas,
+                                                      bc, options};
+    const AxisymmetricEulerSteadySolver seeded_explicit{built.mesh, read_euler_initial_field(path, model), gas, bc,
+                                                        explicit_configuration.solver};
+    equal_fields(seeded_scalar.state(), explicit_solver.state());
+    equal_fields(seeded_explicit.state(), snapshot.conservative);
+    compare_local(seeded_scalar, AxisymmetricEulerSteadySolver{built.mesh, explicit_solver.state(), gas, bc, options});
+    require(
+        !seeded_explicit.restart_state().monitor.observed && seeded_explicit.diagnostics().iteration == 0 &&
+            seeded_explicit.scalar_lusgs_workspace_bytes() == 0,
+        "Switching methods through field initialization creates fresh history and no implicit storage for explicit.");
+    require(read_bytes(path) == bytes, "Reading and rejecting a checkpoint must preserve its source file.");
+}
+
+void test_local_irs_resume()
+{
+    using namespace cfd;
+    Directory directory;
+    const auto built{build_mesh(verification::make_euler_tube(4, 4))};
+    const CaloricallyPerfectGas gas{1.4, 1};
+    const auto bc{verification::euler_tube_conditions()};
+    const EulerCheckpointModel model{built.mesh, gas, bc};
+    ConservativeField field{built.mesh.cell_count(), gas.to_conservative({1, .3, 0, 1})};
+    field.density().front() = 1.05;
+    EulerLocalSteadyOptions options{.maximum_iterations = 12,
+                                    .check_interval = 3,
+                                    .spatial_mode = EulerSpatialDiscretization::PolynomialParity,
+                                    .positivity = EulerPositivity::ConservativeContraction,
+                                    .residual_smoothing = {EulerResidualSmoothing::ImplicitJacobi, .25, 2}};
+    options.minimum_iterations = options.maximum_iterations;
+    const EulerLocalCheckpointConfiguration configuration{model, options};
+    AxisymmetricEulerSteadySolver continuous{built.mesh, field, gas, bc, options};
+    for (Index step = 0; step < 5; ++step)
+        continuous.iterate();
+    require(continuous.diagnostics().iteration == 5 && continuous.diagnostics().observation_iteration == 3,
+            "IRS checkpoint split must be between two observations.");
+    const auto snapshot{continuous.restart_state()};
+    const auto path{directory.path / "irs.chk"};
+    write_euler_checkpoint(path, configuration, snapshot);
+    const auto bytes{read_bytes(path)};
+    require(bytes.starts_with("CFD_EULER_CHECKPOINT 2\nLOCAL_STEADY\n") &&
+                bytes.find("IRS-Jacobi-1") != std::string::npos,
+            "IRS must have explicit identity in the v2 numerical block.");
+    const auto decoded{read_euler_checkpoint(path, configuration)};
+    AxisymmetricEulerSteadySolver resumed{built.mesh, decoded, gas, bc, options};
+    compare_local(continuous, resumed);
+    while (continuous.diagnostics().status == EulerLocalSteadyStatus::Running)
+    {
+        continuous.iterate();
+        resumed.iterate();
+        compare_local(continuous, resumed);
+    }
+    require(resumed.diagnostics().iteration == options.maximum_iterations, "IRS replay must reach the same limit.");
+
+    for (const auto change :
+         {EulerResidualSmoothingOptions{}, EulerResidualSmoothingOptions{EulerResidualSmoothing::ImplicitJacobi, .5, 2},
+          EulerResidualSmoothingOptions{EulerResidualSmoothing::ImplicitJacobi, .25, 4}})
+    {
+        auto incompatible{configuration};
+        incompatible.solver.residual_smoothing = change;
+        require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(path, incompatible); },
+                                                        "incompatible numerical", "IRS file identity mismatch.");
+        require_throws_with_message<std::invalid_argument>(
+            [&] { const AxisymmetricEulerSteadySolver invalid{built.mesh, snapshot, gas, bc, incompatible.solver}; },
+            "incompatible residual smoothing", "IRS in-memory identity mismatch.");
+    }
+    require(read_bytes(path) == bytes, "An incompatible exact restart must preserve its source file.");
+
+    auto off{configuration};
+    off.solver.residual_smoothing = {};
+    const auto plain_path{directory.path / "plain.chk"};
+    const AxisymmetricEulerSteadySolver plain{built.mesh, field, gas, bc, off.solver};
+    write_euler_checkpoint(plain_path, off, plain.restart_state());
+    require(read_bytes(plain_path).find("IRS-Jacobi-1") == std::string::npos, "Historical v2 identity has no IRS tag.");
+    require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(plain_path, configuration); },
+                                                    "incompatible numerical", "IRS cannot resume an unfiltered solve.");
+    const AxisymmetricEulerSteadySolver seeded_on{built.mesh, read_euler_initial_field(plain_path, model), gas, bc,
+                                                  options};
+    const AxisymmetricEulerSteadySolver seeded_off{built.mesh, read_euler_initial_field(path, model), gas, bc,
+                                                   off.solver};
+    equal_fields(seeded_on.state(), field);
+    equal_fields(seeded_off.state(), snapshot.conservative);
+    require(!seeded_on.restart_state().monitor.observed && !seeded_off.restart_state().monitor.observed &&
+                seeded_on.diagnostics().iteration == 0 && seeded_off.diagnostics().iteration == 0,
+            "Initialization in either direction must start a fresh monitor.");
 }
 
 void test_transient_experimental_resume()
@@ -597,12 +775,6 @@ void test_transient_experimental_resume()
                     "The transient observable and its convergence history must also match.");
         }
     }
-}
-
-std::string read_bytes(const std::filesystem::path &path)
-{
-    std::ifstream in{path, std::ios::binary};
-    return {std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
 }
 
 void test_transient_restart_and_initialization()
@@ -780,6 +952,8 @@ int main()
     failures += cfd::test::run_test("rejections, tiny values and converged history",
                                     test_rejections_tiny_states_and_converged_history);
     failures += cfd::test::run_test("version 2 local decisions and stagnation history", test_local_resume);
+    failures += cfd::test::run_test("version 2 Scalar LU-SGS continuation", test_local_scalar_lusgs_resume);
+    failures += cfd::test::run_test("version 2 IRS continuation and initialization", test_local_irs_resume);
     failures += cfd::test::run_test("version 2 reconstructed SSP-RK2 and HLLC continuation",
                                     test_transient_experimental_resume);
     failures += cfd::test::run_test("version 2 Forward Euler continuation and explicit initialization",

@@ -196,6 +196,10 @@ Per-boundary clock overhead is included; instrumentation is disabled by
 default. These times are observations under concurrent build/test load, not
 an optimization claim or an A/B performance comparison.
 
+The later CPU study measures the effects of reusing wave-curve invariants,
+bracket endpoints and the evaluated boundary sample on the same closure.
+See the [Farfield CPU study](EulerFarfieldPerformance.md).
+
 ## F3b feasibility: nominal near-space case, not the 1000 Pa alternative
 
 The original `Rapport_propulsion_GOx-GCH4.pdf`, `04_Results_RPA.pdf`,
