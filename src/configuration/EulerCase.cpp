@@ -359,13 +359,22 @@ void steady_options(Registry &r, EulerLocalSteadyOptions &s, const bool active)
                                const std::string_view units = {}) {
         return Spec{description, units, constraint, "Steady regime", Verified, active};
     };
-    s.cfl = r.number("pseudoTime/CFL", s.cfl, spec("Local pseudo-time CFL", cfl), 0, 1);
+    using Method = EulerLocalSteadyMethod;
+    s.method = r.choice<Method>("pseudoTime/method", s.method,
+                                {"Local pseudo-time update", {}, {}, "Steady regime", Verified, active},
+                                {{"ForwardEulerLocal", Method::ForwardEulerLocal, Verified},
+                                 {"ScalarLUSGS", Method::ScalarLUSGS, Experimental}});
+    s.cfl = r.number("pseudoTime/CFL", s.cfl,
+                     spec("Local pseudo-time CFL", "in (0, 1] for ForwardEulerLocal or (0, 64] for ScalarLUSGS"), 0,
+                     maximum_local_steady_cfl(s.method));
     auto &smoothing{s.residual_smoothing};
     using Smoothing = EulerResidualSmoothing;
     smoothing.method =
         r.choice<Smoothing>("residualSmoothing/type", smoothing.method,
                             {"Stationary update direction filter", {}, {}, "Steady regime", Reference, active},
                             {{"None", Smoothing::None}, {"ImplicitJacobi", Smoothing::ImplicitJacobi, Experimental}});
+    if (active && s.method == Method::ScalarLUSGS && smoothing.method != Smoothing::None)
+        r.reject("residualSmoothing/type", "ScalarLUSGS requires None");
     const bool smoothed{active && smoothing.method == Smoothing::ImplicitJacobi};
     smoothing.coefficient = r.number(
         "residualSmoothing/coefficient", smoothing.coefficient,
@@ -688,7 +697,9 @@ EulerCaseSettings read_settings(Registry &r, const std::filesystem::path &direct
     EulerLocalSteadyOptions local;
     steady_options(r, local, steady);
     r.derived("solver/stepSelection", "Step selection used by the solver",
-              std::string{steady ? "ExplicitLocalPseudoTime" : "GlobalPhysicalTime"});
+              std::string{!steady                                               ? "GlobalPhysicalTime"
+                          : local.method == EulerLocalSteadyMethod::ScalarLUSGS ? "ImplicitLocalPseudoTime"
+                                                                                : "ExplicitLocalPseudoTime"});
     const auto space{spatial_options(r, steady)};
     r.open("constant/thermophysicalProperties");
     (void)r.choice<bool>("physics/equations", true, {"Equation system"}, {{"Euler", true}});

@@ -161,6 +161,35 @@ known inactive setting is rejected if explicitly provided. A retained
 start. Its inactive entries are recorded with their source, and the
 configuration and report explain why the checkpoint field takes precedence.
 
+## Scalar LU-SGS
+
+In `system/fvSolution` for `solver { regime Steady; }`:
+
+```text
+pseudoTime
+{
+    method ScalarLUSGS;
+    CFL    2.0;
+}
+```
+
+Omitting `method` selects `ForwardEulerLocal` with its existing default
+CFL of 0.05 and permitted range `(0, 1]`. `ScalarLUSGS` uses the same
+default CFL and accepts inputs in `(0, 64]`. The upper endpoint is an
+input-validation bound from the prototype. Use Rusanov with Constant,
+Linear or AxisParity as supported by the stationary spatial operator.
+Scalar LU-SGS requires `residualSmoothing/type None` and is a steady-only
+option. The catalogue and reports mark it experimental. Run metadata records
+the method and its lifetime assembly and direction-failure counts. When
+`monitoring/timings` is enabled, the CSV adds preparation, scalar
+factorization and both sweep timings.
+
+`initialization/type Restart` continues a saved trajectory with the original
+method and numerical settings. `InitializeFrom` starts with the saved field
+on the same mesh and resets solver history. See the
+[checkpoint contract](EulerContinuationCheckpoint.md) and
+[qualification and runnable example](AxisymmetricEulerScalarLuSgsIntegration.md).
+
 ## Results and continuation
 
 Each actual run uses a newly reserved `results/euler/runs/run-*` directory

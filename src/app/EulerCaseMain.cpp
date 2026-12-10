@@ -155,7 +155,8 @@ struct Outcome
     std::string reason{};
 };
 
-void metadata(const fs::path &run, const Outcome &result)
+void metadata(const fs::path &run, const EulerCase &c, const Outcome &result,
+              const std::optional<EulerScalarLuSgsContinuation> scalar_history = std::nullopt)
 {
     write_text(run / "metadata.json", [&](auto &out) {
         out << "{\"status\":";
@@ -167,6 +168,16 @@ void metadata(const fs::path &run, const Outcome &result)
             out << "null";
         out << ",\"reason\":";
         write_json_string(out, result.reason);
+        if (const auto *local = std::get_if<EulerLocalSteadyOptions>(&c.settings().solver);
+            local && local->method == EulerLocalSteadyMethod::ScalarLUSGS)
+        {
+            out << ",\"pseudoTimeMethod\":";
+            write_json_string(out, to_string(local->method));
+            out << ",\"pseudoTimeQualification\":\"Experimental\"";
+            if (scalar_history)
+                out << ",\"spatialAssemblies\":" << scalar_history->assemblies
+                    << ",\"failedDirections\":" << scalar_history->failed_directions;
+        }
         out << "}\n";
     });
 }
@@ -182,7 +193,7 @@ int show(const Arguments &args, const EulerCase &c, const PreparedMeshReport *re
         if (!fs::create_directory(args.archive))
             throw std::runtime_error("Configuration archive path must be a new directory.");
         archive_configuration(args.archive, c, report);
-        metadata(args.archive, {report ? "PREPARED" : "VALIDATED"});
+        metadata(args.archive, c, {report ? "PREPARED" : "VALIDATED"});
     }
     return 0;
 }
@@ -264,7 +275,7 @@ void write_balance(const fs::path &run, const EulerCheckpointHistory &history, c
 }
 
 void write_timings(const fs::path &run, const AxisymmetricEulerTimings &timings,
-                   const std::optional<double> smoothing_seconds)
+                   const std::optional<double> smoothing_seconds, const std::optional<EulerScalarLuSgsTimings> &scalar)
 {
     const auto folder{run / "performance"};
     fs::create_directory(folder);
@@ -273,12 +284,18 @@ void write_timings(const fs::path &run, const AxisymmetricEulerTimings &timings,
                "positivity_seconds";
         if (smoothing_seconds)
             out << ",residual_smoothing_seconds";
+        if (scalar)
+            out << ",lusgs_preparation_seconds,lusgs_factorization_seconds,lusgs_forward_seconds,lusgs_backward_"
+                   "seconds";
         out << '\n'
             << timings.assembly_seconds << ',' << timings.boundary_flux_seconds << ',' << timings.time_update_seconds
             << ',' << timings.reconstruction_seconds << ',' << timings.limiting_seconds << ','
             << timings.positivity_seconds;
         if (smoothing_seconds)
             out << ',' << *smoothing_seconds;
+        if (scalar)
+            out << ',' << scalar->preparation_seconds << ',' << scalar->factorization_seconds << ','
+                << scalar->forward_seconds << ',' << scalar->backward_seconds;
         out << '\n';
     });
 }
@@ -423,8 +440,14 @@ int execute_case(const Arguments &args, const EulerCase &c, const PreparedMeshRe
     const auto run{app::create_simple_run_directory(root)};
     write_euler_summary(std::cout, c, &report, ParameterView::Active);
     std::cout << "Run directory     " << run.string() << '\n';
-    metadata(run, {"RUNNING"});
+    metadata(run, c, {"RUNNING"});
     Outcome outcome;
+    const auto history = [&]() -> std::optional<EulerScalarLuSgsContinuation> {
+        if constexpr (std::is_same_v<Solver, AxisymmetricEulerSteadySolver>)
+            return solver.scalar_lusgs_history();
+        else
+            return std::nullopt;
+    };
     try
     {
         archive_configuration(run, c, &report);
@@ -432,18 +455,22 @@ int execute_case(const Arguments &args, const EulerCase &c, const PreparedMeshRe
         if (timings)
         {
             std::optional<double> smoothing;
+            std::optional<EulerScalarLuSgsTimings> scalar;
             if constexpr (std::is_same_v<Solver, AxisymmetricEulerSteadySolver>)
+            {
                 smoothing = solver.residual_smoothing_seconds();
-            write_timings(run, solver.timings(), smoothing);
+                scalar = solver.scalar_lusgs_timings();
+            }
+            write_timings(run, solver.timings(), smoothing, scalar);
         }
         if (outcome.status == "CONVERGED")
         {
             // Commit the status before publishing this converged result.
-            metadata(run, outcome);
+            metadata(run, c, outcome, history());
             app::publish_simple_run(root, run);
         }
         else
-            metadata(run, outcome);
+            metadata(run, c, outcome, history());
     }
     catch (const std::exception &error)
     {
@@ -452,7 +479,7 @@ int execute_case(const Arguments &args, const EulerCase &c, const PreparedMeshRe
             outcome = {"FAILED", last.accepted_steps, last.rejected_steps, last.time, error.what()};
         else
             outcome = {"FAILED", last.iteration, last.rejected_attempts, {}, error.what()};
-        metadata(run, outcome);
+        metadata(run, c, outcome, history());
         throw;
     }
     std::cout << "Status            " << outcome.status << '\n';

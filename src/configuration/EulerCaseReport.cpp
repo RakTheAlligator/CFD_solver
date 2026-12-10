@@ -94,6 +94,15 @@ bool uses_experimental_irs(const Parameter &p)
 constexpr std::string_view irs_qualification{
     "ImplicitJacobi is experimental. Stability and acceleration depend on the mesh, CFL and filter settings. "
     "See docs/AxisymmetricEulerSteadyIRSCampaign.md for the tested configurations."};
+
+bool uses_experimental_scalar_lusgs(const Parameter &p)
+{
+    return p.active && p.key == "pseudoTime/method" && p.qualification == Qualification::Experimental;
+}
+
+constexpr std::string_view scalar_lusgs_qualification{
+    "ScalarLUSGS is experimental. The qualified CFL settings depend on the mesh, reconstruction and flow. "
+    "See docs/AxisymmetricEulerScalarLuSgsIntegration.md for the tested configurations."};
 } // namespace
 
 void write_json_string(std::ostream &out, const std::string_view text)
@@ -191,11 +200,19 @@ void write_euler_config_json(std::ostream &out, const std::span<const Parameter>
     if (ignored_initial_condition)
         write_json_string(
             out, "The retained 0/initialConditions entries are inactive because a checkpoint supplies the field.");
+    bool has_warning{ignored_initial_condition};
     if (!catalogue && std::ranges::any_of(parameters, uses_experimental_irs))
     {
         if (ignored_initial_condition)
             out << ',';
         write_json_string(out, irs_qualification);
+        has_warning = true;
+    }
+    if (!catalogue && std::ranges::any_of(parameters, uses_experimental_scalar_lusgs))
+    {
+        if (has_warning)
+            out << ',';
+        write_json_string(out, scalar_lusgs_qualification);
     }
     out << "],\n\"parameters\":[";
     bool first{true};
@@ -266,6 +283,8 @@ void write_euler_summary(std::ostream &out, const EulerCase &configuration, cons
         out << "The retained uniform initial field is inactive because a checkpoint supplies the field.\n";
     if (std::ranges::any_of(configuration.parameters(), uses_experimental_irs))
         out << irs_qualification << '\n';
+    if (std::ranges::any_of(configuration.parameters(), uses_experimental_scalar_lusgs))
+        out << scalar_lusgs_qualification << '\n';
     print_euler_parameters(out, configuration.parameters(), false, view);
 }
 } // namespace cfd::configuration

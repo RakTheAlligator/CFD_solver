@@ -304,6 +304,59 @@ def check_irs(source, directory):
     assert (run_directory(resumed) / 'checkpoints/final.chk').read_bytes() == (full / 'checkpoints/final.chk').read_bytes()
 
 
+def check_scalar_lusgs(source, directory):
+    case = directory / 'scalar'
+    shutil.copytree(source, case)
+    file = 'system/fvSolution'
+    solution = case / file
+    original = solution.read_text(encoding='utf-8')
+    default = read_options('--case', case, '--dry-run')
+    assert default[file, 'pseudoTime/method']['value'] == 'ForwardEulerLocal'
+    expect_error(case, file, lambda s: s.replace('CFL 0.5;', 'CFL 2;'), 'pseudoTime/CFL', '(0, 1]')
+    solution.write_text(original.replace('CFL 0.5;', 'method ScalarLUSGS; CFL 2;'), encoding='utf-8')
+    expect_error(case, file, lambda s: s.replace('CFL 2;', 'CFL 65;'), 'pseudoTime/CFL', '(0, 64]')
+    expect_error(case, file, lambda s: s + '\nresidualSmoothing { type ImplicitJacobi; coefficient 0; }',
+                 'residualSmoothing/type', 'ScalarLUSGS requires None')
+    catalogue = read_options('--list-options')
+    assert {'value': 'ScalarLUSGS', 'qualification': 'Experimental'} in catalogue[file, 'pseudoTime/method']['choices']
+    control = case / 'system/controlDict'
+    control.write_text(control.read_text(encoding='utf-8') + '\nmonitoring { timings true; }\n', encoding='utf-8')
+    paused_control = set_control(case, pause=True)
+    partial = directory / 'scalar_partial'
+    console = run(EXE, '--case', case, '--output', partial).stdout
+    prior = run_directory(partial)
+    rows = options(read_json(prior / 'configuration/resolvedConfig.json'))
+    assert rows[file, 'pseudoTime/CFL']['value'] == 2
+    assert rows[file, 'pseudoTime/method']['value'] == 'ScalarLUSGS'
+    assert rows[file, 'pseudoTime/method']['qualification'] == 'Experimental'
+    assert rows[file, 'solver/stepSelection']['value'] == 'ImplicitLocalPseudoTime'
+    metadata = read_json(prior / 'metadata.json')
+    assert metadata['status'] == 'PAUSED' and metadata['accepted'] == 1
+    assert metadata['pseudoTimeMethod'] == 'ScalarLUSGS' and metadata['pseudoTimeQualification'] == 'Experimental'
+    assert metadata['spatialAssemblies'] == 2 and metadata['failedDirections'] == 0
+    assert 'lusgs_forward_seconds' in (prior / 'performance/timings.csv').read_text(encoding='utf-8')
+    html = directory / 'scalar.html'
+    run(sys.executable, ROOT / 'tools/reporting/euler_case.py', 'report', prior, html)
+    for document in (console, (prior / 'summary.txt').read_text(encoding='utf-8'), html.read_text(encoding='utf-8')):
+        assert 'ScalarLUSGS is experimental' in document and 'ImplicitLocalPseudoTime' in document
+
+    checkpoint = prior / 'checkpoints/final.chk'
+    control.write_text(paused_control, encoding='utf-8')
+    full = directory / 'scalar_full'
+    run(EXE, '--case', case, '--output', full)
+    set_control(case, checkpoint, 'Restart')
+    resumed = directory / 'scalar_resumed'
+    run(EXE, '--case', case, '--output', resumed)
+    assert (run_directory(resumed) / 'checkpoints/final.chk').read_bytes() == (
+        run_directory(full) / 'checkpoints/final.chk').read_bytes()
+    solution.write_text(original, encoding='utf-8')
+    assert 'incompatible solver kind' in run(EXE, '--case', case, '--prepare', expected=1).stderr
+    control.write_text(paused_control, encoding='utf-8')
+    set_control(case, checkpoint, 'InitializeFrom')
+    run(EXE, '--case', case, '--prepare')
+
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='cfd-euler-case-') as name:
         directory = Path(name)
@@ -324,6 +377,7 @@ def main():
         steady_completed = workflow(steady, directory, 'steady')
         check_nondefault_limiter(transient, directory)
         check_irs(steady, directory)
+        check_scalar_lusgs(steady, directory)
         reporter = ROOT / 'tools/reporting/euler_case.py'
         diff = run(sys.executable, reporter, 'compare', completed, steady_completed, '--all').stdout
         assert 'HLLC\tRusanov\tChanged' in diff
