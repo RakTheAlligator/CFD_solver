@@ -332,6 +332,10 @@ if(BUILD_VERIFICATION)
     cfd_add_verification(cfd_axisymmetric_euler_steady_shock verification/AxisymmetricEulerSteadyShock.cpp)
     target_link_libraries(cfd_axisymmetric_euler_steady_shock PRIVATE cfd_euler_lusgs_experiment)
 
+    cfd_add_verification(cfd_axisymmetric_euler_cdv verification/AxisymmetricEulerCDV.cpp)
+    target_sources(cfd_axisymmetric_euler_cdv PRIVATE verification/AxisymmetricEulerCDVDiagnostics.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_cdv PRIVATE cfd_euler_lusgs_experiment)
+
     cfd_add_verification(cfd_axisymmetric_euler_farfield verification/AxisymmetricEulerFarfield.cpp)
     target_link_libraries(cfd_axisymmetric_euler_farfield PRIVATE cfd_compressible)
 
@@ -524,6 +528,10 @@ if(BUILD_TESTING)
 
     cfd_add_test(cfd_euler_slip_wall_flux_tests euler_slip_wall_flux tests/EulerSlipWallFluxTests.cpp)
     target_link_libraries(cfd_euler_slip_wall_flux_tests PRIVATE cfd_compressible)
+
+    cfd_add_test(cfd_euler_cdv_tests euler_cdv tests/EulerCDVTests.cpp)
+    target_link_libraries(cfd_euler_cdv_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_euler_cdv_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
 
     cfd_add_test(cfd_euler_lusgs_tests euler_lusgs tests/EulerLuSgsTests.cpp)
     target_sources(cfd_euler_lusgs_tests PRIVATE tests/EulerLuSgsSpectrum.cpp)
