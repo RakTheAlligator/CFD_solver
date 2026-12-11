@@ -6,6 +6,7 @@
 #include "cfd/compressible/detail/EulerScalarLuSgs.hpp"
 
 #include <functional>
+#include <iosfwd>
 #include <optional>
 #include <string_view>
 
@@ -20,6 +21,16 @@ enum class SteadyMethod : std::uint8_t
 
 [[nodiscard]] SteadyMethod parse_steady_method(std::string_view text);
 [[nodiscard]] std::string_view steady_method_name(SteadyMethod method);
+
+struct FluxExperimentOptions
+{
+    EulerFluxOptions flux{};
+    bool describe{};
+    bool profile_interior{};
+};
+
+[[nodiscard]] FluxExperimentOptions parse_flux_experiment(std::span<char *const> switches);
+void report_flux_selection(std::ostream &out, const EulerFluxOptions &flux);
 
 struct DirectionStatistics
 {
@@ -85,7 +96,8 @@ class SteadyExperiment
   public:
     SteadyExperiment(BorrowedMesh mesh, const ConservativeField &initial, CaloricallyPerfectGas gas,
                      const EulerBoundaryConditions &boundaries, EulerLocalSteadyOptions options,
-                     std::span<const EulerIntegralQuantities> sources, SteadyMethod method);
+                     std::span<const EulerIntegralQuantities> sources, SteadyMethod method,
+                     bool profile_interior = false);
 
     [[nodiscard]] AxisymmetricEulerSteadySolver &solver() noexcept
     {
@@ -109,7 +121,11 @@ class SteadyExperiment
         return solver_.spatial_residual_ready_;
     }
 
+    void report_fallback(std::ostream &out) const;
+    void report_flux_cost(std::ostream &out) const;
+
     /// Access the raw residual of the accepted state after its initial observation.
+    [[nodiscard]] const detail::EulerSpatialAssembly &raw_assembly() const;
     [[nodiscard]] const ConservativeField &raw_residual() const;
     [[nodiscard]] Index memory_bytes() const noexcept;
 

@@ -304,7 +304,7 @@ void get_local_result(std::istream &in, EulerLocalSteadyResult &d)
     get(in, d.mass_flow_relative_imbalance);
     get(in, d.flow_change);
     d.status = get_enum(in, EulerLocalSteadyStatus::NumericalFailure);
-    d.failure = get_enum(in, EulerLocalSteadyFailure::Arithmetic);
+    d.failure = get_enum(in, EulerLocalSteadyFailure::HllcModel);
     get_positivity(in, d.positivity);
 }
 
@@ -466,6 +466,12 @@ void write_euler_checkpoint(const std::filesystem::path &path, const EulerLocalC
     auto out{text_stream()};
     header(out, local_kind(configuration.solver.method), model_text(configuration.model), numerics_text(configuration));
     put_local_state(out, snapshot);
+    if (const auto &hllc = snapshot.diagnostics.hllc)
+    {
+        put(out, hllc->evaluations, hllc->model_rejections, hllc->assemblies);
+        for (const auto count : hllc->fallback.count)
+            put(out, count);
+    }
     if (const auto &history = snapshot.scalar_lusgs)
         put(out, history->assemblies, history->failed_directions, history->accepted_assembly_ready ? 1 : 0);
     publish(path, out.view(), replace(policy));
@@ -478,6 +484,15 @@ EulerLocalSteadyRestartState read_euler_checkpoint(const std::filesystem::path &
     auto in{open_exact(path, configuration.model, local_kind(options.method), numerics_text(configuration))};
     auto snapshot{get_local_state(in, configuration.model)};
     snapshot.method = options.method;
+    snapshot.flux = options.flux;
+    if (snapshot.flux.method == EulerNumericalFlux::Hllc)
+    {
+        auto &hllc{snapshot.diagnostics.hllc.emplace()};
+        get(in, hllc.evaluations);
+        get(in, hllc.model_rejections);
+        get(in, hllc.assemblies);
+        get_values(in, hllc.fallback.count);
+    }
     if (options.method == EulerLocalSteadyMethod::ScalarLUSGS)
     {
         EulerScalarLuSgsContinuation history;

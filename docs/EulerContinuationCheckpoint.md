@@ -15,9 +15,10 @@ as input to checkpoint readers.
 The version 2 overloads of `write_euler_checkpoint` support the existing
 constant and reconstructed modes. The transient solver also supports its
 existing forward Euler and SSP-RK2 methods and its Rusanov and HLLC flux
-options. Local pseudo-time continues to support Rusanov. Writing must take
-place between solver calls. Pass the same configuration and additional cell
-sources that produced the snapshot.
+options. Local pseudo-time supports Rusanov and, with `ForwardEulerLocal`
+and smoothing `None`, experimental HLLC. Write between solver calls and
+pass the same configuration and additional cell sources that produced the
+snapshot.
 
 ## Exact continuation
 
@@ -59,6 +60,23 @@ copies the accepted conservative field and starts a fresh monitor. The
 graph and work buffers are rebuilt from the ordered mesh and options. Each
 update starts its sweeps from the accepted state's raw residual, so the
 checkpoint carries no filter workspace or profiling history.
+
+For stationary HLLC, the local v2 numerical identity already contains the
+flux and fallback policy. The `LOCAL_STEADY` HLLC payload appends the number
+of interior flux evaluations used for accepted updates, the number of trial
+assemblies rejected by the HLLC model, the number of spatial assembly
+attempts, and four per-reason fallback counts (wave fan, star pressure,
+star state, representation). The accepted raw assembly is rebuilt on
+demand with the stored field without incrementing its lifetime counter.
+The Rusanov payloads and physical-time checkpoint layouts retain their
+existing encoding. Earlier applications reject HLLC in the steady
+dictionary or reject the numerical identity when configured for Rusanov.
+
+Changing either the flux or its fallback policy requires `InitializeFrom`.
+It imports the accepted field and obtains the next residual, pseudo-steps,
+reference residuals and counters from the new solver. Stationary HLLC
+stores aggregate fallback counts. The optional
+`monitoring/checkpointFallbackPoints` setting applies to transient HLLC.
 
 For Scalar LU-SGS, exact continuation also retains the lifetime assembly
 attempt and failed-direction counts, and records whether the accepted raw

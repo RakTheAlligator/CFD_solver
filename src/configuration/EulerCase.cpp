@@ -292,7 +292,7 @@ struct SpatialOptions
     EulerFluxOptions flux;
 };
 
-SpatialOptions spatial_options(Registry &r, const bool steady)
+SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *steady)
 {
     r.open("system/fvSchemes");
     using Space = EulerSpatialDiscretization;
@@ -307,19 +307,20 @@ SpatialOptions spatial_options(Registry &r, const bool steady)
                                                {"Linear", Space::Linear, Verified},
                                                {"AxisParity", Space::PolynomialParity, Verified}})};
     const bool reconstructed{reconstruction != Space::Constant};
-    const auto flux{r.choice<Flux>("convection/flux", Flux::Rusanov,
-                                   {"Internal numerical flux", {}, "HLLC requires the Transient regime"},
-                                   {{"Rusanov", Flux::Rusanov}, {"HLLC", Flux::Hllc, Experimental}})};
-    if (steady && flux == Flux::Hllc && !r.catalogue())
-        r.reject("convection/flux", "HLLC currently requires the Transient regime; select Rusanov for Steady");
+    const auto flux{r.choice<Flux>(
+        "convection/flux", Flux::Rusanov,
+        {"Internal numerical flux", {}, "Steady HLLC requires ForwardEulerLocal and residualSmoothing/type None"},
+        {{"Rusanov", Flux::Rusanov}, {"HLLC", Flux::Hllc, Experimental}})};
+    if (steady != nullptr && flux == Flux::Hllc)
+    {
+        if (steady->method != EulerLocalSteadyMethod::ForwardEulerLocal)
+            r.reject("convection/flux", "stationary HLLC requires ForwardEulerLocal; ScalarLUSGS requires Rusanov");
+        if (steady->residual_smoothing.method != EulerResidualSmoothing::None)
+            r.reject("convection/flux", "stationary HLLC requires residualSmoothing/type None");
+    }
     const auto fallback{
         r.choice<Fallback>("convection/fallback", Fallback::Reject,
-                           {"Fallback for HLLC model failures",
-                            {},
-                            {},
-                            "HLLC transient flux",
-                            Experimental,
-                            !steady && flux == Flux::Hllc},
+                           {"Fallback for HLLC model failures", {}, {}, "HLLC flux", Experimental, flux == Flux::Hllc},
                            {{"Reject", Fallback::Reject, Experimental}, {"Rusanov", Fallback::Rusanov, Experimental}})};
     EulerReconstructionLimiterOptions limiter;
     limiter.method = r.choice<Limiter>("convection/limiter/type", limiter.method,
@@ -700,7 +701,7 @@ EulerCaseSettings read_settings(Registry &r, const std::filesystem::path &direct
               std::string{!steady                                               ? "GlobalPhysicalTime"
                           : local.method == EulerLocalSteadyMethod::ScalarLUSGS ? "ImplicitLocalPseudoTime"
                                                                                 : "ExplicitLocalPseudoTime"});
-    const auto space{spatial_options(r, steady)};
+    const auto space{spatial_options(r, steady ? &local : nullptr)};
     r.open("constant/thermophysicalProperties");
     (void)r.choice<bool>("physics/equations", true, {"Equation system"}, {{"Euler", true}});
     (void)r.choice<bool>("physics/geometry", true, {"Geometric conservation formulation"}, {{"Axisymmetric", true}});

@@ -88,7 +88,6 @@ def check_errors(transient, steady):
                  'Duplicate', 'convection/flux')
     expect_error(transient, scheme, lambda s: s.replace('fallback', 'fallbackk'), 'unknown', 'fallbackk')
     expect_error(transient, scheme, lambda s: s.replace('flux HLLC;', 'flux Rusanov;'), 'inactive', 'fallback')
-    expect_error(steady, scheme, lambda s: s.replace('flux Rusanov;', 'flux HLLC;'), 'requires the Transient regime')
     expect_error(transient, scheme, lambda s: s.replace('AxisParity', 'Constant'), 'inactive', 'limiter')
     expect_error(steady, scheme, lambda s: s.replace('type None;', 'type None; bounds Vertex;'), 'inactive', 'bounds')
     expect_error(transient, solution, lambda s: s.replace('CFL 0.4;', 'CFL 2;'), 'CFL', "'2'", '(0, 1]')
@@ -357,6 +356,86 @@ def check_scalar_lusgs(source, directory):
 
 
 
+def check_steady_hllc(source, directory, rusanov):
+    case = directory / 'hllc_steady'
+    shutil.copytree(source, case)
+    file = 'system/fvSchemes'
+    scheme = case / file
+    solution = case / 'system/fvSolution'
+    scheme_text = scheme.read_text(encoding='utf-8')
+    solution_text = solution.read_text(encoding='utf-8')
+
+    def use_hllc(text):
+        return text.replace('flux Rusanov;', 'flux HLLC;')
+
+    try:
+        solution.write_text(solution_text.replace('CFL 0.5;', 'method ScalarLUSGS; CFL 0.5;'), encoding='utf-8')
+        expect_error(case, file, use_hllc, 'stationary HLLC requires ForwardEulerLocal')
+        solution.write_text(solution_text + '\nresidualSmoothing { type ImplicitJacobi; coefficient 0.1; }',
+                            encoding='utf-8')
+        expect_error(case, file, use_hllc, 'stationary HLLC requires residualSmoothing/type None')
+    finally:
+        solution.write_text(solution_text, encoding='utf-8')
+
+    scheme.write_text(use_hllc(scheme_text), encoding='utf-8')
+    strict = directory / 'hllc_strict'
+    console = run(EXE, '--case', case, '--output', strict).stdout
+    strict_run = run_directory(strict)
+    resolved = options(read_json(strict_run / 'configuration/resolvedConfig.json'))
+    assert resolved[file, 'convection/flux']['value'] == 'HLLC'
+    assert resolved[file, 'convection/flux']['qualification'] == 'Experimental'
+    assert resolved[file, 'convection/fallback']['value'] == 'Reject'
+    assert resolved[file, 'convection/fallback']['origin'] == 'default'
+    scheme.write_text(use_hllc(scheme_text).replace('flux HLLC;', 'flux HLLC; fallback Rusanov;'), encoding='utf-8')
+    fallback = directory / 'hllc_fallback'
+    run(EXE, '--case', case, '--output', fallback)
+    fallback_run = run_directory(fallback)
+    resolved = options(read_json(fallback_run / 'configuration/resolvedConfig.json'))
+    assert resolved[file, 'convection/fallback']['value'] == 'Rusanov'
+    assert resolved[file, 'convection/fallback']['origin'] == 'input'
+    assert (strict_run / 'fields/final.vtu').read_bytes() == (fallback_run / 'fields/final.vtu').read_bytes()
+    assert (strict_run / 'convergence/residuals.csv').read_bytes() == (
+        fallback_run / 'convergence/residuals.csv').read_bytes()
+    for path, policy in ((strict_run, 'Reject'), (fallback_run, 'Rusanov')):
+        metadata = read_json(path / 'metadata.json')
+        assert metadata['status'] == 'CONVERGED' and metadata['fluxQualification'] == 'Experimental'
+        assert metadata['flux'] == 'HLLC' and metadata['hllcFallbackPolicy'] == policy
+        assert metadata['hllcEvaluations'] == metadata['hllcSuccessful'] > 0
+        assert metadata['hllcFallbacks'] == metadata['hllcModelRejections'] == metadata['rejected'] == 0
+        assert metadata['spatialAssemblies'] == metadata['accepted'] + 1
+    html = directory / 'hllc_steady.html'
+    run(sys.executable, ROOT / 'tools/reporting/euler_case.py', 'report', fallback_run, html)
+    for document in (console, (fallback_run / 'summary.txt').read_text(encoding='utf-8'),
+                     html.read_text(encoding='utf-8')):
+        assert 'Stationary HLLC is experimental' in document and 'ForwardEulerLocal' in document
+    assert 'hllcFallbackPolicy</th><td>Rusanov</td>' in html.read_text(encoding='utf-8')
+
+    control = case / 'system/controlDict'
+    base_control = set_control(case, pause=True)
+    split = directory / 'hllc_split'
+    run(EXE, '--case', case, '--output', split)
+    partial = run_directory(split)
+    assert read_json(partial / 'metadata.json')['status'] == 'PAUSED'
+    checkpoint = partial / 'checkpoints/final.chk'
+    control.write_text(base_control, encoding='utf-8')
+    set_control(case, checkpoint, 'Restart')
+    resumed = directory / 'hllc_resumed'
+    run(EXE, '--case', case, '--output', resumed)
+    assert (run_directory(resumed) / 'checkpoints/final.chk').read_bytes() == (
+        fallback_run / 'checkpoints/final.chk').read_bytes()
+
+    for settings in (use_hllc(scheme_text), scheme_text):
+        scheme.write_text(settings, encoding='utf-8')
+        assert 'incompatible numerical' in run(EXE, '--case', case, '--prepare', expected=1).stderr
+    control.write_text(base_control, encoding='utf-8')
+    set_control(case, checkpoint, 'InitializeFrom')
+    run(EXE, '--case', case, '--prepare')
+    scheme.write_text(use_hllc(scheme_text), encoding='utf-8')
+    control.write_text(base_control, encoding='utf-8')
+    set_control(case, rusanov / 'checkpoints/final.chk', 'InitializeFrom')
+    run(EXE, '--case', case, '--prepare')
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='cfd-euler-case-') as name:
         directory = Path(name)
@@ -378,6 +457,7 @@ def main():
         check_nondefault_limiter(transient, directory)
         check_irs(steady, directory)
         check_scalar_lusgs(steady, directory)
+        check_steady_hllc(steady, directory, steady_completed)
         reporter = ROOT / 'tools/reporting/euler_case.py'
         diff = run(sys.executable, reporter, 'compare', completed, steady_completed, '--all').stdout
         assert 'HLLC\tRusanov\tChanged' in diff

@@ -313,7 +313,8 @@ void emit_history(const EulerLocalSteadyResult &r, const double seconds)
 }
 
 void run(const double mach, const EulerTubeCells shape, const Index nx, const Index nr, const std::string_view scheme,
-         const double cfl, const std::string_view initialization, const Index steps, const double wall)
+         const double cfl, const std::string_view initialization, const Index steps, const double wall,
+         const FluxExperimentOptions &comparison)
 {
     const bool parity{scheme == "C" || scheme == "D"};
     if (!parity && scheme != "A" && scheme != "B")
@@ -348,7 +349,8 @@ void run(const double mach, const EulerTubeCells shape, const Index nx, const In
                                     .field_change_tolerance = 2.e-6,
                                     .flow_change_tolerance = 2.e-6,
                                     .balance_tolerance = 2.e-6,
-                                    .collect_timings = true};
+                                    .collect_timings = true,
+                                    .flux = comparison.flux};
     if (parity)
     {
         options.spatial_mode = EulerSpatialMode::PolynomialParity;
@@ -360,6 +362,8 @@ void run(const double mach, const EulerTubeCells shape, const Index nx, const In
     const auto method{scheme == "A" || scheme == "C" ? SteadyMethod::ForwardEuler : SteadyMethod::Scalar};
     std::cout << "case," << mach << ',' << scheme << ',' << cfl << ',' << nx << ',' << nr << ',' << mesh.cell_count()
               << ',' << phase << ',' << initialization << '\n';
+    if (comparison.describe)
+        report_flux_selection(std::cout, options.flux);
     for (const auto &q : {data.left, data.right})
     {
         const auto a{std::sqrt(gamma * q.pressure / q.density)};
@@ -368,12 +372,13 @@ void run(const double mach, const EulerTubeCells shape, const Index nx, const In
         emit_array(analytical_flux(q));
         std::cout << '\n';
     }
-    SteadyExperiment experiment{mesh, initial, gas, boundaries, options, {}, method};
+    SteadyExperiment experiment{mesh, initial, gas, boundaries, options, {}, method, comparison.profile_interior};
     auto &solver{experiment.solver()};
     auto start{Clock::now()};
     solver.observe();
     double seconds{std::chrono::duration<double>(Clock::now() - start).count()};
     emit_history(solver.diagnostics(), seconds);
+    experiment.report_fallback(std::cout);
 
     std::vector<Snapshot> snapshots;
     snapshots.push_back({0, initial});
@@ -383,8 +388,11 @@ void run(const double mach, const EulerTubeCells shape, const Index nx, const In
     while (solver.diagnostics().status == EulerLocalSteadyStatus::Running)
     {
         start = Clock::now();
+        const auto previous_iteration{solver.diagnostics().iteration};
         const auto &r{solver.iterate()};
         seconds += std::chrono::duration<double>(Clock::now() - start).count();
+        if (r.iteration != previous_iteration)
+            experiment.report_fallback(std::cout);
         alpha = std::min(alpha, r.step_scale);
         minimum_density = std::min(minimum_density, r.minimum_density);
         minimum_pressure = std::min(minimum_pressure, r.minimum_pressure);
@@ -412,7 +420,11 @@ void run(const double mach, const EulerTubeCells shape, const Index nx, const In
               << to_string(r.failure) << '\n';
     if (!solver.failure_message().empty())
         std::cerr << solver.failure_message() << '\n';
-    audit(mesh, geometry, boundaries, options, gas, snapshots);
+    experiment.report_flux_cost(std::cout);
+    if (comparison.describe)
+        std::cout << "update_workspace," << experiment.memory_bytes() << '\n';
+    if (experiment.has_raw_residual())
+        audit(mesh, geometry, boundaries, options, gas, snapshots);
 }
 } // namespace
 
@@ -420,16 +432,18 @@ int main(const int argc, char **argv)
 {
     try
     {
-        if (argc != 10)
+        if (argc < 10)
             throw std::invalid_argument(
-                "Usage: cfd_axisymmetric_euler_steady_shock MACH TOPOLOGY NX NR A|B|C|D CFL jump|diffuse STEPS WALL");
+                "Usage: cfd_axisymmetric_euler_steady_shock MACH TOPOLOGY NX NR A|B|C|D CFL jump|diffuse STEPS WALL "
+                "[--flux rusanov|hllc] [--hllc-fallback reject|rusanov] [--profile-interior-flux on|off]");
         const auto mach{positive_number<double>(argv[1])};
         if (mach != 2 && mach != 6)
             throw std::invalid_argument("Expected Mach 2 or 6.");
         std::cout << std::scientific << std::setprecision(16);
         run(mach, topology(argv[2]), positive_number<Index>(argv[3]), positive_number<Index>(argv[4]), argv[5],
             positive_number<double>(argv[6]), argv[7], positive_number<Index>(argv[8]),
-            positive_number<double>(argv[9]));
+            positive_number<double>(argv[9]),
+            parse_flux_experiment(std::span<char *const>{argv, static_cast<std::size_t>(argc)}.subspan(10)));
     }
     catch (const std::exception &error)
     {

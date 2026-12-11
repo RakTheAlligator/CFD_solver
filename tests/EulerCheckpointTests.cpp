@@ -594,6 +594,89 @@ void test_local_scalar_lusgs_resume()
     require(read_bytes(path) == bytes, "Reading and rejecting a checkpoint must preserve its source file.");
 }
 
+void test_local_hllc_resume()
+{
+    using namespace cfd;
+    Directory directory;
+    const auto built{build_mesh(verification::make_euler_tube(4, 2))};
+    const CaloricallyPerfectGas gas{1.4, 1};
+    const auto bc{verification::euler_tube_conditions()};
+    const EulerCheckpointModel model{built.mesh, gas, bc};
+    ConservativeField field{built.mesh.cell_count(), gas.to_conservative({1, 0, 0, .4})};
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        const double speed{built.mesh.cell_centers()[cell].x < .5 ? -2.5 : 2.5};
+        field.set_state(cell, gas.to_conservative({1, speed, 0, .4}));
+    }
+    const EulerLocalSteadyOptions options{.cfl = 1e-4,
+                                          .maximum_iterations = 9,
+                                          .check_interval = 3,
+                                          .minimum_iterations = 9,
+                                          .flux = {EulerNumericalFlux::Hllc, EulerHllcFallback::Rusanov}};
+    const EulerLocalCheckpointConfiguration configuration{model, options};
+    AxisymmetricEulerSteadySolver continuous{built.mesh, field, gas, bc, options};
+    const auto first{continuous.iterate()};
+    require(first.hllc && first.hllc->fallback.count == std::array<Index, 4>{0, 2, 0, 0},
+            "Both diaphragm faces use the StarPressure fallback in the accepted update");
+    for (Index step = 1; step < 5; ++step)
+        continuous.iterate();
+    const auto saved{continuous.restart_state()};
+    require(saved.diagnostics.iteration == 5 && saved.diagnostics.observation_iteration == 3,
+            "HLLC split occurs between observations");
+    const auto path{directory.path / "hllc.chk"};
+    write_euler_checkpoint(path, configuration, saved);
+    const auto bytes{read_bytes(path)};
+    require(bytes.starts_with("CFD_EULER_CHECKPOINT 2\nLOCAL_STEADY\n"), "HLLC reuses the v2 local solver kind");
+    AxisymmetricEulerSteadySolver resumed{built.mesh, read_euler_checkpoint(path, configuration), gas, bc, options};
+    compare_local(continuous, resumed);
+    for (Index step = 5; step < options.maximum_iterations; ++step)
+    {
+        continuous.iterate();
+        resumed.iterate();
+        compare_local(continuous, resumed);
+    }
+    const auto complete{directory.path / "complete.chk"}, replay{directory.path / "replay.chk"};
+    write_euler_checkpoint(complete, configuration, continuous.restart_state());
+    write_euler_checkpoint(replay, configuration, resumed.restart_state());
+    require(read_bytes(complete) == read_bytes(replay), "HLLC reproduction includes counter and monitor bytes");
+
+    auto strict{configuration};
+    strict.solver.flux.fallback = EulerHllcFallback::Reject;
+    auto rusanov{configuration};
+    rusanov.solver.flux = {};
+    for (const auto *incompatible : {&strict, &rusanov})
+    {
+        require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(path, *incompatible); },
+                                                        "incompatible numerical", "HLLC file identity mismatch");
+        require_throws_with_message<std::invalid_argument>(
+            [&] { const AxisymmetricEulerSteadySolver invalid{built.mesh, saved, gas, bc, incompatible->solver}; },
+            "incompatible flux", "HLLC in-memory identity mismatch");
+    }
+    require(read_bytes(path) == bytes, "Refusing an exact continuation preserves the source file");
+
+    AxisymmetricEulerSteadySolver plain{built.mesh, field, gas, bc, rusanov.solver};
+    plain.iterate();
+    const auto plain_path{directory.path / "rusanov.chk"};
+    write_euler_checkpoint(plain_path, rusanov, plain.restart_state());
+
+    AxisymmetricEulerSteadySolver seeded_hllc{built.mesh, read_euler_initial_field(plain_path, model), gas, bc,
+                                              options};
+    AxisymmetricEulerSteadySolver fresh_hllc{built.mesh, plain.state(), gas, bc, options};
+    AxisymmetricEulerSteadySolver seeded_rusanov{built.mesh, read_euler_initial_field(path, model), gas, bc,
+                                                 rusanov.solver};
+    AxisymmetricEulerSteadySolver fresh_rusanov{built.mesh, saved.conservative, gas, bc, rusanov.solver};
+    require(seeded_hllc.diagnostics().iteration == 0 && seeded_rusanov.diagnostics().iteration == 0,
+            "Initialization starts from zero iterations in both directions");
+    compare_local(seeded_hllc, fresh_hllc);
+    compare_local(seeded_rusanov, fresh_rusanov);
+    (void)seeded_hllc.observe();
+    (void)fresh_hllc.observe();
+    (void)seeded_rusanov.observe();
+    (void)fresh_rusanov.observe();
+    compare_local(seeded_hllc, fresh_hllc);
+    compare_local(seeded_rusanov, fresh_rusanov);
+}
+
 void test_local_irs_resume()
 {
     using namespace cfd;
@@ -953,6 +1036,8 @@ int main()
                                     test_rejections_tiny_states_and_converged_history);
     failures += cfd::test::run_test("version 2 local decisions and stagnation history", test_local_resume);
     failures += cfd::test::run_test("version 2 Scalar LU-SGS continuation", test_local_scalar_lusgs_resume);
+    failures +=
+        cfd::test::run_test("version 2 stationary HLLC continuation and initialization", test_local_hllc_resume);
     failures += cfd::test::run_test("version 2 IRS continuation and initialization", test_local_irs_resume);
     failures += cfd::test::run_test("version 2 reconstructed SSP-RK2 and HLLC continuation",
                                     test_transient_experimental_resume);

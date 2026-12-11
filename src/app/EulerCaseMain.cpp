@@ -17,6 +17,7 @@
 #include <limits>
 #include <locale>
 #include <memory>
+#include <numeric>
 #include <set>
 #include <sstream>
 #include <type_traits>
@@ -156,7 +157,7 @@ struct Outcome
 };
 
 void metadata(const fs::path &run, const EulerCase &c, const Outcome &result,
-              const std::optional<EulerScalarLuSgsContinuation> scalar_history = std::nullopt)
+              const AxisymmetricEulerSteadySolver *steady = nullptr)
 {
     write_text(run / "metadata.json", [&](auto &out) {
         out << "{\"status\":";
@@ -168,15 +169,33 @@ void metadata(const fs::path &run, const EulerCase &c, const Outcome &result,
             out << "null";
         out << ",\"reason\":";
         write_json_string(out, result.reason);
-        if (const auto *local = std::get_if<EulerLocalSteadyOptions>(&c.settings().solver);
-            local && local->method == EulerLocalSteadyMethod::ScalarLUSGS)
+        const auto *local = std::get_if<EulerLocalSteadyOptions>(&c.settings().solver);
+        if (local && local->method == EulerLocalSteadyMethod::ScalarLUSGS)
         {
             out << ",\"pseudoTimeMethod\":";
             write_json_string(out, to_string(local->method));
             out << ",\"pseudoTimeQualification\":\"Experimental\"";
-            if (scalar_history)
-                out << ",\"spatialAssemblies\":" << scalar_history->assemblies
-                    << ",\"failedDirections\":" << scalar_history->failed_directions;
+            if (steady != nullptr)
+                if (const auto scalar_history = steady->scalar_lusgs_history())
+                    out << ",\"spatialAssemblies\":" << scalar_history->assemblies
+                        << ",\"failedDirections\":" << scalar_history->failed_directions;
+        }
+        if (local && local->flux.method == EulerNumericalFlux::Hllc)
+        {
+            out << ",\"flux\":\"HLLC\",\"fluxQualification\":\"Experimental\",\"hllcFallbackPolicy\":";
+            write_json_string(out, local->flux.fallback == EulerHllcFallback::Reject ? "Reject" : "Rusanov");
+            if (steady != nullptr)
+                if (const auto &hllc = steady->diagnostics().hllc)
+                {
+                    const auto &counts{hllc->fallback.count};
+                    const auto total{std::accumulate(counts.begin(), counts.end(), Index{0})};
+                    out << ",\"hllcEvaluations\":" << hllc->evaluations
+                        << ",\"hllcSuccessful\":" << hllc->evaluations - total << ",\"hllcFallbacks\":" << total
+                        << ",\"hllcFallbackWaveFan\":" << counts[0] << ",\"hllcFallbackStarPressure\":" << counts[1]
+                        << ",\"hllcFallbackStarState\":" << counts[2] << ",\"hllcFallbackRepresentation\":" << counts[3]
+                        << ",\"hllcModelRejections\":" << hllc->model_rejections
+                        << ",\"spatialAssemblies\":" << hllc->assemblies;
+                }
         }
         out << "}\n";
     });
@@ -442,12 +461,12 @@ int execute_case(const Arguments &args, const EulerCase &c, const PreparedMeshRe
     std::cout << "Run directory     " << run.string() << '\n';
     metadata(run, c, {"RUNNING"});
     Outcome outcome;
-    const auto history = [&]() -> std::optional<EulerScalarLuSgsContinuation> {
+    const auto steady = [&]() -> const AxisymmetricEulerSteadySolver * {
         if constexpr (std::is_same_v<Solver, AxisymmetricEulerSteadySolver>)
-            return solver.scalar_lusgs_history();
+            return &solver;
         else
-            return std::nullopt;
-    };
+            return nullptr;
+    }();
     try
     {
         archive_configuration(run, c, &report);
@@ -466,11 +485,11 @@ int execute_case(const Arguments &args, const EulerCase &c, const PreparedMeshRe
         if (outcome.status == "CONVERGED")
         {
             // Commit the status before publishing this converged result.
-            metadata(run, c, outcome, history());
+            metadata(run, c, outcome, steady);
             app::publish_simple_run(root, run);
         }
         else
-            metadata(run, c, outcome, history());
+            metadata(run, c, outcome, steady);
     }
     catch (const std::exception &error)
     {
@@ -479,7 +498,7 @@ int execute_case(const Arguments &args, const EulerCase &c, const PreparedMeshRe
             outcome = {"FAILED", last.accepted_steps, last.rejected_steps, last.time, error.what()};
         else
             outcome = {"FAILED", last.iteration, last.rejected_attempts, {}, error.what()};
-        metadata(run, c, outcome, history());
+        metadata(run, c, outcome, steady);
         throw;
     }
     std::cout << "Status            " << outcome.status << '\n';

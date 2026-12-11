@@ -113,9 +113,10 @@ void emit_history(const EulerLocalSteadyResult &r, const double seconds)
 
 int solve(const std::span<char *const> args)
 {
-    if (args.size() != 8 && args.size() != 9)
+    if (args.size() < 8)
         throw std::invalid_argument(
-            "Usage: cfd_axisymmetric_euler_cdv solve 89|16|75 NX NR A|B|C|D CFL uniform|quasi1d STEPS WALL [strict]");
+            "Usage: cfd_axisymmetric_euler_cdv solve 89|16|75 NX NR A|B|C|D CFL uniform|quasi1d STEPS WALL [strict] "
+            "[--flux rusanov|hllc] [--hllc-fallback reject|rusanov] [--profile-interior-flux on|off]");
     const auto regime{parse_regime(args[0])};
     const auto nx{parse_number<Index>(args[1])}, nr{parse_number<Index>(args[2])};
     const std::string_view method{args[3]}, initialization{args[5]};
@@ -124,9 +125,8 @@ int solve(const std::span<char *const> args)
         throw std::invalid_argument("Expected scheme A, B, C or D.");
     if (initialization != "uniform" && initialization != "quasi1d")
         throw std::invalid_argument("Expected uniform or quasi1d initialization.");
-    const bool strict{args.size() == 9 && std::string_view{args[8]} == "strict"};
-    if (args.size() == 9 && !strict)
-        throw std::invalid_argument("Only strict supersonic outlet may follow WALL.");
+    const bool strict{args.size() > 8 && std::string_view{args[8]} == "strict"};
+    const auto comparison{parse_flux_experiment(args.subspan(strict ? 9 : 8))};
     const auto cfl{parse_number<double>(args[4])}, wall{parse_number<double>(args[7])};
     const auto steps{parse_number<Index>(args[6])};
     constexpr Index cadence{25};
@@ -148,7 +148,8 @@ int solve(const std::span<char *const> args)
                                     .field_change_tolerance = 2.e-6,
                                     .flow_change_tolerance = 2.e-6,
                                     .balance_tolerance = 2.e-6,
-                                    .collect_timings = true};
+                                    .collect_timings = true,
+                                    .flux = comparison.flux};
     if (parity)
     {
         options.spatial_mode = detail::EulerSpatialMode::PolynomialParity;
@@ -159,6 +160,8 @@ int solve(const std::span<char *const> args)
     }
     std::cout << "case," << args[0] << ',' << nx << ',' << nr << ',' << method << ',' << cfl << ',' << initialization
               << ',' << (strict ? "supersonic" : "pressure") << ',' << reference.mass_flow() << '\n';
+    if (comparison.describe)
+        report_flux_selection(std::cout, options.flux);
     // Store precisely the initial means, including each shock-cut axial strip.
     for (Index i = 0; i < nx; ++i)
     {
@@ -167,7 +170,7 @@ int solve(const std::span<char *const> args)
                   << q.total_energy_density << '\n';
     }
     const auto update{method == "B" || method == "D" ? SteadyMethod::Scalar : SteadyMethod::ForwardEuler};
-    SteadyExperiment experiment{mesh, initial, gas, boundary, options, {}, update};
+    SteadyExperiment experiment{mesh, initial, gas, boundary, options, {}, update, comparison.profile_interior};
     auto &solver{experiment.solver()};
     auto start{Clock::now()};
     const auto &begin{solver.observe()};
@@ -180,6 +183,7 @@ int solve(const std::span<char *const> args)
         return boundary_failure ? 3 : 2;
     }
     emit_history(begin, seconds);
+    experiment.report_fallback(std::cout);
 
     Index last_observation{};
     double alpha{1}, minimum_density{solver.diagnostics().minimum_density},
@@ -187,8 +191,11 @@ int solve(const std::span<char *const> args)
     while (solver.diagnostics().status == EulerLocalSteadyStatus::Running)
     {
         start = Clock::now();
+        const auto previous_iteration{solver.diagnostics().iteration};
         const auto &r{solver.iterate()};
         seconds += elapsed(start);
+        if (r.iteration != previous_iteration)
+            experiment.report_fallback(std::cout);
         alpha = std::min(alpha, r.step_scale);
         minimum_density = std::min(minimum_density, r.minimum_density);
         minimum_pressure = std::min(minimum_pressure, r.minimum_pressure);
@@ -209,7 +216,10 @@ int solve(const std::span<char *const> args)
               << ',' << t.forward_seconds << ',' << t.backward_seconds << ',' << to_string(r.failure) << '\n';
     if (!solver.failure_message().empty())
         std::cerr << solver.failure_message() << '\n';
-    report_field(mesh, solver.state(), boundary, options, nx, nr);
+    experiment.report_flux_cost(std::cout);
+    if (comparison.describe)
+        std::cout << "update_workspace," << experiment.memory_bytes() << '\n';
+    report_field(mesh, solver.state(), boundary, options, nx, nr, comparison.describe);
     return 0;
 }
 } // namespace

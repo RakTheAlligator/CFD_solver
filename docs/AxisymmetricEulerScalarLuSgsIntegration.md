@@ -68,7 +68,7 @@ python=.quality-tools/cad-3.15.2-26.04/python
 | `pseudoTime/method ScalarLUSGS` | Experimental, steady Euler with Rusanov, CFL input in `(0, 64]` |
 | Constant, Linear, AxisParity | Supported according to existing reconstruction, limiter and positivity contracts |
 | IRS plus Scalar LU-SGS, even with zero IRS coefficient | Rejected |
-| Stationary HLLC, transient Scalar LU-SGS, native Block LU-SGS | Unavailable |
+| HLLC with Scalar LU-SGS, transient Scalar LU-SGS, native Block LU-SGS | Unavailable in `cfd_euler_case` |
 | Exact `Restart` | Same model, method and numerical settings. The checkpoint restores history and counters, and rebuilds derived workspace on demand. |
 | `InitializeFrom` | Transfer the conservative means between explicit and scalar methods in either direction on the same physical model. Start a fresh monitor. |
 
