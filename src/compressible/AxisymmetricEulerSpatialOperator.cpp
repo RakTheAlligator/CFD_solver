@@ -271,6 +271,20 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(
 
 AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(AxisymmetricEulerSpatialOperator &&) noexcept =
     default;
+
+void AxisymmetricEulerSpatialOperator::reserve_fallback_points(EulerSpatialAssembly &alternate)
+{
+    if (!collect_hllc_fallback_points_)
+        return;
+    const auto &mesh{mesh_.get()};
+    Index points{};
+    for (Index face = 0; face < mesh.face_count(); ++face)
+        if (!mesh.face_adjacencies()[face].is_boundary())
+            points += linear_ != nullptr ? linear_->quadrature.face_points(face).size() : 1;
+    assembly_.hllc_fallback_points_.reserve(points);
+    alternate.hllc_fallback_points_.reserve(points);
+}
+
 AxisymmetricEulerSpatialOperator::~AxisymmetricEulerSpatialOperator() = default;
 
 void AxisymmetricEulerSpatialOperator::validate_boundary_state(const Mesh &mesh, const ConservativeField &field,
@@ -316,23 +330,23 @@ EulerFieldSummary AxisymmetricEulerSpatialOperator::summarize(const Conservative
 void AxisymmetricEulerSpatialOperator::assemble(const ConservativeField &field, double *boundary_seconds,
                                                 const std::span<const EulerIntegralQuantities> additional_cell_sources,
                                                 double *reconstruction_seconds, double *limiting_seconds,
-                                                double *positivity_seconds)
+                                                double *positivity_seconds, double *interior_seconds)
 {
     assemble_into(field, assembly_, boundary_seconds, additional_cell_sources, reconstruction_seconds, limiting_seconds,
-                  positivity_seconds);
+                  positivity_seconds, interior_seconds);
 }
 
 void AxisymmetricEulerSpatialOperator::assemble_into(
     const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds,
     const std::span<const EulerIntegralQuantities> additional_cell_sources, double *reconstruction_seconds,
-    double *limiting_seconds, double *positivity_seconds)
+    double *limiting_seconds, double *positivity_seconds, double *interior_seconds)
 {
     if (linear_ != nullptr)
         assemble_impl<true, false>(field, output, boundary_seconds, additional_cell_sources, nullptr,
-                                   reconstruction_seconds, limiting_seconds, positivity_seconds);
+                                   reconstruction_seconds, limiting_seconds, positivity_seconds, interior_seconds);
     else
         assemble_impl<false, false>(field, output, boundary_seconds, additional_cell_sources, nullptr, nullptr, nullptr,
-                                    nullptr);
+                                    nullptr, interior_seconds);
 }
 
 void AxisymmetricEulerSpatialOperator::assemble_traced(
@@ -344,18 +358,18 @@ void AxisymmetricEulerSpatialOperator::assemble_traced(
     if (storage_overlaps(additional_cell_sources, trace.face_fluxes()))
         throw std::invalid_argument("Euler assembly trace cannot overlap the additional cell sources.");
     if (linear_ != nullptr)
-        assemble_impl<true, true>(field, assembly_, nullptr, additional_cell_sources, &trace, nullptr, nullptr,
+        assemble_impl<true, true>(field, assembly_, nullptr, additional_cell_sources, &trace, nullptr, nullptr, nullptr,
                                   nullptr);
     else
         assemble_impl<false, true>(field, assembly_, nullptr, additional_cell_sources, &trace, nullptr, nullptr,
-                                   nullptr);
+                                   nullptr, nullptr);
 }
 
 template <bool Linear, bool Traced>
 void AxisymmetricEulerSpatialOperator::assemble_impl(
     const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds,
     const std::span<const EulerIntegralQuantities> additional_cell_sources, EulerSpatialAssemblyTrace *trace,
-    double *reconstruction_seconds, double *limiting_seconds, double *positivity_seconds)
+    double *reconstruction_seconds, double *limiting_seconds, double *positivity_seconds, double *interior_seconds)
 {
     const Mesh &mesh{mesh_.get()};
     if (field.size() != mesh.cell_count() || output.residual_.size() != mesh.cell_count())
@@ -433,7 +447,13 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
                 return timed_boundary_flux(left, normal, boundary_conditions_.condition(group), gas_,
                                            boundary_group_areas_[group], boundary_seconds);
             }
-            return interior_flux_(left, right(), normal, gas_);
+            if (interior_seconds == nullptr)
+                return interior_flux_(left, right(), normal, gas_);
+            const auto neighbor{right()};
+            const auto start{Clock::now()};
+            const auto value{interior_flux_(left, neighbor, normal, gas_)};
+            *interior_seconds += std::chrono::duration<double>(Clock::now() - start).count();
+            return value;
         };
         IntegratedFaceFlux flux;
         const auto add_point = [&](const EulerNumericalFluxResult &value, const double weight, const Index point) {

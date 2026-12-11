@@ -1,11 +1,14 @@
 #include "EulerLuSgsSteady.hpp"
 
+#include "EulerLimiterArguments.hpp"
+
 #include "cfd/mesh/Mesh.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <ostream>
 
 namespace cfd::verification::lusgs
 {
@@ -54,6 +57,30 @@ std::string_view steady_method_name(const SteadyMethod method)
         return "block-lusgs";
     }
     throw std::invalid_argument("Unknown experimental steady method.");
+}
+
+FluxExperimentOptions parse_flux_experiment(const std::span<char *const> switches)
+{
+    FluxExperimentOptions selected;
+    if (switches.size() % 2 != 0)
+        throw std::invalid_argument("Each steady flux switch requires a value.");
+    for (Index i = 0; i < switches.size(); i += 2)
+    {
+        const std::string_view key{switches[i]}, value{switches[i + 1]};
+        if (key == "--profile-interior-flux" && (value == "on" || value == "off"))
+            selected.profile_interior = value == "on";
+        else if (!parse_euler_flux_option(key, value, selected.flux))
+            throw std::invalid_argument("Unknown steady flux switch: " + std::string{key});
+    }
+    selected.describe = !switches.empty();
+    (void)select_euler_flux(selected.flux);
+    return selected;
+}
+
+void report_flux_selection(std::ostream &out, const EulerFluxOptions &flux)
+{
+    out << "steady_flux," << (flux.method == EulerNumericalFlux::Hllc ? "hllc" : "rusanov") << ','
+        << (flux.fallback == EulerHllcFallback::Reject ? "reject" : "rusanov") << '\n';
 }
 
 SteadyDirection::SteadyDirection(const AxisymmetricGeometry &geometry, const EulerBoundaryConditions &boundaries,
@@ -242,7 +269,8 @@ Index SteadyDirection::memory_bytes() const noexcept
 SteadyExperiment::SteadyExperiment(const BorrowedMesh mesh, const ConservativeField &initial,
                                    const CaloricallyPerfectGas gas, const EulerBoundaryConditions &boundaries,
                                    const EulerLocalSteadyOptions options,
-                                   const std::span<const EulerIntegralQuantities> sources, const SteadyMethod method)
+                                   const std::span<const EulerIntegralQuantities> sources, const SteadyMethod method,
+                                   const bool profile_interior)
     : solver_(
           mesh, initial, gas, boundaries,
           [&] {
@@ -264,8 +292,10 @@ SteadyExperiment::SteadyExperiment(const BorrowedMesh mesh, const ConservativeFi
                   direction_.value().compute(accepted, assembly.residual(), steps, output);
               }};
           }(),
-          method == SteadyMethod::BlockCoupled ? 8.0 : 64.0)
+          method == SteadyMethod::BlockCoupled ? 8.0 : 64.0, true, profile_interior)
 {
+    if (method == SteadyMethod::BlockCoupled && options.flux.method == EulerNumericalFlux::Hllc)
+        throw std::invalid_argument("The HLLC spatial comparison uses explicit Euler or Scalar LU-SGS.");
     if (method == SteadyMethod::BlockCoupled)
         direction_.emplace(solver_.geometry(), boundaries, gas, method, options.collect_timings);
 }
@@ -286,11 +316,39 @@ DirectionStatistics SteadyExperiment::statistics() const noexcept
     return direction_ ? direction_->statistics() : DirectionStatistics{};
 }
 
-const ConservativeField &SteadyExperiment::raw_residual() const
+void SteadyExperiment::report_fallback(std::ostream &out) const
+{
+    if (!has_raw_residual() || solver_.options_.flux.fallback != EulerHllcFallback::Rusanov)
+        return;
+    for (const auto &point : raw_assembly().hllc_fallback_points())
+        out << "hllc_fallback," << solver_.diagnostics().iteration << ',' << point.face << ',' << point.point << ','
+            << static_cast<unsigned>(point.reason) << '\n';
+}
+
+void SteadyExperiment::report_flux_cost(std::ostream &out) const
+{
+    if (solver_.profile_interior_flux_)
+        out << "interior_flux_cost," << solver_.interior_flux_seconds_ << '\n';
+    if (solver_.options_.flux.method == EulerNumericalFlux::Hllc)
+    {
+        const auto &alternate{solver_.alternate_assembly_};
+        const auto memory{solver_.spatial_.assembly().fallback_workspace_bytes() +
+                          (alternate ? alternate->fallback_workspace_bytes() : 0)};
+        out << "hllc_model_rejections," << solver_.hllc_model_rejections_ << '\n';
+        out << "hllc_fallback_workspace," << memory << '\n';
+    }
+}
+
+const detail::EulerSpatialAssembly &SteadyExperiment::raw_assembly() const
 {
     if (!solver_.spatial_residual_ready_)
         throw std::logic_error("The experimental steady residual has not been assembled.");
-    return solver_.accepted_assembly().residual();
+    return solver_.accepted_assembly();
+}
+
+const ConservativeField &SteadyExperiment::raw_residual() const
+{
+    return raw_assembly().residual();
 }
 
 Index SteadyExperiment::memory_bytes() const noexcept

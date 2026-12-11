@@ -817,7 +817,8 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
             "[--positivity none|contraction] [--limiter none|nishikawa-r3] "
             "[--residual-smoothing none|implicit-jacobi --irs-coefficient EPS --irs-sweeps 2|4] "
             "[--restart FILE | --initialize-from FILE] [--checkpoint NEW_FILE] [--stop-after N] [--timings on|off] "
-            "[--steady-method forward-euler|scalar-lusgs|block-lusgs]");
+            "[--steady-method forward-euler|scalar-lusgs|block-lusgs] "
+            "[--flux rusanov|hllc] [--hllc-fallback reject|rusanov]");
     std::optional<lusgs::SteadyMethod> method;
     std::vector<std::string_view> numerical;
     for (Index i = 0; i < checkpoint.numerical.size(); i += 2)
@@ -836,10 +837,15 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
         }
     }
     const auto controls{parse_euler_steady_numerics(numerical)};
+    const bool hllc{controls.spatial.flux.method == EulerNumericalFlux::Hllc};
+    if (hllc && (checkpoint.restart || checkpoint.seed || checkpoint.output))
+        throw std::invalid_argument("Stationary HLLC verification does not read or write checkpoints.");
+    if (hllc && !method)
+        method = lusgs::SteadyMethod::ForwardEuler;
     const bool uses_checkpoint{checkpoint.restart || checkpoint.seed || checkpoint.output ||
                                checkpoint.stop_after != 0};
     const bool scalar{method == lusgs::SteadyMethod::Scalar};
-    if (method && (controls.smoothing.method != EulerResidualSmoothing::None || (!scalar && uses_checkpoint)))
+    if (method && (controls.smoothing.method != EulerResidualSmoothing::None || (!scalar && !hllc && uses_checkpoint)))
         throw std::invalid_argument(
             "All steady experiment methods require no IRS; only Scalar LU-SGS supports continuation.");
     const std::string_view domain{args[2]}, mesh_type{args[4]}, initialization{args[10]};
@@ -917,7 +923,7 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
                 u.total_energy_density *= 1 + .007 * s;
                 initial.set_state(cell, u);
             }
-        if (method && !uses_checkpoint)
+        if (method && (!uses_checkpoint || hllc))
         {
             experiment = std::make_unique<lusgs::SteadyExperiment>(mesh, initial, gas, fixture.boundaries, options,
                                                                    ref.sources, *method);
@@ -949,6 +955,8 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
     std::cout << std::scientific << std::setprecision(17);
     std::cout << "steady_case," << domain << ',' << nx << ',' << mesh_type << ',' << args[5] << ',' << options.cfl
               << ',' << tolerance << ',' << initialization << ',' << mesh.cell_count() << ',' << seconds(setup) << '\n';
+    if (hllc)
+        lusgs::report_flux_selection(std::cout, options.flux);
     std::cout << "steady_setup," << mesh_seconds << ',' << reference_seconds << ',' << solver_setup_seconds << ','
               << static_cast<int>(options.collect_timings) << '\n';
     Index interior_faces{}, boundary_faces{}, skipped_faces{};
@@ -992,7 +1000,10 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
     const auto start{Clock::now()};
     if (!had_observation)
         emit(solver.observe());
-    const auto initial_iteration{solver.diagnostics().iteration};
+    if (experiment)
+        experiment->report_fallback(std::cout);
+    auto fallback_iteration{solver.diagnostics().iteration};
+    const auto initial_iteration{fallback_iteration};
     if (checkpoint.restart || checkpoint.seed)
         std::cout << "steady_segment," << (checkpoint.restart ? "restart" : "initialize") << ',' << initial_iteration
                   << '\n';
@@ -1003,6 +1014,11 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
            (checkpoint.stop_after == 0 || solver.diagnostics().iteration - initial_iteration < checkpoint.stop_after))
     {
         const auto &result{solver.iterate()};
+        if (experiment && fallback_iteration != result.iteration)
+        {
+            experiment->report_fallback(std::cout);
+            fallback_iteration = result.iteration;
+        }
         min_scale = std::min(min_scale, result.step_scale);
         min_density = std::min(min_density, result.minimum_density);
         min_pressure = std::min(min_pressure, result.minimum_pressure);
@@ -1031,6 +1047,7 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
     if (experiment && method)
     {
         const auto profile{experiment->statistics()};
+        experiment->report_flux_cost(std::cout);
         std::cout << "steady_experiment," << lusgs::steady_method_name(*method) << ',' << experiment->assemblies()
                   << ',' << profile.failed_directions << ',' << profile.minimum_block_rcond << ','
                   << profile.omitted_wall_blocks << ',' << experiment->memory_bytes() << '\n';

@@ -53,7 +53,7 @@ struct EulerLocalSteadyOptions
     detail::EulerSpatialMode spatial_mode{detail::EulerSpatialMode::Constant};
     EulerReconstructionLimiterOptions limiter{};
     EulerPositivity positivity{EulerPositivity::None};
-    EulerFluxOptions flux{}; ///< Rusanov with no HLLC fallback is the only supported steady flux.
+    EulerFluxOptions flux{}; ///< HLLC is available through the verification pilots.
     EulerResidualSmoothingOptions residual_smoothing{};
     EulerLocalSteadyMethod method{EulerLocalSteadyMethod::ForwardEulerLocal};
 };
@@ -77,7 +77,8 @@ enum class EulerLocalSteadyFailure : std::uint8_t
     CandidateMean,
     Reconstruction,
     Boundary,
-    Arithmetic
+    Arithmetic,
+    HllcModel ///< Verification-only candidate or accepted-state Riemann model failure.
 };
 
 [[nodiscard]] const char *to_string(EulerLocalSteadyFailure failure) noexcept;
@@ -248,7 +249,8 @@ class AxisymmetricEulerSteadySolver
                                   EulerBoundaryConditions conditions, EulerLocalSteadyOptions options,
                                   std::span<const Index> cell_regions,
                                   std::span<const EulerIntegralQuantities> additional_cell_sources,
-                                  std::optional<ExperimentalDirection> experimental_direction, double maximum_cfl);
+                                  std::optional<ExperimentalDirection> experimental_direction, double maximum_cfl,
+                                  bool verification, bool profile_interior_flux = false);
 
     void prepare_spatial_residual();
     void observe_current();
@@ -267,6 +269,9 @@ class AxisymmetricEulerSteadySolver
     std::optional<detail::EulerSpatialAssembly> alternate_assembly_;
     std::optional<detail::EulerImplicitResidualSmoothing> smoothing_;
     double residual_smoothing_seconds_{};
+    bool profile_interior_flux_{};
+    double interior_flux_seconds_{};
+    Index hllc_model_rejections_{};
     // An empty callable selects native Euler with the same full candidate assembly as LU-SGS.
     std::optional<ExperimentalDirection> experimental_direction_;
     std::unique_ptr<detail::EulerScalarLuSgs> scalar_lusgs_;

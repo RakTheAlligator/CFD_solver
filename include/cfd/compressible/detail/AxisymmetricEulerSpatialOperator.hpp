@@ -85,6 +85,11 @@ class EulerSpatialAssembly
         return hllc_fallback_points_;
     }
 
+    [[nodiscard]] Index fallback_workspace_bytes() const noexcept
+    {
+        return hllc_fallback_points_.capacity() * sizeof(EulerHllcFallbackPoint);
+    }
+
   private:
     ConservativeField residual_;
     std::vector<double> wave_sums_;
@@ -151,18 +156,21 @@ class AxisymmetricEulerSpatialOperator
     AxisymmetricEulerSpatialOperator &operator=(AxisymmetricEulerSpatialOperator &&) = delete;
     ~AxisymmetricEulerSpatialOperator();
 
+    /// Preallocate the configured fallback point ledger for both exchangeable assemblies.
+    void reserve_fallback_points(EulerSpatialAssembly &alternate);
+
     /// An optional source span contains one integrated rate per cell.
     void assemble(const ConservativeField &field, double *boundary_seconds = nullptr,
                   std::span<const EulerIntegralQuantities> additional_cell_sources = {},
                   double *reconstruction_seconds = nullptr, double *limiting_seconds = nullptr,
-                  double *positivity_seconds = nullptr);
+                  double *positivity_seconds = nullptr, double *interior_seconds = nullptr);
 
     /// Performs the same operation into separate caller-owned storage. On failure
     /// the supplied storage is incomplete; the default assembly remains intact.
     void assemble_into(const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds = nullptr,
                        std::span<const EulerIntegralQuantities> additional_cell_sources = {},
                        double *reconstruction_seconds = nullptr, double *limiting_seconds = nullptr,
-                       double *positivity_seconds = nullptr);
+                       double *positivity_seconds = nullptr, double *interior_seconds = nullptr);
 
     /// Also records per-face and per-cell integrals. The trace must match this
     /// mesh and its storage must not overlap the additional source span.
@@ -241,7 +249,7 @@ class AxisymmetricEulerSpatialOperator
     void assemble_impl(const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds,
                        std::span<const EulerIntegralQuantities> additional_cell_sources,
                        EulerSpatialAssemblyTrace *trace, double *reconstruction_seconds, double *limiting_seconds,
-                       double *positivity_seconds);
+                       double *positivity_seconds, double *interior_seconds);
 
     BorrowedMesh mesh_;
     AxisymmetricGeometry geometry_;

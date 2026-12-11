@@ -111,10 +111,50 @@ void report_fluxes(const Mesh &mesh, const AxisymmetricGeometry &geometry, const
     }
     std::cout << '\n';
 }
+
+std::array<double, 4> entropy_variables(const CaloricallyPerfectGas &gas, const ConservativeState &u)
+{
+    const auto q{gas.evaluate(u).primitive};
+    const double entropy{std::log(q.pressure) - gas.gamma() * std::log(q.density)};
+    const double ratio{q.density / q.pressure};
+    return {(gas.gamma() - entropy) / (gas.gamma() - 1) -
+                .5 * ratio * (q.velocity_x * q.velocity_x + q.velocity_r * q.velocity_r),
+            ratio * q.velocity_x, ratio * q.velocity_r, -ratio};
+}
+
+void report_internal_entropy(const Mesh &mesh, const AxisymmetricGeometry &geometry, const ConservativeField &state,
+                             const CaloricallyPerfectGas &gas, const EulerSpatialAssemblyTrace &trace)
+{
+    std::vector<std::array<double, 4>> variables;
+    variables.reserve(state.size());
+    for (Index cell = 0; cell < state.size(); ++cell)
+        variables.push_back(entropy_variables(gas, state.state(cell)));
+
+    long double net{}, negative{};
+    for (Index face = 0; face < mesh.face_count(); ++face)
+    {
+        const auto adjacent{mesh.face_adjacencies()[face]};
+        if (adjacent.is_boundary())
+            continue;
+        const auto left{state.state(adjacent.owner)}, right{state.state(adjacent.neighbor)};
+        const auto surface{geometry.face_area_vectors()[face]};
+        const auto flux{trace.face_fluxes()[face]};
+        const std::array<double, 4> rates{flux.mass, flux.momentum_x, flux.momentum_r, flux.energy};
+        long double production{static_cast<long double>(right.momentum_x - left.momentum_x) * surface.x +
+                               static_cast<long double>(right.momentum_r - left.momentum_r) * surface.y};
+        for (Index k = 0; k < rates.size(); ++k)
+            production -=
+                static_cast<long double>(variables[adjacent.neighbor].at(k) - variables[adjacent.owner].at(k)) *
+                rates.at(k);
+        net += production;
+        negative += std::min(0.L, production);
+    }
+    std::cout << "internal_entropy," << net << ',' << negative << '\n';
+}
 } // namespace
 
 void report_field(const Mesh &mesh, const ConservativeField &state, const EulerBoundaryConditions &boundaries,
-                  const EulerLocalSteadyOptions &options, const Index nx, const Index nr)
+                  const EulerLocalSteadyOptions &options, const Index nx, const Index nr, const bool report_entropy)
 {
     const CaloricallyPerfectGas gas{heat_capacity_ratio, gas_constant};
     const bool parity{options.spatial_mode == EulerSpatialMode::PolynomialParity};
@@ -165,6 +205,8 @@ void report_field(const Mesh &mesh, const ConservativeField &state, const EulerB
     }
     std::cout << "outlet," << outlet_points << ',' << supersonic_points << ',' << min_mach << ',' << max_mach << '\n';
     report_fluxes(mesh, geometry, trace, op.assembly(), nx);
+    if (report_entropy)
+        report_internal_entropy(mesh, geometry, state, gas, trace);
 
     Index skipped{};
     const auto point_sample = [&](const Index cell, const Point2 p) {
