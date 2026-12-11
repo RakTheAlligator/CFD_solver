@@ -141,9 +141,10 @@ the existing global step reduction. An unusable model on the current
 accepted state is reported immediately because halving the step cannot
 alter those traces. This is a transactional check, with no a priori
 positivity guarantee for Euler or SSP-RK2 updates with geometric sources.
-Stationary solvers keep their existing Rusanov path. The historical
-checkpoint encoding continues to require the legacy Rusanov setup.
-Attempts to save or resume with HLLC are rejected.
+Version 1 checkpoints continue to require the legacy Rusanov setup.
+Version 2 supports HLLC in the transient solver and in the experimental
+[stationary ForwardEulerLocal path](AxisymmetricEulerSteadyHllcIntegration.md).
+See the [continuation contracts](EulerContinuationCheckpoint.md).
 
 ## Comparative verification
 

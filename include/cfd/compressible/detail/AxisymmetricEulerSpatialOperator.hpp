@@ -156,8 +156,10 @@ class AxisymmetricEulerSpatialOperator
     AxisymmetricEulerSpatialOperator &operator=(AxisymmetricEulerSpatialOperator &&) = delete;
     ~AxisymmetricEulerSpatialOperator();
 
-    /// Preallocate the configured fallback point ledger for both exchangeable assemblies.
-    void reserve_fallback_points(EulerSpatialAssembly &alternate);
+    [[nodiscard]] Index interior_flux_point_count() const;
+
+    /// Preallocate configured fallback location ledgers for both exchangeable assemblies.
+    void reserve_fallback_points(EulerSpatialAssembly &alternate, Index points);
 
     /// An optional source span contains one integrated rate per cell.
     void assemble(const ConservativeField &field, double *boundary_seconds = nullptr,

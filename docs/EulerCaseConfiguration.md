@@ -104,8 +104,15 @@ provenance and modification status for each row.
 `Constant`, `Linear` and `AxisParity` are exposed. Weighted least squares
 is the fixed gradient method for the reconstructed modes. Internal spatial
 comparison modes used by verification pilots remain in those pilots.
-`Rusanov` applies to both regimes. `HLLC` applies to transient Euler and
-can use `Reject` or `Rusanov` fallback. Constant reconstruction disables
+`Rusanov` is the default in both regimes. `HLLC` is experimental for
+transient Euler and for steady Euler with `pseudoTime/method ForwardEulerLocal`
+and `residualSmoothing/type None`. In either regime, `convection/fallback`
+defaults to `Reject`. Set it explicitly to `Rusanov` to allow a fallback
+at an interior quadrature point where HLLC fails. The application rejects
+steady HLLC with `ScalarLUSGS` or `ImplicitJacobi`. See the
+[stationary HLLC integration and its qualification limits](AxisymmetricEulerSteadyHllcIntegration.md).
+
+Constant reconstruction disables
 limiting and contraction controls. The `None` limiter disables R3-only
 parameters, including `Face`, `WLS` and `Vertex` bounds. The C++ defaults
 for the active solver and limiter options come from their existing option

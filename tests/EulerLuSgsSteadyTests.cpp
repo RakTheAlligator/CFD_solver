@@ -180,6 +180,25 @@ void check_native_method_combinations()
     reject();
 }
 
+void compare_hllc_forward_euler(AxisymmetricEulerSteadySolver &native, SteadyExperiment &pilot, Index iterations)
+{
+    auto &reference{pilot.solver()};
+    require(native.observe() == reference.observe(), "Public and pilot HLLC observe the same initial state");
+    for (Index step = 0; step < iterations; ++step)
+    {
+        const auto actual{native.iterate()};
+        require(actual == reference.iterate(), "Public and pilot HLLC diagnostics agree, including raw residuals");
+        require(std::ranges::equal(native.local_steps(), reference.local_steps()),
+                "Public and pilot HLLC accept identical pseudo-steps");
+        const auto &a{native.state()};
+        const auto &b{reference.state()};
+        require(std::ranges::equal(a.density(), b.density()) && std::ranges::equal(a.momentum_x(), b.momentum_x()) &&
+                    std::ranges::equal(a.momentum_r(), b.momentum_r()) &&
+                    std::ranges::equal(a.total_energy_density(), b.total_energy_density()),
+                "Public and pilot HLLC accept identical conservative states");
+    }
+}
+
 void check_hllc_steady_residual()
 {
     const auto built{build_mesh(make_euler_tube(4, 3))};
@@ -265,6 +284,15 @@ void check_hllc_steady_residual()
                          "HLLC uniform flow cannot acquire radial momentum");
     }
 
+    for (const auto *initial : std::array<const ConservativeField *, 2>{&uniform, &field})
+    {
+        auto comparison{options};
+        comparison.minimum_iterations = 5;
+        AxisymmetricEulerSteadySolver native{mesh, *initial, gas, boundaries, comparison};
+        SteadyExperiment pilot{mesh, *initial, gas, boundaries, comparison, {}, SteadyMethod::ForwardEuler};
+        compare_hllc_forward_euler(native, pilot, comparison.minimum_iterations);
+    }
+
     SteadyDirection implicit{op.geometry(), boundaries, gas, SteadyMethod::Scalar, false};
     const ConservativeField zero{field.size(), {0, 0, 0, 0}};
     const std::vector<double> steps(field.size(), .01);
@@ -304,6 +332,15 @@ void check_hllc_steady_transactions()
                     !mesh.face_adjacencies()[point.face].is_boundary(),
                 "The fallback ledger preserves shared interior face and quadrature identifiers");
 
+    auto fallback_options{options};
+    fallback_options.cfl = 1e-4;
+    AxisymmetricEulerSteadySolver native_fallback{mesh, diverging, gas, boundaries, fallback_options};
+    SteadyExperiment pilot_fallback{mesh, diverging, gas, boundaries, fallback_options, {}, SteadyMethod::ForwardEuler};
+    compare_hllc_forward_euler(native_fallback, pilot_fallback, 5);
+    const auto &diagnostics{native_fallback.diagnostics()};
+    require(diagnostics.iteration == 5 && diagnostics.hllc && diagnostics.hllc->fallback.count[1] > 0,
+            "The public fallback path advanced using the Rusanov fallback");
+
     options.flux.fallback = EulerHllcFallback::Reject;
     detail::AxisymmetricEulerSpatialOperator rest_op{
         mesh,        gas, boundaries, options.spatial_mode, EulerStencilExtent::Automatic, {}, EulerPositivity::None,
@@ -325,6 +362,12 @@ void check_hllc_steady_transactions()
     for (Index cell = 0; cell < initial.size(); ++cell)
         require(rejected.solver().state().state(cell).momentum_x == 0 && rejected.solver().local_steps()[cell] == 0,
                 "Rejected HLLC transaction preserves state and accepted steps");
+    AxisymmetricEulerSteadySolver native_rejected{mesh, initial, gas, boundaries, options, {}, sources};
+    require(native_rejected.iterate() == failed &&
+                std::ranges::equal(native_rejected.local_steps(), rejected.solver().local_steps()) &&
+                std::ranges::equal(native_rejected.state().momentum_x(), initial.momentum_x()),
+            "Public strict HLLC rejects the same candidate transaction");
+
     options.maximum_step_attempts = 8;
     SteadyExperiment retried{mesh, initial, gas, boundaries, options, sources, SteadyMethod::ForwardEuler};
     const auto &accepted{retried.solver().iterate()};

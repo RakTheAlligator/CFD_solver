@@ -272,15 +272,20 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(
 AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(AxisymmetricEulerSpatialOperator &&) noexcept =
     default;
 
-void AxisymmetricEulerSpatialOperator::reserve_fallback_points(EulerSpatialAssembly &alternate)
+Index AxisymmetricEulerSpatialOperator::interior_flux_point_count() const
 {
-    if (!collect_hllc_fallback_points_)
-        return;
     const auto &mesh{mesh_.get()};
     Index points{};
     for (Index face = 0; face < mesh.face_count(); ++face)
-        if (!mesh.face_adjacencies()[face].is_boundary())
+        if (face_areas_[face] > 0.0 && !mesh.face_adjacencies()[face].is_boundary())
             points += linear_ != nullptr ? linear_->quadrature.face_points(face).size() : 1;
+    return points;
+}
+
+void AxisymmetricEulerSpatialOperator::reserve_fallback_points(EulerSpatialAssembly &alternate, const Index points)
+{
+    if (!collect_hllc_fallback_points_)
+        return;
     assembly_.hllc_fallback_points_.reserve(points);
     alternate.hllc_fallback_points_.reserve(points);
 }

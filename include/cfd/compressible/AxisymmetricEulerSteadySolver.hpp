@@ -53,7 +53,7 @@ struct EulerLocalSteadyOptions
     detail::EulerSpatialMode spatial_mode{detail::EulerSpatialMode::Constant};
     EulerReconstructionLimiterOptions limiter{};
     EulerPositivity positivity{EulerPositivity::None};
-    EulerFluxOptions flux{}; ///< HLLC is available through the verification pilots.
+    EulerFluxOptions flux{}; ///< Experimental HLLC is supported with ForwardEulerLocal and no IRS.
     EulerResidualSmoothingOptions residual_smoothing{};
     EulerLocalSteadyMethod method{EulerLocalSteadyMethod::ForwardEulerLocal};
 };
@@ -78,7 +78,7 @@ enum class EulerLocalSteadyFailure : std::uint8_t
     Reconstruction,
     Boundary,
     Arithmetic,
-    HllcModel ///< Verification-only candidate or accepted-state Riemann model failure.
+    HllcModel ///< Candidate or accepted-state Riemann model failure.
 };
 
 [[nodiscard]] const char *to_string(EulerLocalSteadyFailure failure) noexcept;
@@ -91,6 +91,15 @@ struct EulerRegionResidual
     std::array<double, 4> normalized_residual{};
     std::array<double, 4> maximum_cell_residual{};
     bool operator==(const EulerRegionResidual &) const = default;
+};
+
+struct EulerLocalSteadyHllcDiagnostics
+{
+    Index evaluations{}; ///< Interior points in assemblies used to advance accepted iterations.
+    EulerHllcDiagnostics fallback;
+    Index model_rejections{}; ///< Rejected candidate assemblies with an HLLC model failure.
+    Index assemblies{};       ///< Physical assembly attempts, excluding cache reconstruction on restart.
+    bool operator==(const EulerLocalSteadyHllcDiagnostics &) const = default;
 };
 
 struct EulerLocalSteadyResult
@@ -115,6 +124,7 @@ struct EulerLocalSteadyResult
     EulerLocalSteadyStatus status{EulerLocalSteadyStatus::Running};
     EulerLocalSteadyFailure failure{EulerLocalSteadyFailure::None};
     EulerPositivityDiagnostics positivity; ///< Spatial evaluations used for accepted Jacobi updates, cumulative.
+    std::optional<EulerLocalSteadyHllcDiagnostics> hllc{};
     bool operator==(const EulerLocalSteadyResult &) const = default;
 };
 
@@ -131,6 +141,7 @@ struct EulerLocalSteadyRestartState
     EulerResidualSmoothingOptions residual_smoothing{};
     EulerLocalSteadyMethod method{EulerLocalSteadyMethod::ForwardEulerLocal};
     std::optional<EulerScalarLuSgsContinuation> scalar_lusgs{};
+    EulerFluxOptions flux{};
 };
 
 /// Local pseudo-time iteration of the existing Euler FV residual.
@@ -271,7 +282,7 @@ class AxisymmetricEulerSteadySolver
     double residual_smoothing_seconds_{};
     bool profile_interior_flux_{};
     double interior_flux_seconds_{};
-    Index hllc_model_rejections_{};
+    Index hllc_points_per_assembly_{};
     // An empty callable selects native Euler with the same full candidate assembly as LU-SGS.
     std::optional<ExperimentalDirection> experimental_direction_;
     std::unique_ptr<detail::EulerScalarLuSgs> scalar_lusgs_;

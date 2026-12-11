@@ -329,12 +329,12 @@ void SteadyExperiment::report_flux_cost(std::ostream &out) const
 {
     if (solver_.profile_interior_flux_)
         out << "interior_flux_cost," << solver_.interior_flux_seconds_ << '\n';
-    if (solver_.options_.flux.method == EulerNumericalFlux::Hllc)
+    if (const auto &hllc = solver_.diagnostics().hllc)
     {
         const auto &alternate{solver_.alternate_assembly_};
         const auto memory{solver_.spatial_.assembly().fallback_workspace_bytes() +
                           (alternate ? alternate->fallback_workspace_bytes() : 0)};
-        out << "hllc_model_rejections," << solver_.hllc_model_rejections_ << '\n';
+        out << "hllc_model_rejections," << hllc->model_rejections << '\n';
         out << "hllc_fallback_workspace," << memory << '\n';
     }
 }

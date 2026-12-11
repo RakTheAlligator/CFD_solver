@@ -904,7 +904,14 @@ void test_steady_discretization_options()
     auto o{options()};
     const auto construct = [&] { const AxisymmetricEulerSteadySolver solver{built.mesh, field, gas, bc, o}; };
     o.flux.method = EulerNumericalFlux::Hllc;
-    require_throws_with_message<std::invalid_argument>(construct, "Rusanov", "Stationary HLLC must be rejected.");
+    construct();
+    o.method = EulerLocalSteadyMethod::ScalarLUSGS;
+    require_throws_with_message<std::invalid_argument>(construct, "ForwardEulerLocal",
+                                                       "User HLLC with ScalarLUSGS must be rejected.");
+    o.method = EulerLocalSteadyMethod::ForwardEulerLocal;
+    o.residual_smoothing = {EulerResidualSmoothing::ImplicitJacobi, .1, 2};
+    require_throws_with_message<std::invalid_argument>(construct, "smoothing None", "HLLC with IRS must be rejected.");
+    o.residual_smoothing = {};
     o.flux = {};
     o.positivity = EulerPositivity::ConservativeContraction;
     require_throws_with_message<std::invalid_argument>(construct, "positivity requires", "Contraction needs a slope.");
