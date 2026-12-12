@@ -208,6 +208,61 @@ void test_rejection_at_both_stages()
     check_retry(retry, control, 1);
 }
 
+void test_hlle_transaction_and_fallback_ledger()
+{
+    const auto built{build_mesh(make_euler_tube(4, 2))};
+    const auto &mesh{built.mesh};
+    const auto bc{euler_tube_conditions()};
+    ConservativeField field{mesh.cell_count()};
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        const double u{mesh.cell_centers()[cell].x < .5 ? -2.5 : 2.5};
+        field.set_state(cell, gas.to_conservative({1, u, 0, .4}));
+    }
+    const AxisymmetricEulerOptions fallback_options{.time_integrator = rk2,
+                                                    .flux = {EulerNumericalFlux::Hllc, EulerHllcFallback::Hlle},
+                                                    .collect_hllc_fallback_points = true};
+    AxisymmetricEulerSolver rescued{mesh, field, gas, bc, fallback_options};
+    const auto &accepted{rescued.step(1e-4)};
+    require(accepted.accepted_steps == 1 && accepted.rejected_steps == 0 &&
+                accepted.hllc_fallback.count == std::array<Index, 4>{0, 4, 0, 0},
+            "Both RK stages count the two swept diaphragm faces once");
+    for (const auto stage : {0U, 1U})
+    {
+        const auto points{rescued.hllc_fallback_points(stage)};
+        require(points.size() == 2, "Fallback provenance tracks accepted RK stages individually");
+        for (const auto &point : points)
+            require(point.point == 0 && point.flux == EulerNumericalFlux::Hlle &&
+                        point.reason == EulerHllcFailure::StarPressure &&
+                        !mesh.face_adjacencies()[point.face].is_boundary() &&
+                        std::abs(mesh.face_centers()[point.face].x - .5) < tolerance,
+                    "Only the interior diaphragm uses HLLE for the rejected model pressure");
+    }
+    check_vector(values(accepted.balance_error), {}, "Shared fallback flux cancels in the conservative balance");
+    require_throws_with_message<std::logic_error>([&] { (void)rescued.restart_state(); }, "Experimental HLLE",
+                                                  "Experimental fallback has no exact restart");
+
+    const auto trial_mesh{build_mesh(make_euler_tube(3, 1))};
+    const ConservativeField rest{3, gas.to_conservative({1e300, 0, 0, 1e300})};
+    const std::array sources{EulerIntegralQuantities{}, EulerIntegralQuantities{0, 1e304, 0, 1e307},
+                             EulerIntegralQuantities{}};
+    const AxisymmetricEulerOptions hlle{
+        .cfl = 1, .maximum_step_attempts = 1, .time_integrator = rk2, .flux = {EulerNumericalFlux::Hlle}};
+    AxisymmetricEulerSolver solver{trial_mesh.mesh, rest, gas, bc, hlle, sources};
+    auto before{solver.diagnostics()};
+    const double cached_dt{solver.evaluate_cfl().time_step};
+    require(cached_dt > .0625, "The trial is capped before the initial CFL limit");
+    require_throws_with_message<std::runtime_error>([&] { (void)solver.step(.0625); }, "second-stage assembly",
+                                                    "An unrepresentable trial flux must reject the entire step");
+    ++before.rejected_steps;
+    require(solver.diagnostics() == before && solver.evaluate_cfl().time_step == cached_dt,
+            "HLLE trial failure preserves time, diagnostics and the accepted wave bound");
+    check_same_field(solver.state(), rest);
+    (void)solver.step(1e-6);
+    require(solver.diagnostics().accepted_steps == 1 && solver.diagnostics().rejected_steps == 1,
+            "The same admissible initial state can advance at a reduced step");
+}
+
 void test_stage_boundary_rejection()
 {
     const auto built{build_mesh(make_euler_tube(1, 1))};
@@ -274,6 +329,8 @@ int main()
     const int boundary{run_test("SSP-RK2 characteristic stage rejection", test_stage_boundary_rejection)};
     const int reconstruction{
         run_test("Retry candidate reconstruction only", test_reconstructed_trial_and_initial_failure)};
-    return cfd::test::finish_tests(coefficients + contracts + retry + boundary + reconstruction,
+    const int hlle{
+        run_test("HLLE transaction and accepted fallback provenance", test_hlle_transaction_and_fallback_ledger)};
+    return cfd::test::finish_tests(coefficients + contracts + retry + boundary + reconstruction + hlle,
                                    "Euler time integration");
 }

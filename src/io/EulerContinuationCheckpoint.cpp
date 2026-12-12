@@ -32,6 +32,8 @@ void put_discretization(std::ostream &out, const detail::EulerSpatialMode mode,
                         const EulerReconstructionLimiterOptions &limiter, const EulerPositivity positivity,
                         const EulerFluxOptions &flux)
 {
+    if (flux.uses_hlle())
+        throw std::invalid_argument("Euler checkpoint: experimental HLLE does not support exact continuation.");
     put(out, static_cast<unsigned>(mode), static_cast<unsigned>(limiter.method), static_cast<unsigned>(limiter.bounds),
         limiter.regularization, limiter.reference_length, limiter.reference_density, limiter.reference_speed,
         static_cast<unsigned>(positivity), static_cast<unsigned>(flux.method), static_cast<unsigned>(flux.fallback));

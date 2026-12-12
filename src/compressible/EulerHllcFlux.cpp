@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <string>
 
 namespace cfd
 {
@@ -71,23 +72,32 @@ EulerNumericalFluxResult hllc(const ConservativeState &left, const ConservativeS
             result.fallback_reason = reason;
             return result;
         }
-        else
-            throw EulerHllcModelError(failure_message(reason));
+        if constexpr (Fallback == EulerHllcFallback::Hlle)
+        {
+            if (reason == EulerHllcFailure::StarPressure || reason == EulerHllcFailure::StarState)
+            {
+                try
+                {
+                    auto result{detail::hlle_evaluated(left, right, normal, l, r, gas.gamma())};
+                    result.fallback_reason = reason;
+                    result.fallback_flux = EulerNumericalFlux::Hlle;
+                    return result;
+                }
+                catch (const EulerHlleModelError &error)
+                {
+                    throw EulerHlleModelError(std::string{failure_message(reason)} +
+                                              " HLLE fallback failed: " + error.what());
+                }
+            }
+        }
+        throw EulerHllcModelError(failure_message(reason));
     };
 
     const auto ul{normal_velocity(l.primitive, normal)}, ur{normal_velocity(r.primitive, normal)};
     const long double al{l.thermodynamics.sound_speed}, ar{r.thermodynamics.sound_speed};
-    const auto wl{std::sqrt(static_cast<long double>(left.density))};
-    const auto wr{std::sqrt(static_cast<long double>(right.density))};
-    const auto right_weight{wr / (wl + wr)}, left_weight{wl / (wl + wr)};
-    const long double dx{static_cast<long double>(r.primitive.velocity_x) - l.primitive.velocity_x};
-    const long double dr{static_cast<long double>(r.primitive.velocity_r) - l.primitive.velocity_r};
-    // Equivalent to (gamma-1)*(H_Roe-|v_Roe|^2/2), without cancellation.
-    const auto roe_sound{std::sqrt(left_weight * al * al + right_weight * ar * ar +
-                                   .5L * (gas.gamma() - 1) * left_weight * right_weight * (dx * dx + dr * dr))};
+    const auto [roe_normal, roe_sound]{detail::roe_normal_and_sound(l, r, ul, ur, gas.gamma())};
     if (!std::isfinite(roe_sound))
         return fail(EulerHllcFailure::Representation);
-    const auto roe_normal{std::lerp(ul, ur, right_weight)};
     const auto sl{std::min({ul - al, ur - ar, roe_normal - roe_sound})};
     const auto sr{std::max({ul + al, ur + ar, roe_normal + roe_sound})};
     const auto wave{std::max(std::abs(sl), std::abs(sr))};
@@ -160,7 +170,14 @@ EulerFluxKernel select_euler_flux(const EulerFluxOptions options)
             return hllc<EulerHllcFallback::Reject>;
         case EulerHllcFallback::Rusanov:
             return hllc<EulerHllcFallback::Rusanov>;
+        case EulerHllcFallback::Hlle:
+            return hllc<EulerHllcFallback::Hlle>;
         }
+        break;
+    case EulerNumericalFlux::Hlle:
+        if (options.fallback == EulerHllcFallback::Reject)
+            return [](const ConservativeState &l, const ConservativeState &r, const Vector2 &n,
+                      const CaloricallyPerfectGas &gas) { return compute_hlle_flux(l, r, n, gas); };
         break;
     }
     throw std::invalid_argument("Unsupported Euler numerical flux and fallback combination.");

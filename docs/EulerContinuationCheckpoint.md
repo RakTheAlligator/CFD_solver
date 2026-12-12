@@ -78,6 +78,11 @@ reference residuals and counters from the new solver. Stationary HLLC
 stores aggregate fallback counts. The optional
 `monitoring/checkpointFallbackPoints` setting applies to transient HLLC.
 
+The experimental transient HLLE pilot configurations, including HLLC
+with HLLE fallback, do not support exact continuation. They can start
+from a compatible conservative field through `read_euler_initial_field`.
+The v1 and v2 checkpoint representations retain their existing formats.
+
 For Scalar LU-SGS, exact continuation also retains the lifetime assembly
 attempt and failed-direction counts, and records whether the accepted raw
 assembly was available at the split. The new solver builds the implicit

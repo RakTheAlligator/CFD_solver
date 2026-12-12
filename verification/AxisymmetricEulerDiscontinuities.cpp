@@ -44,8 +44,12 @@ Problem problem(const std::string_view name)
         return {{.445, .698, 0, 3.528}, {.5, 0, 0, .571}, .05, .01};
     if (name == "double" || name == "double-seeded")
         return {{1, -2.5, 0, .4}, {1, 2.5, 0, .4}, .05, .01};
+    if (name == "double-near-vacuum")
+        return {{1, -3.70, 0, .4}, {1, 3.70, 0, .4}, .05, .01};
     if (name == "transonic")
         return {{1, .75, 0, 1}, {.125, 0, 0, .1}, .05, .01};
+    if (name == "contact")
+        return {{1, .5, 0, 1}, {.125, .5, 0, 1}, .05, .01};
     if (name == "pressure" || name == "pressure-seeded")
         return {{1, 0, 0, 1000}, {1, 0, 0, .01}, .004, .0015};
     if (name == "standing-shock" || name == "standing-shock-seeded")
@@ -281,7 +285,10 @@ void advance(AxisymmetricEulerSolver &solver, const Mesh &mesh, const Axisymmetr
                     const auto adjacent{mesh.face_adjacencies()[point.face]};
                     std::cout << "fallback_point," << step.time << ',' << stage << ',' << point.face << ','
                               << point.point << ',' << static_cast<int>(point.reason) << ',' << adjacent.owner << ','
-                              << adjacent.neighbor << '\n';
+                              << adjacent.neighbor;
+                    if (point.flux == EulerNumericalFlux::Hlle)
+                        std::cout << ",hlle";
+                    std::cout << '\n';
                 }
         if (step.time >= triggers.at(next_snapshot))
         {
@@ -291,6 +298,12 @@ void advance(AxisymmetricEulerSolver &solver, const Mesh &mesh, const Axisymmetr
     }
     const auto &result{solver.diagnostics()};
     const auto final{components(result.integrals)};
+    const auto interior_faces{
+        std::ranges::count_if(mesh.face_adjacencies(), [](const auto &face) { return !face.is_boundary(); })};
+    const Index points_per_face{options.spatial_mode == EulerSpatialDiscretization::Constant ? 1U : 2U};
+    const Index stages{options.time_integrator == EulerTimeIntegrator::ForwardEuler ? 1U : 2U};
+    std::cout << "accepted_interior_flux_evaluations,"
+              << static_cast<Index>(interior_faces) * points_per_face * stages * result.accepted_steps << '\n';
     std::cout << "run," << result.time << ',' << result.accepted_steps << ',' << result.rejected_steps << ',' << min_dt
               << ',' << max_dt << ',' << below_cap << ',' << min_rho << ',' << min_pressure << ',' << wall << '\n';
     const auto &t{solver.timings()};
@@ -320,7 +333,7 @@ int main(const int argc, char **argv)
         if (positional_euler_arguments(args).size() != 7 || args.size() % 2 == 0)
             throw std::invalid_argument(
                 "Usage: cfd_axisymmetric_euler_discontinuities fixture A|B|C|D nx nr topology cap_divisor "
-                "[--flux rusanov|hllc] [--hllc-fallback reject|rusanov] [--snapshots matched]");
+                "[--flux rusanov|hllc|hlle] [--hllc-fallback reject|rusanov|hlle] [--snapshots matched]");
         const auto start{Clock::now()};
         const std::string_view name{args[1]};
         const auto data{problem(name)};
@@ -330,9 +343,9 @@ int main(const int argc, char **argv)
         for (Index i = 7; i < args.size(); i += 2)
             if (std::string_view{args[i]} == "--snapshots" && std::string_view{args[i + 1]} == "matched")
                 matched_snapshots = true;
-            else if (!parse_euler_flux_option(args[i], args[i + 1], options.flux))
+            else if (!parse_euler_flux_option(args[i], args[i + 1], options.flux, true))
                 throw std::invalid_argument("Unknown discontinuity study option.");
-        options.collect_hllc_fallback_points = options.flux.fallback == EulerHllcFallback::Rusanov;
+        options.collect_hllc_fallback_points = options.flux.fallback != EulerHllcFallback::Reject;
         const auto nx{positive_index(args[3])}, nr{positive_index(args[4])}, divisor{positive_index(args[6])};
         const auto shape{topology(args[5])};
         if (nx > 400 || nr > 40 || divisor > 4 || ((standing || name == "radial") && shape != EulerTubeCells::Quad))
@@ -399,7 +412,16 @@ int main(const int argc, char **argv)
                   << ',' << mesh.cell_count() << ',' << mesh.face_count() << ',' << data.end << ',' << options.cfl
                   << ',' << cap << ',' << seconds(start) << '\n';
         if (options.flux.method == EulerNumericalFlux::Hllc)
-            std::cout << "flux,hllc," << (options.collect_hllc_fallback_points ? "rusanov" : "reject") << '\n';
+        {
+            const auto fallback{options.flux.fallback};
+            std::cout << "flux,hllc,"
+                      << (fallback == EulerHllcFallback::Hlle      ? "hlle"
+                          : fallback == EulerHllcFallback::Rusanov ? "rusanov"
+                                                                   : "reject")
+                      << '\n';
+        }
+        else if (options.flux.method == EulerNumericalFlux::Hlle)
+            std::cout << "flux,hlle,reject\n";
         try
         {
             advance(solver, mesh, options, data.end, cap, matched_snapshots);

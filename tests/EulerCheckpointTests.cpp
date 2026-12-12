@@ -896,6 +896,20 @@ void test_transient_restart_and_initialization()
     changed = controls;
     changed.spatial_mode = EulerSpatialDiscretization::PolynomialParity;
     reject(changed);
+    for (const auto flux : {EulerFluxOptions{EulerNumericalFlux::Hlle},
+                            EulerFluxOptions{EulerNumericalFlux::Hllc, EulerHllcFallback::Hlle}})
+    {
+        changed = controls;
+        changed.flux = flux;
+        const EulerTransientCheckpointConfiguration experimental{model, changed};
+        require_throws_with_message<std::invalid_argument>([&] { (void)read_euler_checkpoint(path, experimental); },
+                                                           "experimental HLLE", "Refuse an experimental exact read.");
+        require_throws_with_message<std::invalid_argument>(
+            [&] { write_euler_checkpoint(path, experimental, {saved}, EulerCheckpointPublication::Replace); },
+            "Experimental HLLE", "Refuse an experimental exact write before publication.");
+        const AxisymmetricEulerSolver hlle_seed{mesh, read_euler_initial_field(path, model), gas, bc, changed};
+        equal_fields(hlle_seed.state(), saved.conservative);
+    }
     const EulerCheckpointConfiguration legacy{mesh, gas, bc, {}, {}, {}};
     require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(path, legacy); },
                                                     "unknown version", "The v1 reader must reject a v2 file.");

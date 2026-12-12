@@ -183,6 +183,8 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Co
 
 AxisymmetricEulerRestartState AxisymmetricEulerSolver::restart_state() const
 {
+    if (options_.flux.uses_hlle())
+        throw std::logic_error("Experimental HLLE does not support exact Euler continuation.");
     return {ConservativeField{state()}, result_, fallback_points_, first_stage_fallback_count_,
             additional_cell_sources_.size()};
 }
@@ -194,6 +196,8 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Ax
     : AxisymmetricEulerSolver(mesh_ref, restart.conservative, gas, std::move(conditions), options,
                               additional_cell_sources)
 {
+    if (options.flux.uses_hlle())
+        throw std::invalid_argument("Experimental HLLE does not support exact Euler continuation.");
     const auto &d{restart.diagnostics};
     for (const double value :
          {d.time, d.time_step, d.cfl, d.radial_pressure_source_rate, d.boundary_outflow_rate.mass,
@@ -233,7 +237,8 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Ax
         const auto &point{restart.fallback_points.at(i)};
         const auto reason{static_cast<Index>(point.reason)};
         if (point.face >= mesh.face_count() || mesh.face_adjacencies()[point.face].is_boundary() ||
-            point.point >= point_count || reason == 0 || reason > counts.count.size())
+            point.point >= point_count || reason == 0 || reason > counts.count.size() ||
+            point.flux != EulerNumericalFlux::Rusanov)
             throw std::invalid_argument("Euler restart has an invalid fallback point.");
         if (i != 0 && i != restart.first_stage_fallback_count)
         {
@@ -296,6 +301,10 @@ const detail::EulerSpatialAssembly *AxisymmetricEulerSolver::assemble_candidate(
         failure = std::string{context} + ": " + error.what();
     }
     catch (const EulerHllcModelError &error)
+    {
+        failure = std::string{context} + ": " + error.what();
+    }
+    catch (const EulerHlleModelError &error)
     {
         failure = std::string{context} + ": " + error.what();
     }

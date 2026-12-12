@@ -58,6 +58,8 @@ EulerLocalSteadyPseudoTimeIdentity pseudo_time_identity(const EulerLocalSteadyOp
 
 detail::EulerSpatialMode steady_spatial_mode(const EulerLocalSteadyOptions &options, const bool verification)
 {
+    if (options.flux.uses_hlle())
+        throw std::invalid_argument("Experimental HLLE is available only in transient Euler verification.");
     using Mode = detail::EulerSpatialMode;
     if (options.spatial_mode != Mode::Constant && options.spatial_mode != Mode::Linear &&
         options.spatial_mode != Mode::PolynomialParity)

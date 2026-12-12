@@ -44,6 +44,10 @@ template <typename Calculate, typename Context> auto with_point_context(Calculat
     {
         throw EulerHllcModelError(context() + ": " + error.what());
     }
+    catch (const EulerHlleModelError &error)
+    {
+        throw EulerHlleModelError(context() + ": " + error.what());
+    }
     catch (const std::runtime_error &error)
     {
         throw std::runtime_error(context() + ": " + error.what());
@@ -466,10 +470,11 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
             if (value.fallback_reason != EulerHllcFailure::None)
             {
                 ++output.hllc_fallback_.count.at(static_cast<Index>(value.fallback_reason) - 1);
+                const EulerHllcFallbackPoint entry{face, point, value.fallback_reason, value.fallback_flux};
                 if (collect_hllc_fallback_points_)
-                    output.hllc_fallback_points_.push_back({face, point, value.fallback_reason});
+                    output.hllc_fallback_points_.push_back(entry);
                 if constexpr (Traced)
-                    trace->hllc_fallback_points_.push_back({face, point, value.fallback_reason});
+                    trace->hllc_fallback_points_.push_back(entry);
             }
         };
         if constexpr (Linear)
@@ -503,6 +508,10 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
             catch (const EulerHllcModelError &error)
             {
                 throw EulerHllcModelError("Euler flux on face " + std::to_string(face) + ": " + error.what());
+            }
+            catch (const EulerHlleModelError &error)
+            {
+                throw EulerHlleModelError("Euler flux on face " + std::to_string(face) + ": " + error.what());
             }
         }
 

@@ -160,6 +160,7 @@ add_library(
     src/compressible/EulerLuSgs.cpp
     src/compressible/EulerScalarLuSgs.cpp
     src/compressible/EulerHllcFlux.cpp
+    src/compressible/EulerHlleFlux.cpp
     src/compressible/AxisymmetricEulerQuadrature.cpp
     src/compressible/AxisymmetricEulerReconstruction.cpp
     src/compressible/AxisymmetricEulerLimiter.cpp
