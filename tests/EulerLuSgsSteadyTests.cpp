@@ -416,6 +416,20 @@ void check_hlle_stationary_residual_and_steps()
             require(solver.local_steps()[cell] ==
                         static_cast<double>(.5L * solver.geometry().cell_volumes()[cell] / spectrum[cell]),
                     "The local pseudo-step uses the physical HLLE spectrum");
+        if (method == SteadyMethod::ForwardEuler)
+        {
+            AxisymmetricEulerSteadySolver native{mesh, field, gas, bc, options};
+            require(native.observe() == initial && native.iterate() == advanced &&
+                        std::ranges::equal(native.local_steps(), solver.local_steps()),
+                    "Native HLLE reproduces the pilot observation and update");
+            const auto &a{native.state()};
+            const auto &b{solver.state()};
+            require(std::ranges::equal(a.density(), b.density()) &&
+                        std::ranges::equal(a.momentum_x(), b.momentum_x()) &&
+                        std::ranges::equal(a.momentum_r(), b.momentum_r()) &&
+                        std::ranges::equal(a.total_energy_density(), b.total_energy_density()),
+                    "Native and pilot HLLE use the same conservative update");
+        }
         cfd::test::require_throws<std::logic_error>([&] { (void)solver.restart_state(); },
                                                     "A stationary HLLE pilot must refuse exact continuation");
 
@@ -425,9 +439,11 @@ void check_hlle_stationary_residual_and_steps()
                 "Uniform-axisymmetric HLLE flow has balanced fluxes and source");
         require(equilibrium.solver().iterate().rejected_attempts == 0, "Uniform HLLE flow remains admissible");
     }
+    auto unsupported{options};
+    unsupported.method = EulerLocalSteadyMethod::ScalarLUSGS;
     cfd::test::require_throws<std::invalid_argument>(
-        [&] { (void)AxisymmetricEulerSteadySolver{mesh, field, gas, bc, options}; },
-        "The native user solver must not expose HLLE yet");
+        [&] { (void)AxisymmetricEulerSteadySolver{mesh, field, gas, bc, unsupported}; },
+        "Native HLLE cannot use Scalar LU-SGS");
 
     SteadyDirection implicit{transient.geometry(), bc, gas, SteadyMethod::Scalar, false};
     const ConservativeField zero{field.size(), {0, 0, 0, 0}};
@@ -457,21 +473,22 @@ void check_hlle_stationary_transaction()
     // The small revolved face area keeps the assembled retest within range.
     const std::array source{EulerIntegralQuantities{}, EulerIntegralQuantities{0, scale * 6e302, 0, scale * 6e305},
                             EulerIntegralQuantities{}};
-    SteadyExperiment stopped{mesh, rest, gas, bc, options, source, SteadyMethod::ForwardEuler};
-    const auto &failed{stopped.solver().iterate()};
+    AxisymmetricEulerSteadySolver stopped{mesh, rest, gas, bc, options, {}, source};
+    const auto &failed{stopped.iterate()};
     require(failed.failure == EulerLocalSteadyFailure::HlleModel && failed.rejected_attempts == 1 &&
-                failed.iteration == 0 && stopped.assemblies() == 2,
+                failed.iteration == 0,
             "An unusable HLLE trial rejects the transaction and reports its own failure kind");
-    require(std::ranges::equal(stopped.solver().state().total_energy_density(), rest.total_energy_density()) &&
-                std::ranges::equal(stopped.solver().state().momentum_x(), rest.momentum_x()) &&
-                std::ranges::all_of(stopped.solver().local_steps(), [](const double dt) { return dt == 0; }),
+    require(std::ranges::equal(stopped.state().total_energy_density(), rest.total_energy_density()) &&
+                std::ranges::equal(stopped.state().momentum_x(), rest.momentum_x()) &&
+                std::ranges::all_of(stopped.local_steps(), [](const double dt) { return dt == 0; }),
             "HLLE trial failure preserves accepted means and pseudo-steps");
+    AxisymmetricEulerSteadySolver terminal{mesh, stopped.restart_state(), gas, bc, options, {}, source};
+    require(terminal.iterate() == failed, "A restored HLLE model failure must stay terminal");
     options.maximum_step_attempts = 8;
-    SteadyExperiment retried{mesh, rest, gas, bc, options, source, SteadyMethod::ForwardEuler};
-    const auto &accepted{retried.solver().iterate()};
+    AxisymmetricEulerSteadySolver retried{mesh, rest, gas, bc, options, {}, source};
+    const auto &accepted{retried.iterate()};
     require(accepted.iteration == 1 && accepted.rejected_attempts > 0 && accepted.step_scale < 1,
-            "An HLLE trial that failed at the original step can succeed after halving: " +
-                retried.solver().failure_message());
+            "An HLLE trial that failed at the original step can succeed after halving: " + retried.failure_message());
 }
 
 void check_hlle_stationary_fallback()

@@ -183,10 +183,8 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Co
 
 AxisymmetricEulerRestartState AxisymmetricEulerSolver::restart_state() const
 {
-    if (options_.flux.uses_hlle())
-        throw std::logic_error("Experimental HLLE does not support exact Euler continuation.");
-    return {ConservativeField{state()}, result_, fallback_points_, first_stage_fallback_count_,
-            additional_cell_sources_.size()};
+    return {ConservativeField{state()},      result_,      fallback_points_, first_stage_fallback_count_,
+            additional_cell_sources_.size(), options_.flux};
 }
 
 AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const AxisymmetricEulerRestartState &restart,
@@ -196,8 +194,8 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Ax
     : AxisymmetricEulerSolver(mesh_ref, restart.conservative, gas, std::move(conditions), options,
                               additional_cell_sources)
 {
-    if (options.flux.uses_hlle())
-        throw std::invalid_argument("Experimental HLLE does not support exact Euler continuation.");
+    if (restart.flux.method != options.flux.method || restart.flux.fallback != options.flux.fallback)
+        throw std::invalid_argument("Euler restart has incompatible flux or fallback policy.");
     const auto &d{restart.diagnostics};
     for (const double value :
          {d.time, d.time_step, d.cfl, d.radial_pressure_source_rate, d.boundary_outflow_rate.mass,
@@ -215,9 +213,12 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Ax
         !(d.positivity.minimum_coefficient >= 0 && d.positivity.minimum_coefficient <= 1) ||
         ((options.positivity == EulerPositivity::None || d.accepted_steps == 0) &&
          d.positivity != EulerPositivityDiagnostics{}) ||
-        ((options.flux.fallback != EulerHllcFallback::Rusanov || d.accepted_steps == 0) &&
+        ((options.flux.fallback == EulerHllcFallback::Reject || d.accepted_steps == 0) &&
          d.hllc_fallback != EulerHllcDiagnostics{}))
         throw std::invalid_argument("Euler restart has inconsistent times, counters or accepted-state diagnostics.");
+    const bool hlle_fallback{options.flux.fallback == EulerHllcFallback::Hlle};
+    if (hlle_fallback && (d.hllc_fallback.count[0] != 0 || d.hllc_fallback.count[3] != 0))
+        throw std::invalid_argument("Euler restart contains ineligible HLLE fallback reasons.");
     if (d.accepted_steps == 0 && (d.boundary_outflow_rate != EulerIntegralQuantities{} ||
                                   d.radial_pressure_source_rate != 0 || d.balance_error != EulerIntegralQuantities{}))
         throw std::invalid_argument("Euler restart initial state cannot contain accepted-step rates or defects.");
@@ -238,7 +239,7 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Ax
         const auto reason{static_cast<Index>(point.reason)};
         if (point.face >= mesh.face_count() || mesh.face_adjacencies()[point.face].is_boundary() ||
             point.point >= point_count || reason == 0 || reason > counts.count.size() ||
-            point.flux != EulerNumericalFlux::Rusanov)
+            point.flux != (hlle_fallback ? EulerNumericalFlux::Hlle : EulerNumericalFlux::Rusanov))
             throw std::invalid_argument("Euler restart has an invalid fallback point.");
         if (i != 0 && i != restart.first_stage_fallback_count)
         {

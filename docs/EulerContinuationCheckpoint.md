@@ -78,10 +78,24 @@ reference residuals and counters from the new solver. Stationary HLLC
 stores aggregate fallback counts. The optional
 `monitoring/checkpointFallbackPoints` setting applies to transient HLLC.
 
-The experimental transient HLLE pilot configurations, including HLLC
-with HLLE fallback, do not support exact continuation. They can start
-from a compatible conservative field through `read_euler_initial_field`.
-The v1 and v2 checkpoint representations retain their existing formats.
+Version 2 supports primary HLLE with transient ForwardEuler or SSP-RK2
+and steady ForwardEulerLocal without residual smoothing. It also
+supports transient HLLC with HLLE fallback. The existing numerical
+identity fields distinguish the method (Rusanov 0, HLLC 1, HLLE 2)
+and policy (Reject 0, Rusanov 1, HLLE 2). The record layout is
+unchanged. For transient HLLC, the only admissible rescue flux is the
+one in the validated numerical identity, so each stored location
+continues to contain only its face, quadrature index and reason.
+HLLE rescue locations may have only StarPressure or StarState
+reasons. A new stationary HLLE terminal failure can record
+`HLLE_MODEL` using the existing failure field.
+
+An older exact reader cannot substitute Rusanov or HLLC when either
+saved numerical identity field differs. Version 1 remains restricted
+to its historical configuration. The stationary HLLE/Scalar LU-SGS
+and stationary HLLC/HLLE rescue experiments do not support exact
+continuation. `InitializeFrom` intentionally reads only the stored
+means with the same mesh, EOS and boundary identity.
 
 For Scalar LU-SGS, exact continuation also retains the lifetime assembly
 attempt and failed-direction counts, and records whether the accepted raw

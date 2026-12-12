@@ -239,8 +239,15 @@ void test_hlle_transaction_and_fallback_ledger()
                     "Only the interior diaphragm uses HLLE for the rejected model pressure");
     }
     check_vector(values(accepted.balance_error), {}, "Shared fallback flux cancels in the conservative balance");
-    require_throws_with_message<std::logic_error>([&] { (void)rescued.restart_state(); }, "Experimental HLLE",
-                                                  "Experimental fallback has no exact restart");
+    const auto saved{rescued.restart_state()};
+    AxisymmetricEulerSolver restored{mesh, saved, gas, bc, fallback_options};
+    require(restored.restart_state().fallback_points == saved.fallback_points && restored.diagnostics() == accepted,
+            "The exact restart retains the accepted HLLE fallback records");
+    auto invalid{saved};
+    invalid.fallback_points.front().flux = EulerNumericalFlux::Rusanov;
+    require_throws_with_message<std::invalid_argument>(
+        [&] { (void)AxisymmetricEulerSolver{mesh, invalid, gas, bc, fallback_options}; }, "invalid fallback point",
+        "Restoration must not substitute a different rescue flux");
 
     const auto trial_mesh{build_mesh(make_euler_tube(3, 1))};
     const ConservativeField rest{3, gas.to_conservative({1e300, 0, 0, 1e300})};

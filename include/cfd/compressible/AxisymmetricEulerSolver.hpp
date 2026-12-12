@@ -74,6 +74,7 @@ struct AxisymmetricEulerRestartState
     std::vector<detail::EulerHllcFallbackPoint> fallback_points{};
     Index first_stage_fallback_count{};
     Index additional_source_count{};
+    EulerFluxOptions flux{};
 };
 
 /// Current-state CFL proposal, before final-time clipping or positivity retries.
@@ -137,6 +138,12 @@ class AxisymmetricEulerSolver
     [[nodiscard]] const AxisymmetricGeometry &geometry() const noexcept
     {
         return spatial_.geometry();
+    }
+
+    /// Interior quadrature evaluations in one complete spatial assembly.
+    [[nodiscard]] Index interior_flux_point_count() const
+    {
+        return spatial_.interior_flux_point_count();
     }
 
     [[nodiscard]] const AxisymmetricEulerTimings &timings() const noexcept

@@ -36,6 +36,12 @@ struct Directory
     Directory &operator=(Directory &&) = delete;
 };
 
+std::string read_bytes(const std::filesystem::path &path)
+{
+    std::ifstream in{path, std::ios::binary};
+    return {std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+}
+
 cfd::EulerSteadyOptions monitor_options()
 {
     return {.residual_tolerance = 1e-14,
@@ -402,14 +408,19 @@ void test_local_resume()
     std::vector<Index> regions(uniform.size());
     for (Index cell = 0; cell < regions.size(); ++cell)
         regions.at(cell) = cell % 2 == 0 ? 11 : 29;
-    for (auto mode : {EulerSpatialDiscretization::Constant, EulerSpatialDiscretization::Linear,
-                      EulerSpatialDiscretization::PolynomialParity})
+    for (const auto [mode, flux] :
+         {std::pair{EulerSpatialDiscretization::Constant, EulerNumericalFlux::Rusanov},
+          std::pair{EulerSpatialDiscretization::Linear, EulerNumericalFlux::Rusanov},
+          std::pair{EulerSpatialDiscretization::PolynomialParity, EulerNumericalFlux::Rusanov},
+          std::pair{EulerSpatialDiscretization::Constant, EulerNumericalFlux::Hlle},
+          std::pair{EulerSpatialDiscretization::PolynomialParity, EulerNumericalFlux::Hlle}})
     {
         EulerLocalSteadyOptions options{.maximum_iterations = 30,
                                         .check_interval = 3,
                                         .minimum_iterations = 1,
                                         .consecutive_checks = 4,
-                                        .spatial_mode = mode};
+                                        .spatial_mode = mode,
+                                        .flux = {flux}};
         if (mode == EulerSpatialDiscretization::PolynomialParity)
         {
             options.limiter.method = ReconstructionLimiter::NishikawaR3;
@@ -417,7 +428,9 @@ void test_local_resume()
         }
         const EulerLocalCheckpointConfiguration configuration{model, options, regions};
         AxisymmetricEulerSteadySolver continuous{built.mesh, uniform, gas, bc, options, regions};
-        const auto initial_file{directory.path / (std::to_string(static_cast<unsigned>(mode)) + "-initial.chk")};
+        const auto label{std::to_string(static_cast<unsigned>(mode)) + "-" +
+                         std::to_string(static_cast<unsigned>(flux))};
+        const auto initial_file{directory.path / (label + "-initial.chk")};
         write_euler_checkpoint(initial_file, configuration, continuous.restart_state());
         const auto initial_state{read_euler_checkpoint(initial_file, configuration)};
         require(!initial_state.monitor.observed, "A virgin checkpoint must not synthesize a check.");
@@ -426,7 +439,7 @@ void test_local_resume()
         require(continuous.restart_state().monitor.stable_checks == 3 &&
                     continuous.diagnostics().observation_iteration == 9,
                 "The split must precede the final check and retain a stale observation.");
-        const auto path{directory.path / (std::to_string(static_cast<unsigned>(mode)) + "-steady.chk")};
+        const auto path{directory.path / (label + "-steady.chk")};
         write_euler_checkpoint(path, configuration, continuous.restart_state());
         auto resumed_configuration{configuration};
         resumed_configuration.solver.maximum_wall_seconds *= 2;
@@ -441,6 +454,9 @@ void test_local_resume()
                     resumed.diagnostics().iteration == 12,
                 "Restored convergence must occur at the same confirmation.");
         write_euler_checkpoint(path, configuration, resumed.restart_state(), EulerCheckpointPublication::Replace);
+        const auto complete{directory.path / (label + "-full.chk")};
+        write_euler_checkpoint(complete, configuration, continuous.restart_state());
+        require(read_bytes(path) == read_bytes(complete), "Local split and uninterrupted checkpoint bytes must match.");
         const auto terminal_state{read_euler_checkpoint(path, configuration)};
         AxisymmetricEulerSteadySolver terminal{built.mesh, terminal_state, gas, bc, options, regions};
         require(terminal.iterate().iteration == 12 &&
@@ -488,12 +504,6 @@ void test_local_resume()
     }
     require(resumed.diagnostics().status == EulerLocalSteadyStatus::Stagnated && resumed.diagnostics().iteration == 6,
             "The restored residual references must select the same stagnant iteration.");
-}
-
-std::string read_bytes(const std::filesystem::path &path)
-{
-    std::ifstream in{path, std::ios::binary};
-    return {std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
 }
 
 void test_local_scalar_lusgs_resume()
@@ -759,21 +769,33 @@ void test_transient_experimental_resume()
     const auto bc{verification::euler_tube_conditions()};
     const EulerCheckpointModel model{built.mesh, gas, bc};
     const auto &mesh{built.mesh};
-    for (const auto flux : {EulerNumericalFlux::Rusanov, EulerNumericalFlux::Hllc})
+    using Flux = EulerNumericalFlux;
+    using Fallback = EulerHllcFallback;
+    using Time = EulerTimeIntegrator;
+    const std::array cases{std::pair{EulerFluxOptions{Flux::Rusanov}, Time::SspRk2},
+                           std::pair{EulerFluxOptions{Flux::Hllc, Fallback::Rusanov}, Time::SspRk2},
+                           std::pair{EulerFluxOptions{Flux::Hlle}, Time::ForwardEuler},
+                           std::pair{EulerFluxOptions{Flux::Hlle}, Time::SspRk2},
+                           std::pair{EulerFluxOptions{Flux::Hllc, Fallback::Hlle}, Time::SspRk2}};
+    for (const auto &[flux, time] : cases)
     {
-        const bool hllc{flux == EulerNumericalFlux::Hllc};
+        const bool hllc{flux.method == Flux::Hllc};
         ConservativeField field{mesh.cell_count()};
         for (Index cell = 0; cell < field.size(); ++cell)
         {
             const auto x{mesh.cell_centers()[cell].x};
-            field.set_state(cell, gas.to_conservative(hllc ? PrimitiveState{1, x < .5 ? -2.5 : 2.5, 0, .4}
-                                                           : PrimitiveState{1 + .1 * x, .2, 0, 1}));
+            auto state{PrimitiveState{1 + .1 * x, .2, 0, 1}};
+            if (hllc)
+                state = x < .5                            ? PrimitiveState{1, -2.5, 0, .4}
+                        : flux.fallback == Fallback::Hlle ? PrimitiveState{.7, 1.9, 0, .3}
+                                                          : PrimitiveState{1, 2.5, 0, .4};
+            field.set_state(cell, gas.to_conservative(state));
         }
         AxisymmetricEulerOptions options{.maximum_steps = 30,
-                                         .time_integrator = EulerTimeIntegrator::SspRk2,
+                                         .time_integrator = time,
                                          .spatial_mode = EulerSpatialDiscretization::PolynomialParity,
                                          .positivity = EulerPositivity::ConservativeContraction,
-                                         .flux = {flux, hllc ? EulerHllcFallback::Rusanov : EulerHllcFallback::Reject},
+                                         .flux = flux,
                                          .collect_hllc_fallback_points = hllc};
         options.limiter.method = ReconstructionLimiter::NishikawaR3;
         const std::vector<EulerIntegralQuantities> forcing{hllc ? 0U : field.size(), {1e-6, -2e-6, 3e-6, 4e-6}};
@@ -810,9 +832,12 @@ void test_transient_experimental_resume()
             run_step(continuous, observer, history, k);
         require(!hllc || (!continuous.hllc_fallback_points(0).empty() && !continuous.hllc_fallback_points(1).empty()),
                 "The HLLC fixture must actually exercise both fallback stages.");
-        const auto path{directory.path / (hllc ? "hllc.chk" : "rusanov.chk")};
+        const auto label{std::to_string(static_cast<unsigned>(flux.method)) + "-" +
+                         std::to_string(static_cast<unsigned>(flux.fallback)) + "-" +
+                         std::to_string(static_cast<unsigned>(time))};
+        const auto path{directory.path / (label + ".chk")};
         write_euler_checkpoint(path, config, {continuous.restart_state(), observer.restart_state(), history});
-        if (!hllc)
+        if (flux.method == Flux::Rusanov)
         {
             auto invalid{observer.restart_state()};
             auto previous{invalid.previous.state(0)};
@@ -856,6 +881,27 @@ void test_transient_experimental_resume()
                         a.last.status == b.last.status && a.observed == b.observed &&
                         a.stable_checks == b.stable_checks,
                     "The transient observable and its convergence history must also match.");
+        }
+        const auto full_path{directory.path / (label + "-full.chk")};
+        const auto resumed_path{directory.path / (label + "-resumed.chk")};
+        write_euler_checkpoint(full_path, config, {continuous.restart_state(), observer.restart_state(), history});
+        write_euler_checkpoint(resumed_path, config,
+                               {restarted.restart_state(), resumed.restart_state(), resumed_history});
+        require(read_bytes(full_path) == read_bytes(resumed_path),
+                "Transient split and uninterrupted checkpoint bytes must match.");
+        if (flux.fallback == Fallback::Hlle)
+        {
+            auto incompatible{config};
+            incompatible.solver.flux.fallback = Fallback::Rusanov;
+            require_throws_with_message<std::runtime_error>(
+                [&] { (void)read_euler_checkpoint(path, incompatible); }, "incompatible numerical settings",
+                "Exact continuation cannot change the active HLLC fallback");
+            const auto imported{read_euler_initial_field(path, model)};
+            AxisymmetricEulerSolver seeded{mesh, imported, gas, bc, incompatible.solver};
+            AxisymmetricEulerSolver fresh{mesh, snapshot.solver.conservative, gas, bc, incompatible.solver};
+            require(seeded.diagnostics().accepted_steps == 0 && seeded.evaluate_steady_residual().absolute_residual ==
+                                                                    fresh.evaluate_steady_residual().absolute_residual,
+                    "Initialization reassembles using the new fallback policy");
         }
     }
 }
@@ -902,11 +948,10 @@ void test_transient_restart_and_initialization()
         changed = controls;
         changed.flux = flux;
         const EulerTransientCheckpointConfiguration experimental{model, changed};
-        require_throws_with_message<std::invalid_argument>([&] { (void)read_euler_checkpoint(path, experimental); },
-                                                           "experimental HLLE", "Refuse an experimental exact read.");
+        reject(changed);
         require_throws_with_message<std::invalid_argument>(
             [&] { write_euler_checkpoint(path, experimental, {saved}, EulerCheckpointPublication::Replace); },
-            "Experimental HLLE", "Refuse an experimental exact write before publication.");
+            "incompatible flux or fallback policy", "An exact write cannot relabel a saved trajectory.");
         const AxisymmetricEulerSolver hlle_seed{mesh, read_euler_initial_field(path, model), gas, bc, changed};
         equal_fields(hlle_seed.state(), saved.conservative);
     }

@@ -1,9 +1,10 @@
 # Experimental HLLE for axisymmetric Euler
 
-HLLE is selectable as the primary interior flux in the transient
-discontinuity and Sod pilots. HLLC can also use HLLE as an explicit
-experimental fallback. Rusanov remains the reference. The user
-catalogue and stationary solver retain their qualified combinations.
+The initial qualification uses HLLE as the primary interior flux in
+the transient discontinuity and Sod pilots and as an explicit HLLC
+rescue. Rusanov remains the reference. See the
+[user integration](AxisymmetricEulerHlleIntegration.md) for the exposed
+transient and stationary combinations.
 
 ## Two-wave model
 
@@ -123,9 +124,10 @@ reports the failing HLLC reason and actual rescue flux. HLLE's own
 spectral bound is used at rescued points. A failure in HLLE is
 reported with both model contexts and has no second rescue policy.
 Only the advancing stages of accepted updates contribute fallback
-locations and reasons. The exact continuation interfaces reject
-experimental HLLE selections. Historical checkpoint encodings and
-the user catalogue retain their existing options.
+locations and reasons. Version 2 exact continuation now supports the
+qualified user combinations. Its numerical identity records both the
+primary flux and rescue policy.
+[Checkpoint contracts](EulerContinuationCheckpoint.md)
 
 ## Verification method
 
