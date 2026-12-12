@@ -21,6 +21,7 @@ FIXTURES = {
     "lax": ((.445, .698, 3.528), (.5, 0, .571), .05),
     "double": ((1, -2.5, .4), (1, 2.5, .4), .05),
     "double-near-vacuum": ((1, -3.70, .4), (1, 3.70, .4), .05),
+    "double-asymmetric": ((1, -2.5, .4), (.7, 1.9, .3), .05),
     "transonic": ((1, .75, 1), (.125, 0, .1), .05),
     "contact": ((1, .5, 1), (.125, .5, 1), .05),
     "pressure": ((1, 0, 1000), (1, 0, .01), .004),
@@ -144,6 +145,9 @@ def read_run(path):
             elif kind == "fallback_point":
                 counts = data.setdefault("fallback_point_counts", [0] * 4)
                 counts[int(row[5]) - 1] += 1
+                used = row[8] if len(row) == 9 else "rusanov"
+                if data.get("flux") != ["hllc", used]:
+                    raise ValueError(f"{path}: fallback location reports a flux different from the selected policy")
             elif kind == "balance":
                 data.setdefault(kind, []).append(row[2:])
             elif kind == "mass_viscosity":
@@ -151,7 +155,7 @@ def read_run(path):
     snapshots = [Snapshot.from_rows(t, vals, trace.get(t, {})) for t, vals in rows.items()]
     if "run" in data and len(snapshots[-1].states) != int(data["case"][6]):
         raise ValueError(f"{path}: incomplete final snapshot")
-    if "hllc_fallback" in data and data["flux"] == ["hllc", "rusanov"]:
+    if "hllc_fallback" in data and data["flux"][1] in {"rusanov", "hlle"}:
         if list(map(int, data["hllc_fallback"])) != data.get("fallback_point_counts", [0] * 4):
             raise ValueError(f"{path}: HLLC fallback counts disagree with accepted-stage locations")
     return data, snapshots

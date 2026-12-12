@@ -116,7 +116,7 @@ int solve(const std::span<char *const> args)
     if (args.size() < 8)
         throw std::invalid_argument(
             "Usage: cfd_axisymmetric_euler_cdv solve 89|16|75 NX NR A|B|C|D CFL uniform|quasi1d STEPS WALL [strict] "
-            "[--flux rusanov|hllc] [--hllc-fallback reject|rusanov] [--profile-interior-flux on|off]");
+            "[--flux rusanov|hllc|hlle] [--hllc-fallback reject|rusanov|hlle] [--profile-interior-flux on|off]");
     const auto regime{parse_regime(args[0])};
     const auto nx{parse_number<Index>(args[1])}, nr{parse_number<Index>(args[2])};
     const std::string_view method{args[3]}, initialization{args[5]};

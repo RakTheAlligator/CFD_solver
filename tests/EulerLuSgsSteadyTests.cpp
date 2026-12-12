@@ -11,6 +11,7 @@
 #include <exception>
 #include <iostream>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace
@@ -376,6 +377,159 @@ void check_hllc_steady_transactions()
             "The same candidate becomes admissible under global halving");
 }
 
+void check_hlle_stationary_residual_and_steps()
+{
+    const auto built{build_mesh(make_euler_tube(4, 3))};
+    const auto &mesh{built.mesh};
+    const auto bc{euler_tube_conditions()};
+    const ConservativeField uniform{mesh.cell_count(), gas.to_conservative({1.2, .4, 0, 1.34})};
+    auto field{uniform};
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        const auto [x, r]{mesh.cell_centers()[cell]};
+        field.set_state(cell, gas.to_conservative({1.2 + .05 * x, .4 + .03 * x, .02 * r, 1.34 + .1 * r * r}));
+    }
+    const EulerFluxOptions flux{EulerNumericalFlux::Hlle};
+    const auto space{EulerSpatialDiscretization::PolynomialParity};
+    const EulerLocalSteadyOptions options{
+        .cfl = .5, .spatial_mode = space, .positivity = EulerPositivity::ConservativeContraction, .flux = flux};
+
+    AxisymmetricEulerSolver transient{
+        mesh, field, gas, bc, {.spatial_mode = space, .positivity = options.positivity, .flux = flux}};
+    const auto expected{transient.evaluate_steady_residual()};
+    const auto spectrum{transient.evaluate_cfl().cell_wave_sums};
+    for (const auto method : {SteadyMethod::ForwardEuler, SteadyMethod::Scalar})
+    {
+        SteadyExperiment steady{mesh, field, gas, bc, options, {}, method};
+        auto &solver{steady.solver()};
+        const auto initial{solver.observe()};
+        require(initial.absolute_residual == expected.absolute_residual &&
+                    initial.mass_flow_in == expected.mass_flow_in && initial.mass_flow_out == expected.mass_flow_out,
+                "The transient and stationary paths see the same raw HLLE operator");
+        require(std::ranges::equal(steady.raw_assembly().wave_sums(), spectrum),
+                "Both updates use the same local spectrum on the accepted field");
+        const auto &advanced{solver.iterate()};
+        require(advanced.step_scale == 1 && advanced.rejected_attempts == 0 && advanced.iteration == 1 &&
+                    steady.assemblies() == 2,
+                "The full candidate assembly is accepted and reused");
+        for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+            require(solver.local_steps()[cell] ==
+                        static_cast<double>(.5L * solver.geometry().cell_volumes()[cell] / spectrum[cell]),
+                    "The local pseudo-step uses the physical HLLE spectrum");
+        cfd::test::require_throws<std::logic_error>([&] { (void)solver.restart_state(); },
+                                                    "A stationary HLLE pilot must refuse exact continuation");
+
+        SteadyExperiment equilibrium{mesh, uniform, gas, bc, options, {}, method};
+        const auto equi{equilibrium.solver().observe()};
+        require(std::ranges::all_of(equi.maximum_cell_residual, [](const double q) { return q < 5e-14; }),
+                "Uniform-axisymmetric HLLE flow has balanced fluxes and source");
+        require(equilibrium.solver().iterate().rejected_attempts == 0, "Uniform HLLE flow remains admissible");
+    }
+    cfd::test::require_throws<std::invalid_argument>(
+        [&] { (void)AxisymmetricEulerSteadySolver{mesh, field, gas, bc, options}; },
+        "The native user solver must not expose HLLE yet");
+
+    SteadyDirection implicit{transient.geometry(), bc, gas, SteadyMethod::Scalar, false};
+    const ConservativeField zero{field.size(), {0, 0, 0, 0}};
+    const std::vector<double> steps(field.size(), .01);
+    std::vector<std::array<double, 4>> increment(field.size(), {1, 1, 1, 1});
+    implicit.compute(field, zero, steps, increment);
+    require(std::ranges::all_of(increment, [](const auto &q) { return q == std::array<double, 4>{}; }),
+            "The frozen Rusanov approximation maps a zero HLLE residual to zero");
+}
+
+void check_hlle_stationary_transaction()
+{
+    auto tube{make_euler_tube(3, 1)};
+    for (auto &point : tube.nodes)
+        point.y *= .1;
+    const auto built{build_mesh(std::move(tube))};
+    const auto &mesh{built.mesh};
+    const auto bc{euler_tube_conditions()};
+    const auto initial{gas.to_conservative({1e300, 0, 0, 1e300})};
+    const ConservativeField rest{mesh.cell_count(), initial};
+    EulerLocalSteadyOptions options{.cfl = .5, .maximum_step_attempts = 1, .flux = {EulerNumericalFlux::Hlle}};
+    detail::AxisymmetricEulerSpatialOperator spatial{
+        mesh, gas, bc, options.spatial_mode, EulerStencilExtent::Automatic, {}, EulerPositivity::None, options.flux};
+    spatial.assemble(rest);
+    const double scale{spatial.wave_sums()[1] / options.cfl};
+    // The full trial has admissible means but its physical energy flux overflows.
+    // The small revolved face area keeps the assembled retest within range.
+    const std::array source{EulerIntegralQuantities{}, EulerIntegralQuantities{0, scale * 6e302, 0, scale * 6e305},
+                            EulerIntegralQuantities{}};
+    SteadyExperiment stopped{mesh, rest, gas, bc, options, source, SteadyMethod::ForwardEuler};
+    const auto &failed{stopped.solver().iterate()};
+    require(failed.failure == EulerLocalSteadyFailure::HlleModel && failed.rejected_attempts == 1 &&
+                failed.iteration == 0 && stopped.assemblies() == 2,
+            "An unusable HLLE trial rejects the transaction and reports its own failure kind");
+    require(std::ranges::equal(stopped.solver().state().total_energy_density(), rest.total_energy_density()) &&
+                std::ranges::equal(stopped.solver().state().momentum_x(), rest.momentum_x()) &&
+                std::ranges::all_of(stopped.solver().local_steps(), [](const double dt) { return dt == 0; }),
+            "HLLE trial failure preserves accepted means and pseudo-steps");
+    options.maximum_step_attempts = 8;
+    SteadyExperiment retried{mesh, rest, gas, bc, options, source, SteadyMethod::ForwardEuler};
+    const auto &accepted{retried.solver().iterate()};
+    require(accepted.iteration == 1 && accepted.rejected_attempts > 0 && accepted.step_scale < 1,
+            "An HLLE trial that failed at the original step can succeed after halving: " +
+                retried.solver().failure_message());
+}
+
+void check_hlle_stationary_fallback()
+{
+    const auto built{build_mesh(make_euler_tube(4, 2))};
+    const auto &mesh{built.mesh};
+    const auto bc{euler_tube_conditions()};
+    const auto left{gas.to_conservative({1, -2.5, 0, .4})}, right{gas.to_conservative({.7, 1.9, 0, .3})};
+    ConservativeField field{mesh.cell_count()};
+    for (Index cell = 0; cell < field.size(); ++cell)
+        field.set_state(cell, mesh.cell_centers()[cell].x < .5 ? left : right);
+
+    EulerLocalSteadyOptions options{.cfl = .005, .flux = {EulerNumericalFlux::Hllc}};
+    SteadyExperiment strict{mesh, field, gas, bc, options, {}, SteadyMethod::ForwardEuler};
+    require(strict.solver().iterate().failure == EulerLocalSteadyFailure::HllcModel &&
+                strict.solver().diagnostics().rejected_attempts == 0,
+            "An unusable accepted HLLC fan is distinct from a rejected candidate");
+    options.flux.fallback = EulerHllcFallback::Rusanov;
+    SteadyExperiment rusanov{mesh, field, gas, bc, options, {}, SteadyMethod::ForwardEuler};
+    options.flux.fallback = EulerHllcFallback::Hlle;
+    SteadyExperiment hlle{mesh, field, gas, bc, options, {}, SteadyMethod::ForwardEuler};
+    (void)rusanov.solver().observe();
+    (void)hlle.solver().observe();
+    const auto &different{hlle.raw_assembly()};
+    require(different.hllc_fallback_points().size() == 2, "Two diaphragm points use the rescue on the initial field");
+    require(different.summarize_residual().absolute_residual !=
+                rusanov.raw_assembly().summarize_residual().absolute_residual,
+            "The asymmetric rescue policies change the actual assembled residual");
+    const auto &reference{rusanov.raw_assembly()};
+    const auto &geometry{hlle.solver().geometry()};
+    for (const auto point : different.hllc_fallback_points())
+    {
+        const auto adjacent{mesh.face_adjacencies()[point.face]};
+        require(point.flux == EulerNumericalFlux::Hlle && point.reason == EulerHllcFailure::StarPressure &&
+                    !adjacent.is_boundary(),
+                "The stationary ledger identifies the actual rescue flux");
+        const auto area_vector{geometry.face_area_vectors()[point.face]};
+        const auto area{std::hypot(area_vector.x, area_vector.y)};
+        const Vector2 normal{area_vector.x / area, area_vector.y / area};
+        const auto a{field.state(adjacent.owner)}, b{field.state(adjacent.neighbor)};
+        const auto h{compute_hlle_flux(a, b, normal, gas)}, r{compute_rusanov_flux(a, b, normal, gas)};
+        const double mass_difference{area * (h.flux.mass - r.flux.mass)};
+        const double wave_difference{area * (h.maximum_wave_speed - r.maximum_wave_speed)};
+        for (const auto cell : {adjacent.owner, adjacent.neighbor})
+        {
+            const auto sign{cell == adjacent.owner ? -1. : 1.};
+            require_near(different.residual().density()[cell] - reference.residual().density()[cell],
+                         sign * mass_difference, 3e-14, "The rescue changes the common interior mass flux");
+            require_near(different.wave_sums()[cell] - reference.wave_sums()[cell], wave_difference, 3e-14,
+                         "The pseudo-step bound uses the spectrum of the actual rescue");
+        }
+    }
+    const auto &advanced{hlle.solver().iterate()};
+    require(advanced.iteration == 1 && advanced.rejected_attempts == 0 && advanced.minimum_pressure > 0 &&
+                advanced.hllc && advanced.hllc->fallback.count == std::array<Index, 4>{0, 2, 0, 0},
+            "Accepted stationary HLLE rescue advances at the common local-step contract and retains its ledger");
+}
+
 void check_rejection()
 {
     const auto built{build_mesh(make_euler_tube(2, 1))};
@@ -429,5 +583,9 @@ int main()
     failures +=
         cfd::test::run_test("HLLC steady and transient shared residual and zero direction", check_hllc_steady_residual);
     failures += cfd::test::run_test("HLLC steady transactions and fallback provenance", check_hllc_steady_transactions);
+    failures += cfd::test::run_test("Stationary HLLE shared residual, equilibrium and pseudo-steps",
+                                    check_hlle_stationary_residual_and_steps);
+    failures += cfd::test::run_test("Stationary HLLE candidate rejection and retry", check_hlle_stationary_transaction);
+    failures += cfd::test::run_test("Asymmetric stationary HLLC rescue policies", check_hlle_stationary_fallback);
     return failures == 0 ? 0 : 1;
 }

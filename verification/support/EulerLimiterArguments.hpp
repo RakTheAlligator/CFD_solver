@@ -58,7 +58,7 @@ inline detail::EulerSpatialMode parse_euler_spatial_mode(const std::string_view 
 }
 
 inline bool parse_euler_flux_option(const std::string_view key, const std::string_view value, EulerFluxOptions &flux,
-                                    const bool transient_hlle = false)
+                                    const bool experimental_hlle = false)
 {
     if (key == "--flux")
     {
@@ -66,7 +66,7 @@ inline bool parse_euler_flux_option(const std::string_view key, const std::strin
             flux.method = EulerNumericalFlux::Rusanov;
         else if (value == "hllc")
             flux.method = EulerNumericalFlux::Hllc;
-        else if (transient_hlle && value == "hlle")
+        else if (experimental_hlle && value == "hlle")
             flux.method = EulerNumericalFlux::Hlle;
         else
             throw std::invalid_argument("Unknown Euler flux: " + std::string{value});
@@ -78,7 +78,7 @@ inline bool parse_euler_flux_option(const std::string_view key, const std::strin
             flux.fallback = EulerHllcFallback::Reject;
         else if (value == "rusanov")
             flux.fallback = EulerHllcFallback::Rusanov;
-        else if (transient_hlle && value == "hlle")
+        else if (experimental_hlle && value == "hlle")
             flux.fallback = EulerHllcFallback::Hlle;
         else
             throw std::invalid_argument("Unknown HLLC fallback: " + std::string{value});
@@ -89,7 +89,7 @@ inline bool parse_euler_flux_option(const std::string_view key, const std::strin
 
 template <typename Argument>
 EulerReconstructionArguments parse_euler_reconstruction(const std::span<Argument> arguments,
-                                                        const bool transient_hlle = false)
+                                                        const bool experimental_hlle = false)
 {
     EulerReconstructionArguments result;
     auto &limiter{result.limiter};
@@ -99,7 +99,7 @@ EulerReconstructionArguments parse_euler_reconstruction(const std::span<Argument
     for (std::size_t i = 0; i < arguments.size(); i += 2)
     {
         const std::string_view key{arguments[i]}, value{arguments[i + 1]};
-        if (parse_euler_flux_option(key, value, result.flux, transient_hlle))
+        if (parse_euler_flux_option(key, value, result.flux, experimental_hlle))
             continue;
         if (key == "--positivity")
         {

@@ -46,6 +46,8 @@ Problem problem(const std::string_view name)
         return {{1, -2.5, 0, .4}, {1, 2.5, 0, .4}, .05, .01};
     if (name == "double-near-vacuum")
         return {{1, -3.70, 0, .4}, {1, 3.70, 0, .4}, .05, .01};
+    if (name == "double-asymmetric")
+        return {{1, -2.5, 0, .4}, {.7, 1.9, 0, .3}, .05, .01};
     if (name == "transonic")
         return {{1, .75, 0, 1}, {.125, 0, 0, .1}, .05, .01};
     if (name == "contact")

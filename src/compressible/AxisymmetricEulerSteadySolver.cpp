@@ -58,8 +58,8 @@ EulerLocalSteadyPseudoTimeIdentity pseudo_time_identity(const EulerLocalSteadyOp
 
 detail::EulerSpatialMode steady_spatial_mode(const EulerLocalSteadyOptions &options, const bool verification)
 {
-    if (options.flux.uses_hlle())
-        throw std::invalid_argument("Experimental HLLE is available only in transient Euler verification.");
+    if (options.flux.uses_hlle() && !verification)
+        throw std::invalid_argument("Stationary HLLE is available only in verification pilots.");
     using Mode = detail::EulerSpatialMode;
     if (options.spatial_mode != Mode::Constant && options.spatial_mode != Mode::Linear &&
         options.spatial_mode != Mode::PolynomialParity)
@@ -138,6 +138,8 @@ const char *to_string(const EulerLocalSteadyFailure failure) noexcept
         return "BOUNDARY";
     case EulerLocalSteadyFailure::HllcModel:
         return "HLLC_MODEL";
+    case EulerLocalSteadyFailure::HlleModel:
+        return "HLLE_MODEL";
     case EulerLocalSteadyFailure::Arithmetic:
         return "ARITHMETIC";
     }
@@ -162,7 +164,7 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     const double maximum_cfl, const bool verification, const bool profile_interior_flux)
     : spatial_(mesh_ref, gas, std::move(conditions), steady_spatial_mode(options, verification),
                EulerStencilExtent::Automatic, options.limiter, options.positivity, options.flux,
-               verification && options.flux.fallback == EulerHllcFallback::Rusanov),
+               verification && options.flux.fallback != EulerHllcFallback::Reject),
       states_{ConservativeField{initial}, ConservativeField{mesh_ref.get().cell_count()}},
       profile_interior_flux_(profile_interior_flux), experimental_direction_(std::move(experimental_direction)),
       options_(options), previous_(initial), local_steps_(mesh_ref.get().cell_count()),
@@ -265,7 +267,7 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
 
 EulerLocalSteadyRestartState AxisymmetricEulerSteadySolver::restart_state() const
 {
-    if (experimental_direction_ || (scalar_lusgs_ && result_.hllc))
+    if (experimental_direction_ || options_.flux.uses_hlle() || (scalar_lusgs_ && result_.hllc))
         throw std::logic_error("Experimental steady updates do not support exact continuation.");
     return {ConservativeField{state()},
             previous_,
@@ -432,6 +434,8 @@ void AxisymmetricEulerSteadySolver::fail(const std::runtime_error &error)
         result_.failure = EulerLocalSteadyFailure::Reconstruction;
     else if (dynamic_cast<const EulerHllcModelError *>(&error) != nullptr)
         result_.failure = EulerLocalSteadyFailure::HllcModel;
+    else if (dynamic_cast<const EulerHlleModelError *>(&error) != nullptr)
+        result_.failure = EulerLocalSteadyFailure::HlleModel;
     else if (result_.failure == EulerLocalSteadyFailure::None)
         result_.failure = EulerLocalSteadyFailure::Arithmetic;
     failure_ = error.what();
@@ -633,6 +637,10 @@ bool AxisymmetricEulerSteadySolver::candidate_assembly_compatible(const Conserva
         if (auto &hllc{result_.hllc}; hllc)
             ++hllc->model_rejections;
         return reject(error, EulerLocalSteadyFailure::HllcModel);
+    }
+    catch (const EulerHlleModelError &error)
+    {
+        return reject(error, EulerLocalSteadyFailure::HlleModel);
     }
     catch (const EulerStateAdmissibilityError &error)
     {

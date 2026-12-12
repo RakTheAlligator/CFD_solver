@@ -69,7 +69,7 @@ FluxExperimentOptions parse_flux_experiment(const std::span<char *const> switche
         const std::string_view key{switches[i]}, value{switches[i + 1]};
         if (key == "--profile-interior-flux" && (value == "on" || value == "off"))
             selected.profile_interior = value == "on";
-        else if (!parse_euler_flux_option(key, value, selected.flux))
+        else if (!parse_euler_flux_option(key, value, selected.flux, true))
             throw std::invalid_argument("Unknown steady flux switch: " + std::string{key});
     }
     selected.describe = !switches.empty();
@@ -79,8 +79,13 @@ FluxExperimentOptions parse_flux_experiment(const std::span<char *const> switche
 
 void report_flux_selection(std::ostream &out, const EulerFluxOptions &flux)
 {
-    out << "steady_flux," << (flux.method == EulerNumericalFlux::Hllc ? "hllc" : "rusanov") << ','
-        << (flux.fallback == EulerHllcFallback::Reject ? "reject" : "rusanov") << '\n';
+    const auto primary{flux.method == EulerNumericalFlux::Hlle   ? "hlle"
+                       : flux.method == EulerNumericalFlux::Hllc ? "hllc"
+                                                                 : "rusanov"};
+    const auto fallback{flux.fallback == EulerHllcFallback::Hlle      ? "hlle"
+                        : flux.fallback == EulerHllcFallback::Rusanov ? "rusanov"
+                                                                      : "reject"};
+    out << "steady_flux," << primary << ',' << fallback << '\n';
 }
 
 SteadyDirection::SteadyDirection(const AxisymmetricGeometry &geometry, const EulerBoundaryConditions &boundaries,
@@ -274,6 +279,8 @@ SteadyExperiment::SteadyExperiment(const BorrowedMesh mesh, const ConservativeFi
     : solver_(
           mesh, initial, gas, boundaries,
           [&] {
+              if (method == SteadyMethod::BlockCoupled && options.flux.method != EulerNumericalFlux::Rusanov)
+                  throw std::invalid_argument("Block LU-SGS requires Rusanov in the steady flux experiments.");
               auto configured{options};
               if (method == SteadyMethod::Scalar)
                   configured.method = EulerLocalSteadyMethod::ScalarLUSGS;
@@ -294,8 +301,6 @@ SteadyExperiment::SteadyExperiment(const BorrowedMesh mesh, const ConservativeFi
           }(),
           method == SteadyMethod::BlockCoupled ? 8.0 : 64.0, true, profile_interior)
 {
-    if (method == SteadyMethod::BlockCoupled && options.flux.method == EulerNumericalFlux::Hllc)
-        throw std::invalid_argument("The HLLC spatial comparison uses explicit Euler or Scalar LU-SGS.");
     if (method == SteadyMethod::BlockCoupled)
         direction_.emplace(solver_.geometry(), boundaries, gas, method, options.collect_timings);
 }
@@ -318,11 +323,16 @@ DirectionStatistics SteadyExperiment::statistics() const noexcept
 
 void SteadyExperiment::report_fallback(std::ostream &out) const
 {
-    if (!has_raw_residual() || solver_.options_.flux.fallback != EulerHllcFallback::Rusanov)
+    if (!has_raw_residual() || solver_.options_.flux.fallback == EulerHllcFallback::Reject)
         return;
     for (const auto &point : raw_assembly().hllc_fallback_points())
+    {
         out << "hllc_fallback," << solver_.diagnostics().iteration << ',' << point.face << ',' << point.point << ','
-            << static_cast<unsigned>(point.reason) << '\n';
+            << static_cast<unsigned>(point.reason);
+        if (point.flux == EulerNumericalFlux::Hlle)
+            out << ",hlle";
+        out << '\n';
+    }
 }
 
 void SteadyExperiment::report_flux_cost(std::ostream &out) const
@@ -336,6 +346,13 @@ void SteadyExperiment::report_flux_cost(std::ostream &out) const
                           (alternate ? alternate->fallback_workspace_bytes() : 0)};
         out << "hllc_model_rejections," << hllc->model_rejections << '\n';
         out << "hllc_fallback_workspace," << memory << '\n';
+        if (solver_.options_.flux.fallback == EulerHllcFallback::Hlle)
+        {
+            out << "hllc_accepted_fallback";
+            for (const auto count : hllc->fallback.count)
+                out << ',' << count;
+            out << '\n';
+        }
     }
 }
 

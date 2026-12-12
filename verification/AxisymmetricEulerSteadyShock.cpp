@@ -435,7 +435,7 @@ int main(const int argc, char **argv)
         if (argc < 10)
             throw std::invalid_argument(
                 "Usage: cfd_axisymmetric_euler_steady_shock MACH TOPOLOGY NX NR A|B|C|D CFL jump|diffuse STEPS WALL "
-                "[--flux rusanov|hllc] [--hllc-fallback reject|rusanov] [--profile-interior-flux on|off]");
+                "[--flux rusanov|hllc|hlle] [--hllc-fallback reject|rusanov|hlle] [--profile-interior-flux on|off]");
         const auto mach{positive_number<double>(argv[1])};
         if (mach != 2 && mach != 6)
             throw std::invalid_argument("Expected Mach 2 or 6.");

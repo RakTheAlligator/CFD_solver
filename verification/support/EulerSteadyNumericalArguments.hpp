@@ -15,7 +15,8 @@ struct EulerSteadyNumericalArguments
     EulerResidualSmoothingOptions smoothing;
 };
 
-inline EulerSteadyNumericalArguments parse_euler_steady_numerics(const std::span<const std::string_view> arguments)
+inline EulerSteadyNumericalArguments parse_euler_steady_numerics(const std::span<const std::string_view> arguments,
+                                                                 const bool experimental_hlle = false)
 {
     std::vector<std::string_view> spatial;
     std::optional<EulerResidualSmoothing> method;
@@ -63,6 +64,6 @@ inline EulerSteadyNumericalArguments parse_euler_steady_numerics(const std::span
     smoothing.coefficient = coefficient.value_or(smoothing.coefficient);
     smoothing.sweeps = sweeps.value_or(smoothing.sweeps);
     validate_euler_residual_smoothing(smoothing);
-    return {parse_euler_reconstruction(std::span<const std::string_view>{spatial}), smoothing};
+    return {parse_euler_reconstruction(std::span<const std::string_view>{spatial}, experimental_hlle), smoothing};
 }
 } // namespace cfd::verification
