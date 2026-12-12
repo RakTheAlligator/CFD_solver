@@ -4,6 +4,7 @@
 #include "cfd/math/Vector2.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 
 namespace cfd
@@ -21,19 +22,26 @@ struct EulerFlux
 enum class EulerNumericalFlux : std::uint8_t
 {
     Rusanov,
-    Hllc
+    Hllc,
+    Hlle
 };
 
 enum class EulerHllcFallback : std::uint8_t
 {
     Reject,
-    Rusanov
+    Rusanov,
+    Hlle
 };
 
 struct EulerFluxOptions
 {
     EulerNumericalFlux method{EulerNumericalFlux::Rusanov};
     EulerHllcFallback fallback{EulerHllcFallback::Reject};
+
+    [[nodiscard]] bool uses_hlle() const noexcept
+    {
+        return method == EulerNumericalFlux::Hlle || fallback == EulerHllcFallback::Hlle;
+    }
 };
 
 enum class EulerHllcFailure : std::uint8_t
@@ -52,11 +60,19 @@ class EulerHllcModelError : public std::runtime_error
     using std::runtime_error::runtime_error;
 };
 
+/// Valid input traces for which the selected HLLE model could not supply a flux.
+class EulerHlleModelError : public std::runtime_error
+{
+  public:
+    using std::runtime_error::runtime_error;
+};
+
 struct EulerNumericalFluxResult
 {
     EulerFlux flux;
     double maximum_wave_speed{}; ///< Spectral bound [m/s] of the returned flux.
     EulerHllcFailure fallback_reason{EulerHllcFailure::None};
+    EulerNumericalFlux fallback_flux{EulerNumericalFlux::Rusanov}; ///< Valid only when fallback_reason is set.
 };
 
 using RusanovFluxResult = EulerNumericalFluxResult;
@@ -88,9 +104,24 @@ using RusanovFluxResult = EulerNumericalFluxResult;
 /// HLLC with the local acoustic envelope extended by the Roe acoustic speeds.
 /// The normal and input gas states are validated before applying any fallback.
 /// Reject reports an unusable HLLC model by EulerHllcModelError.
+/// Experimental HLLE fallback handles only StarPressure and StarState.
 [[nodiscard]] EulerNumericalFluxResult compute_hllc_flux(const ConservativeState &left, const ConservativeState &right,
                                                          const Vector2 &unit_normal, const CaloricallyPerfectGas &gas,
                                                          EulerHllcFallback fallback = EulerHllcFallback::Reject);
+
+struct EulerHlleFan
+{
+    long double left_speed{}, right_speed{};       ///< Signed Einfeldt wave speeds [m/s].
+    std::optional<ConservativeState> intermediate; ///< Present when the fan straddles the interface.
+};
+
+/// Einfeldt HLLE with an optional diagnostic of the two-wave fan.
+/// The returned CFL bound also covers both input traces' acoustic spectra.
+/// Input validation follows compute_rusanov_flux(). Model and representation
+/// failures after input validation throw EulerHlleModelError.
+[[nodiscard]] EulerNumericalFluxResult compute_hlle_flux(const ConservativeState &left, const ConservativeState &right,
+                                                         const Vector2 &unit_normal, const CaloricallyPerfectGas &gas,
+                                                         EulerHlleFan *fan = nullptr);
 
 using EulerFluxKernel = EulerNumericalFluxResult (*)(const ConservativeState &, const ConservativeState &,
                                                      const Vector2 &, const CaloricallyPerfectGas &);

@@ -309,19 +309,33 @@ SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *stead
     const bool reconstructed{reconstruction != Space::Constant};
     const auto flux{r.choice<Flux>(
         "convection/flux", Flux::Rusanov,
-        {"Internal numerical flux", {}, "Steady HLLC requires ForwardEulerLocal and residualSmoothing/type None"},
-        {{"Rusanov", Flux::Rusanov}, {"HLLC", Flux::Hllc, Experimental}})};
-    if (steady != nullptr && flux == Flux::Hllc)
+        {"Internal numerical flux",
+         {},
+         "Steady HLLC and HLLE require ForwardEulerLocal and residualSmoothing/type None"},
+        {{"Rusanov", Flux::Rusanov}, {"HLLC", Flux::Hllc, Experimental}, {"HLLE", Flux::Hlle, Experimental}})};
+    if (steady != nullptr && flux != Flux::Rusanov)
     {
+        const std::string label{flux == Flux::Hllc ? "stationary HLLC" : "stationary HLLE"};
         if (steady->method != EulerLocalSteadyMethod::ForwardEulerLocal)
-            r.reject("convection/flux", "stationary HLLC requires ForwardEulerLocal; ScalarLUSGS requires Rusanov");
+            r.reject("convection/flux", label + " requires ForwardEulerLocal; ScalarLUSGS requires Rusanov");
         if (steady->residual_smoothing.method != EulerResidualSmoothing::None)
-            r.reject("convection/flux", "stationary HLLC requires residualSmoothing/type None");
+            r.reject("convection/flux", label + " requires residualSmoothing/type None");
     }
     const auto fallback{
         r.choice<Fallback>("convection/fallback", Fallback::Reject,
-                           {"Fallback for HLLC model failures", {}, {}, "HLLC flux", Experimental, flux == Flux::Hllc},
-                           {{"Reject", Fallback::Reject, Experimental}, {"Rusanov", Fallback::Rusanov, Experimental}})};
+                           {"Policy for interior flux model failures",
+                            {},
+                            "Primary HLLE accepts only Reject; HLLC with HLLE fallback requires the Transient regime",
+                            "HLLC or HLLE flux",
+                            Experimental,
+                            flux != Flux::Rusanov},
+                           {{"Reject", Fallback::Reject, Experimental},
+                            {"Rusanov", Fallback::Rusanov, Experimental},
+                            {"HLLE", Fallback::Hlle, Experimental}})};
+    if (flux == Flux::Hlle && fallback != Fallback::Reject)
+        r.reject("convection/fallback", "primary HLLE requires Reject");
+    if (steady != nullptr && fallback == Fallback::Hlle)
+        r.reject("convection/fallback", "HLLC with HLLE fallback requires the Transient regime");
     EulerReconstructionLimiterOptions limiter;
     limiter.method = r.choice<Limiter>("convection/limiter/type", limiter.method,
                                        {"Slope limiter", {}, {}, "Linear or AxisParity", Reference, reconstructed},
@@ -676,14 +690,14 @@ std::pair<Initialization, OutputOptions> run_options(Registry &r, const bool ste
                                       1);
     timings = r.boolean("monitoring/timings", timings, {"Collect internal solver timings"});
     const bool collectable{!steady && flux.method == EulerNumericalFlux::Hllc &&
-                           flux.fallback == EulerHllcFallback::Rusanov &&
+                           flux.fallback != EulerHllcFallback::Reject &&
                            (output.final_checkpoint || output.checkpoint_every != 0)};
     transient.solver.collect_hllc_fallback_points =
         r.boolean("monitoring/checkpointFallbackPoints", transient.solver.collect_hllc_fallback_points,
                   {"Include accepted fallback locations in checkpoints",
                    {},
                    {},
-                   "HLLC with Rusanov fallback and checkpoint output",
+                   "HLLC with Rusanov or HLLE fallback and checkpoint output",
                    Experimental,
                    collectable});
     return {std::move(initialization), output};

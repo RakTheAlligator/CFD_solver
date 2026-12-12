@@ -52,7 +52,10 @@ def check_config(case, directory):
     catalogue = read_options('--list-options')
     choices = catalogue['system/fvSchemes', 'convection/flux']['choices']
     assert choices == [{'value': 'Rusanov', 'qualification': 'Reference'},
-                       {'value': 'HLLC', 'qualification': 'Experimental'}]
+                       {'value': 'HLLC', 'qualification': 'Experimental'},
+                       {'value': 'HLLE', 'qualification': 'Experimental'}]
+    fallback = catalogue['system/fvSchemes', 'convection/fallback']
+    assert fallback['choices'][-1] == {'value': 'HLLE', 'qualification': 'Experimental'}
     archive = directory / 'validated'
     data = json.loads(run(EXE, '--case', f'{case}/', '--dry-run', '--archive', archive, '--json').stdout)
     assert data == read_json(archive / 'configuration/resolvedConfig.json') and data['mesh'] is None
@@ -436,6 +439,123 @@ def check_steady_hllc(source, directory, rusanov):
     run(EXE, '--case', case, '--prepare')
 
 
+def check_hlle_rejections(transient, steady):
+    schemes = 'system/fvSchemes'
+    solution = steady / 'system/fvSolution'
+    original = solution.read_text(encoding='utf-8')
+    def primary(s):
+        return s.replace('flux Rusanov;', 'flux HLLE; fallback Reject;')
+    for fallback in ('Rusanov', 'HLLE'):
+        expect_error(transient, schemes, lambda s: s.replace('flux HLLC;', 'flux HLLE;')
+                     .replace('fallback Rusanov;', f'fallback {fallback};'), 'primary HLLE requires Reject')
+    expect_error(steady, schemes, lambda s: s.replace('flux Rusanov;', 'flux HLLC; fallback HLLE;'),
+                 'HLLE fallback requires the Transient regime')
+    try:
+        solution.write_text(original.replace('CFL 0.5;', 'method ScalarLUSGS; CFL 0.5;'), encoding='utf-8')
+        expect_error(steady, schemes, primary, 'stationary HLLE requires ForwardEulerLocal')
+        solution.write_text(original + '\nresidualSmoothing { type ImplicitJacobi; coefficient 0.1; }',
+                            encoding='utf-8')
+        expect_error(steady, schemes, primary, 'stationary HLLE requires residualSmoothing/type None')
+    finally:
+        solution.write_text(original, encoding='utf-8')
+
+
+def check_hlle(source, directory, mode):
+    case = directory / mode
+    shutil.copytree(source, case)
+    schemes = case / 'system/fvSchemes'
+    selection = schemes.read_text(encoding='utf-8')
+    primary = mode != 'hllc-hlle'
+    if primary:
+        selection = selection.replace('flux HLLC;', 'flux HLLE;').replace('fallback Rusanov;', 'fallback Reject;')
+        selection = selection.replace('flux Rusanov;', 'flux HLLE; fallback Reject;')
+    else:
+        selection = selection.replace('fallback Rusanov;', 'fallback HLLE;')
+    schemes.write_text(selection, encoding='utf-8')
+    solution = case / 'system/fvSolution'
+    if mode == 'hlle-forward':
+        solution.write_text(solution.read_text(encoding='utf-8').replace('SSP-RK2', 'ForwardEuler'), encoding='utf-8')
+
+    seed = None
+    if mode in ('hlle-sod', 'hllc-hlle'):
+        boundaries = case / 'constant/boundaryConditions'
+        original = boundaries.read_text(encoding='utf-8')
+        boundaries.write_text(original[:original.index('    inlet\n')] + '    inlet { type Transmissive; }\n'
+                              + original[original.index('    outlet'):], encoding='utf-8')
+        solution.write_text(solution.read_text(encoding='utf-8').replace('finalTime 0.0002;', 'finalTime 0.02;'),
+                            encoding='utf-8')
+        seed = directory / f'{mode}-seed.chk'
+        run(REFERENCE, 'sod-seed' if primary else 'asymmetric-seed', seed)
+
+    control = case / 'system/controlDict'
+    base = control.read_text(encoding='utf-8')
+    if not primary:
+        base += '\nmonitoring { checkpointFallbackPoints true; }\n'
+
+    def initialize(path, method, pause=False):
+        control.write_text(base, encoding='utf-8')
+        set_control(case, path, method, pause)
+
+    def launch(segment, expected=0):
+        output = directory / f'{mode}-{segment}'
+        terminal = run(EXE, '--case', case, '--output', output, expected=expected).stdout
+        return run_directory(output), terminal
+
+    initialize(seed, 'InitializeFrom' if seed else 'Uniform')
+    full, terminal = launch('full')
+    final = full / 'checkpoints/final.chk'
+    run(REFERENCE, mode, final)
+    data = read_json(full / 'configuration/resolvedConfig.json')
+    params = options(data)
+    requested = ('convection/flux', 'HLLE') if primary else ('convection/fallback', 'HLLE')
+    selected = params['system/fvSchemes', requested[0]]
+    assert selected['value'] == requested[1] and selected['qualification'] == 'Experimental'
+    metadata = read_json(full / 'metadata.json')
+    assert metadata['flux'] == ('HLLE' if primary else 'HLLC')
+    assert metadata['fluxQualification'] == 'Experimental'
+    if not primary:
+        assert metadata['hllcFallbackPolicy'] == 'HLLE' and metadata['hllcFallbackQualification'] == 'Experimental'
+        assert 0 < metadata['hllcFallbackStarPressure'] <= metadata['hllcFallbacks'] < metadata['hllcEvaluations']
+        assert metadata['hllcSuccessful'] + metadata['hllcFallbacks'] == metadata['hllcEvaluations']
+        assert metadata['hllcFallbackWaveFan'] == metadata['hllcFallbackRepresentation'] == 0
+    if mode in ('hlle-steady', 'hllc-hlle'):
+        html = directory / f'{mode}.html'
+        run(sys.executable, ROOT / 'tools/reporting/euler_case.py', 'report', full, html)
+        warning = 'HLLE is experimental' if primary else 'HLLC with HLLE fallback is experimental'
+        for document in (terminal, html.read_text(encoding='utf-8'), ' '.join(data['warnings'])):
+            assert warning in document
+    initialize(seed, 'InitializeFrom' if seed else 'Uniform', pause=True)
+    partial, _ = launch('partial')
+    assert read_json(partial / 'metadata.json')['status'] == 'PAUSED'
+    split = partial / 'checkpoints/final.chk'
+    if not primary:
+        assert read_json(partial / 'metadata.json')['hllcFallbacks'] > 0
+    initialize(split, 'Restart')
+    resumed, _ = launch('resumed')
+    for relative in ('checkpoints/final.chk', 'fields/final.vtu', 'convergence/balances.csv'):
+        assert (full / relative).read_bytes() == (resumed / relative).read_bytes(), (mode, relative)
+    assert metadata == read_json(resumed / 'metadata.json')
+
+    if mode in ('hlle-steady', 'hllc-hlle'):
+        alternatives = (('flux Rusanov;', 'flux HLLC;') if primary else ('flux HLLC; fallback Rusanov;',))
+        for i, entries in enumerate(alternatives):
+            without = selection.replace('flux HLLE; fallback Reject;', entries)
+            if not primary:
+                without = selection.replace('flux HLLC;', '').replace('fallback HLLE;', entries)
+            schemes.write_text(without, encoding='utf-8')
+            initialize(split, 'Restart')
+            assert 'incompatible numerical' in run(EXE, '--case', case, '--prepare', expected=1).stderr
+            initialize(split, 'InitializeFrom', pause=True)
+            switched, _ = launch(f'changed-{i}')
+            fresh = switched / 'checkpoints/final.chk'
+            assert read_json(switched / 'metadata.json')['accepted'] == 1
+            schemes.write_text(selection, encoding='utf-8')
+            initialize(fresh, 'Restart')
+            assert 'incompatible numerical' in run(EXE, '--case', case, '--prepare', expected=1).stderr
+            initialize(fresh, 'InitializeFrom')
+            run(EXE, '--case', case, '--prepare')
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='cfd-euler-case-') as name:
         directory = Path(name)
@@ -458,6 +578,9 @@ def main():
         check_irs(steady, directory)
         check_scalar_lusgs(steady, directory)
         check_steady_hllc(steady, directory, steady_completed)
+        check_hlle_rejections(transient, steady)
+        for mode in ('hlle-forward', 'hlle-sod', 'hllc-hlle', 'hlle-steady'):
+            check_hlle(steady if mode == 'hlle-steady' else transient, directory, mode)
         reporter = ROOT / 'tools/reporting/euler_case.py'
         diff = run(sys.executable, reporter, 'compare', completed, steady_completed, '--all').stdout
         assert 'HLLC\tRusanov\tChanged' in diff

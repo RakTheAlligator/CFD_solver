@@ -37,6 +37,7 @@ struct EulerHllcFallbackPoint
 {
     Index face{}, point{};
     EulerHllcFailure reason{EulerHllcFailure::None};
+    EulerNumericalFlux flux{EulerNumericalFlux::Rusanov};
     bool operator==(const EulerHllcFallbackPoint &) const = default;
 };
 

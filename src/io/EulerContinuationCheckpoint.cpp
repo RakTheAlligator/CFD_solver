@@ -304,7 +304,7 @@ void get_local_result(std::istream &in, EulerLocalSteadyResult &d)
     get(in, d.mass_flow_relative_imbalance);
     get(in, d.flow_change);
     d.status = get_enum(in, EulerLocalSteadyStatus::NumericalFailure);
-    d.failure = get_enum(in, EulerLocalSteadyFailure::HllcModel);
+    d.failure = get_enum(in, EulerLocalSteadyFailure::HlleModel);
     get_positivity(in, d.positivity);
 }
 
@@ -544,6 +544,7 @@ EulerTransientCheckpoint read_euler_checkpoint(const std::filesystem::path &path
     auto in{open_exact(path, model, "TRANSIENT", numerics_text(configuration))};
     EulerTransientCheckpoint snapshot{{ConservativeField{model.mesh.get().cell_count()}, {}}};
     auto &s{snapshot.solver};
+    s.flux = configuration.solver.flux;
     get_field(in, s.conservative, model.gas);
     get_result(in, s.diagnostics);
     get_transient_extras(in, s.diagnostics);
@@ -560,6 +561,9 @@ EulerTransientCheckpoint read_euler_checkpoint(const std::filesystem::path &path
         get(in, point.face);
         get(in, point.point);
         point.reason = get_enum(in, EulerHllcFailure::Representation);
+        // The exact numerical identity fixes the only possible rescue flux.
+        if (s.flux.fallback == EulerHllcFallback::Hlle)
+            point.flux = EulerNumericalFlux::Hlle;
     }
     const bool monitor{get_flag(in)}, history{get_flag(in)};
     if (monitor)

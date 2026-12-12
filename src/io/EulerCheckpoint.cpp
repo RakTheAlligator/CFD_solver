@@ -89,7 +89,8 @@ std::string payload(const EulerCheckpointConfiguration &c, const EulerCheckpoint
 void write_euler_checkpoint(const std::filesystem::path &path, const EulerCheckpointConfiguration &c,
                             const EulerCheckpoint &p)
 {
-    if (p.solver.additional_source_count != 0 || !p.solver.fallback_points.empty() ||
+    if (p.solver.flux.method != EulerNumericalFlux::Rusanov || p.solver.flux.fallback != EulerHllcFallback::Reject ||
+        p.solver.additional_source_count != 0 || !p.solver.fallback_points.empty() ||
         p.solver.diagnostics.positivity != EulerPositivityDiagnostics{} ||
         p.solver.diagnostics.hllc_fallback != EulerHllcDiagnostics{} ||
         p.monitor.last.temporal.positivity != EulerPositivityDiagnostics{} ||

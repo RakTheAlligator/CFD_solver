@@ -112,6 +112,16 @@ at an interior quadrature point where HLLC fails. The application rejects
 steady HLLC with `ScalarLUSGS` or `ImplicitJacobi`. See the
 [stationary HLLC integration and its qualification limits](AxisymmetricEulerSteadyHllcIntegration.md).
 
+`HLLE` is an experimental primary flux with transient `ForwardEuler`
+or `SSP-RK2` and steady `ForwardEulerLocal` with residual smoothing
+`None`. With primary HLLE, omit `convection/fallback` or set it to
+`Reject`. Transient HLLC also accepts `convection/fallback HLLE`.
+The application rejects stationary HLLC with HLLE fallback and primary
+HLLE with Scalar LU-SGS or IRS. The optional
+`monitoring/checkpointFallbackPoints` stores the last accepted step's
+fallback locations for either transient HLLC rescue policy when writing
+checkpoints. See the [HLLE case examples and exact-continuation rules](AxisymmetricEulerHlleIntegration.md).
+
 Constant reconstruction disables
 limiting and contraction controls. The `None` limiter disables R3-only
 parameters, including `Face`, `WLS` and `Vertex` bounds. The C++ defaults

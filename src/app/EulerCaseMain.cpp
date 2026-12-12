@@ -17,7 +17,6 @@
 #include <limits>
 #include <locale>
 #include <memory>
-#include <numeric>
 #include <set>
 #include <sstream>
 #include <type_traits>
@@ -154,7 +153,28 @@ struct Outcome
     Index rejected{};
     std::optional<double> time{};
     std::string reason{};
+    std::optional<EulerHllcDiagnostics> transient_fallback{};
+    std::optional<Index> transient_hllc_evaluations{};
 };
+
+void write_fallback_metadata(std::ostream &out, const EulerHllcDiagnostics &fallback,
+                             const std::optional<Index> evaluations)
+{
+    const auto &counts{fallback.count};
+    if (auto successful{evaluations}; successful)
+    {
+        for (const auto count : counts)
+        {
+            if (count > *successful)
+                throw std::logic_error("Accepted HLLC fallback count exceeds the number of evaluations.");
+            *successful -= count;
+        }
+        out << ",\"hllcEvaluations\":" << *evaluations << ",\"hllcSuccessful\":" << *successful
+            << ",\"hllcFallbacks\":" << *evaluations - *successful;
+    }
+    out << ",\"hllcFallbackWaveFan\":" << counts[0] << ",\"hllcFallbackStarPressure\":" << counts[1]
+        << ",\"hllcFallbackStarState\":" << counts[2] << ",\"hllcFallbackRepresentation\":" << counts[3];
+}
 
 void metadata(const fs::path &run, const EulerCase &c, const Outcome &result,
               const AxisymmetricEulerSteadySolver *steady = nullptr)
@@ -180,22 +200,34 @@ void metadata(const fs::path &run, const EulerCase &c, const Outcome &result,
                     out << ",\"spatialAssemblies\":" << scalar_history->assemblies
                         << ",\"failedDirections\":" << scalar_history->failed_directions;
         }
-        if (local && local->flux.method == EulerNumericalFlux::Hllc)
+        const auto flux{local ? local->flux : std::get<TransientCaseOptions>(c.settings().solver).solver.flux};
+        const auto *flux_name{flux.method == EulerNumericalFlux::Hlle   ? "HLLE"
+                              : flux.method == EulerNumericalFlux::Hllc ? "HLLC"
+                                                                        : "Rusanov"};
+        out << ",\"flux\":";
+        write_json_string(out, flux_name);
+        out << ",\"fluxQualification\":";
+        write_json_string(out, flux.method == EulerNumericalFlux::Rusanov ? "Reference" : "Experimental");
+        if (flux.method == EulerNumericalFlux::Hllc)
         {
-            out << ",\"flux\":\"HLLC\",\"fluxQualification\":\"Experimental\",\"hllcFallbackPolicy\":";
-            write_json_string(out, local->flux.fallback == EulerHllcFallback::Reject ? "Reject" : "Rusanov");
+            out << ",\"hllcFallbackPolicy\":";
+            write_json_string(out, flux.fallback == EulerHllcFallback::Hlle      ? "HLLE"
+                                   : flux.fallback == EulerHllcFallback::Rusanov ? "Rusanov"
+                                                                                 : "Reject");
+            if (flux.fallback == EulerHllcFallback::Hlle)
+                out << ",\"hllcFallbackQualification\":\"Experimental\"";
             if (steady != nullptr)
                 if (const auto &hllc = steady->diagnostics().hllc)
                 {
-                    const auto &counts{hllc->fallback.count};
-                    const auto total{std::accumulate(counts.begin(), counts.end(), Index{0})};
-                    out << ",\"hllcEvaluations\":" << hllc->evaluations
-                        << ",\"hllcSuccessful\":" << hllc->evaluations - total << ",\"hllcFallbacks\":" << total
-                        << ",\"hllcFallbackWaveFan\":" << counts[0] << ",\"hllcFallbackStarPressure\":" << counts[1]
-                        << ",\"hllcFallbackStarState\":" << counts[2] << ",\"hllcFallbackRepresentation\":" << counts[3]
-                        << ",\"hllcModelRejections\":" << hllc->model_rejections
+                    write_fallback_metadata(out, hllc->fallback, hllc->evaluations);
+                    out << ",\"hllcModelRejections\":" << hllc->model_rejections
                         << ",\"spatialAssemblies\":" << hllc->assemblies;
                 }
+            if (result.transient_fallback)
+            {
+                out << ",\"hllcCounterScope\":\"AcceptedAdvancingStages\"";
+                write_fallback_metadata(out, *result.transient_fallback, result.transient_hllc_evaluations);
+            }
         }
         out << "}\n";
     });
@@ -387,7 +419,16 @@ Outcome transient_run(const fs::path &run, AxisymmetricEulerSolver &solver,
                                   : d.time == options.final_time                     ? "COMPLETED"
                                   : d.accepted_steps == options.solver.maximum_steps ? "STEP_LIMIT"
                                                                                      : "PAUSED"};
-    return {status, d.accepted_steps, d.rejected_steps, d.time, std::move(failure)};
+    Outcome outcome{status, d.accepted_steps, d.rejected_steps, d.time, std::move(failure)};
+    if (options.solver.flux.method == EulerNumericalFlux::Hllc)
+    {
+        const Index points{solver.interior_flux_point_count()};
+        const Index stages{options.solver.time_integrator == EulerTimeIntegrator::SspRk2 ? 2U : 1U};
+        if (d.accepted_steps <= std::numeric_limits<Index>::max() / stages / std::max(Index{1}, points))
+            outcome.transient_hllc_evaluations = d.accepted_steps * stages * points;
+        outcome.transient_fallback = history.cumulative_hllc_fallback;
+    }
+    return outcome;
 }
 
 Outcome steady_run(const fs::path &run, AxisymmetricEulerSteadySolver &solver,

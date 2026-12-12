@@ -104,20 +104,30 @@ constexpr std::string_view scalar_lusgs_qualification{
     "ScalarLUSGS is experimental. The qualified CFL settings depend on the mesh, reconstruction and flow. "
     "See docs/AxisymmetricEulerScalarLuSgsIntegration.md for the tested configurations."};
 
-bool uses_experimental_steady_hllc(const std::span<const Parameter> parameters)
+bool selected(const std::span<const Parameter> parameters, const std::string_view key, const std::string_view choice)
 {
-    const auto selected = [&](const std::string_view key, const std::string_view choice) {
-        return std::ranges::any_of(parameters, [&](const Parameter &p) {
-            const auto *value = std::get_if<std::string>(&p.value);
-            return p.active && p.key == key && value != nullptr && *value == choice;
-        });
-    };
-    return selected("solver/regime", "Steady") && selected("convection/flux", "HLLC");
+    return std::ranges::any_of(parameters, [&](const Parameter &p) {
+        const auto *value = std::get_if<std::string>(&p.value);
+        return p.active && p.key == key && value != nullptr && *value == choice;
+    });
 }
 
 constexpr std::string_view steady_hllc_qualification{
     "Stationary HLLC is experimental with ForwardEulerLocal and no IRS. "
     "See docs/AxisymmetricEulerSteadyHllcIntegration.md for the qualified cases."};
+
+std::string_view flux_qualification(const std::span<const Parameter> parameters)
+{
+    if (selected(parameters, "convection/flux", "HLLE"))
+        return "HLLE is experimental. In steady runs it requires ForwardEulerLocal and no IRS. "
+               "See docs/AxisymmetricEulerHlleIntegration.md for the qualified cases.";
+    if (selected(parameters, "convection/fallback", "HLLE"))
+        return "HLLC with HLLE fallback is experimental and supported for transient runs. "
+               "See docs/AxisymmetricEulerHlleIntegration.md for the qualified cases.";
+    if (selected(parameters, "solver/regime", "Steady") && selected(parameters, "convection/flux", "HLLC"))
+        return steady_hllc_qualification;
+    return {};
+}
 } // namespace
 
 void write_json_string(std::ostream &out, const std::string_view text)
@@ -230,11 +240,11 @@ void write_euler_config_json(std::ostream &out, const std::span<const Parameter>
         write_json_string(out, scalar_lusgs_qualification);
         has_warning = true;
     }
-    if (!catalogue && uses_experimental_steady_hllc(parameters))
+    if (const auto warning{flux_qualification(parameters)}; !catalogue && !warning.empty())
     {
         if (has_warning)
             out << ',';
-        write_json_string(out, steady_hllc_qualification);
+        write_json_string(out, warning);
     }
     out << "],\n\"parameters\":[";
     bool first{true};
@@ -307,8 +317,8 @@ void write_euler_summary(std::ostream &out, const EulerCase &configuration, cons
         out << irs_qualification << '\n';
     if (std::ranges::any_of(configuration.parameters(), uses_experimental_scalar_lusgs))
         out << scalar_lusgs_qualification << '\n';
-    if (uses_experimental_steady_hllc(configuration.parameters()))
-        out << steady_hllc_qualification << '\n';
+    if (const auto warning{flux_qualification(configuration.parameters())}; !warning.empty())
+        out << warning << '\n';
     print_euler_parameters(out, configuration.parameters(), false, view);
 }
 } // namespace cfd::configuration

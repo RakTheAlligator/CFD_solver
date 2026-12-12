@@ -177,6 +177,8 @@ SodErrors solve_level(const cfd::Index nx, const std::filesystem::path &root,
               << global_defects[2] << ',' << global_defects[3] << "\n  ParaView: " << (directory / "sod.pvd") << '\n';
     if (options.flux.method == cfd::EulerNumericalFlux::Hllc)
     {
+        if (options.flux.fallback == cfd::EulerHllcFallback::Hlle)
+            std::cout << "  HLLC with HLLE fallback\n";
         std::cout << "  HLLC fallback (wave fan, model pressure, star state, representation):";
         for (const auto count : fallback.count)
             std::cout << ' ' << count;
@@ -203,10 +205,10 @@ int main(int argc, char **argv)
             throw std::invalid_argument("Usage: cfd_axisymmetric_euler_sod [output_directory [constant|linear|parity "
                                         "[forward-euler|ssprk2 [short]]]] [--limiter none|nishikawa-r3] "
                                         "[--limiter-bounds face|wls|vertex] [--positivity none|contraction] "
-                                        "[--flux rusanov|hllc] [--hllc-fallback reject|rusanov]");
+                                        "[--flux rusanov|hllc|hlle] [--hllc-fallback reject|rusanov|hlle]");
         const std::filesystem::path output{positions.size() > 1 ? positions[1] : "euler_sod_results"};
         cfd::AxisymmetricEulerOptions options;
-        const auto controls{cfd::verification::parse_euler_reconstruction(arguments.subspan(positions.size()))};
+        const auto controls{cfd::verification::parse_euler_reconstruction(arguments.subspan(positions.size()), true)};
         options.limiter = controls.limiter;
         options.positivity = controls.positivity;
         options.flux = controls.flux;

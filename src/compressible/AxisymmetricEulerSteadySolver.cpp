@@ -58,6 +58,8 @@ EulerLocalSteadyPseudoTimeIdentity pseudo_time_identity(const EulerLocalSteadyOp
 
 detail::EulerSpatialMode steady_spatial_mode(const EulerLocalSteadyOptions &options, const bool verification)
 {
+    if (options.flux.fallback == EulerHllcFallback::Hlle && !verification)
+        throw std::invalid_argument("Stationary HLLC with HLLE fallback is available only in verification pilots.");
     using Mode = detail::EulerSpatialMode;
     if (options.spatial_mode != Mode::Constant && options.spatial_mode != Mode::Linear &&
         options.spatial_mode != Mode::PolynomialParity)
@@ -69,6 +71,13 @@ detail::EulerSpatialMode steady_spatial_mode(const EulerLocalSteadyOptions &opti
             throw std::invalid_argument("Local steady HLLC requires ForwardEulerLocal; ScalarLUSGS requires Rusanov.");
         if (options.residual_smoothing.method != EulerResidualSmoothing::None)
             throw std::invalid_argument("Local steady HLLC requires residual smoothing None.");
+    }
+    if (options.flux.method == EulerNumericalFlux::Hlle)
+    {
+        if (!verification && options.method != EulerLocalSteadyMethod::ForwardEulerLocal)
+            throw std::invalid_argument("Local steady HLLE requires ForwardEulerLocal; ScalarLUSGS requires Rusanov.");
+        if (options.residual_smoothing.method != EulerResidualSmoothing::None)
+            throw std::invalid_argument("Local steady HLLE requires residual smoothing None.");
     }
     return options.spatial_mode;
 }
@@ -136,6 +145,8 @@ const char *to_string(const EulerLocalSteadyFailure failure) noexcept
         return "BOUNDARY";
     case EulerLocalSteadyFailure::HllcModel:
         return "HLLC_MODEL";
+    case EulerLocalSteadyFailure::HlleModel:
+        return "HLLE_MODEL";
     case EulerLocalSteadyFailure::Arithmetic:
         return "ARITHMETIC";
     }
@@ -160,7 +171,7 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     const double maximum_cfl, const bool verification, const bool profile_interior_flux)
     : spatial_(mesh_ref, gas, std::move(conditions), steady_spatial_mode(options, verification),
                EulerStencilExtent::Automatic, options.limiter, options.positivity, options.flux,
-               verification && options.flux.fallback == EulerHllcFallback::Rusanov),
+               verification && options.flux.fallback != EulerHllcFallback::Reject),
       states_{ConservativeField{initial}, ConservativeField{mesh_ref.get().cell_count()}},
       profile_interior_flux_(profile_interior_flux), experimental_direction_(std::move(experimental_direction)),
       options_(options), previous_(initial), local_steps_(mesh_ref.get().cell_count()),
@@ -170,6 +181,7 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     validate(options_, maximum_cfl);
     const auto &smoothing{options_.residual_smoothing};
     const bool hllc{options_.flux.method == EulerNumericalFlux::Hllc};
+    const bool hlle{options_.flux.method == EulerNumericalFlux::Hlle};
     const bool scalar{options_.method == EulerLocalSteadyMethod::ScalarLUSGS};
     if (hllc)
     {
@@ -186,7 +198,7 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     if (scalar)
         scalar_lusgs_ = std::make_unique<detail::EulerScalarLuSgs>(geometry(), spatial_.boundaries(), gas,
                                                                    options_.collect_timings);
-    if (scalar || experimental_direction_ || hllc)
+    if (scalar || experimental_direction_ || hllc || hlle)
     {
         if (scalar || (experimental_direction_ && *experimental_direction_))
             implicit_increment_.resize(mesh.cell_count());
@@ -195,7 +207,7 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     if (smoothing.method == EulerResidualSmoothing::ImplicitJacobi && smoothing.coefficient != 0.0)
         smoothing_.emplace(mesh, geometry().cell_volumes(), smoothing);
     if (options_.spatial_mode == detail::EulerSpatialMode::Constant && !experimental_direction_ && !scalar_lusgs_ &&
-        !hllc)
+        !hllc && !hlle)
     {
         for (Index face = 0; face < mesh.face_count(); ++face)
             if (mesh.face_adjacencies()[face].is_boundary() && spatial_.face_areas()[face] > 0.0)
@@ -263,7 +275,8 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
 
 EulerLocalSteadyRestartState AxisymmetricEulerSteadySolver::restart_state() const
 {
-    if (experimental_direction_ || (scalar_lusgs_ && result_.hllc))
+    if (experimental_direction_ || options_.flux.fallback == EulerHllcFallback::Hlle ||
+        (scalar_lusgs_ && options_.flux.method != EulerNumericalFlux::Rusanov))
         throw std::logic_error("Experimental steady updates do not support exact continuation.");
     return {ConservativeField{state()},
             previous_,
@@ -298,8 +311,11 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     if (restart.previous_observation.size() != state().size() || restart.local_steps.size() != state().size() ||
         restart.regions.size() != regions_.size() || restart.additional_source_count != additional_cell_sources.size())
         throw std::invalid_argument("Local Euler restart cardinality mismatch.");
-    const auto maximum_failure{result_.hllc ? EulerLocalSteadyFailure::HllcModel : EulerLocalSteadyFailure::Arithmetic};
-    if (d.status > EulerLocalSteadyStatus::NumericalFailure || d.failure > maximum_failure ||
+    const bool valid_failure{
+        d.failure <= EulerLocalSteadyFailure::Arithmetic ||
+        (result_.hllc && d.failure == EulerLocalSteadyFailure::HllcModel) ||
+        (options_.flux.method == EulerNumericalFlux::Hlle && d.failure == EulerLocalSteadyFailure::HlleModel)};
+    if (d.status > EulerLocalSteadyStatus::NumericalFailure || !valid_failure ||
         d.iteration > options_.maximum_iterations || d.observation_iteration > d.iteration ||
         d.rejected_attempts > options_.maximum_rejected_attempts || d.minimum_density != result_.minimum_density ||
         d.minimum_pressure != result_.minimum_pressure || d.integrals != result_.integrals ||
@@ -430,6 +446,8 @@ void AxisymmetricEulerSteadySolver::fail(const std::runtime_error &error)
         result_.failure = EulerLocalSteadyFailure::Reconstruction;
     else if (dynamic_cast<const EulerHllcModelError *>(&error) != nullptr)
         result_.failure = EulerLocalSteadyFailure::HllcModel;
+    else if (dynamic_cast<const EulerHlleModelError *>(&error) != nullptr)
+        result_.failure = EulerLocalSteadyFailure::HlleModel;
     else if (result_.failure == EulerLocalSteadyFailure::None)
         result_.failure = EulerLocalSteadyFailure::Arithmetic;
     failure_ = error.what();
@@ -632,6 +650,10 @@ bool AxisymmetricEulerSteadySolver::candidate_assembly_compatible(const Conserva
             ++hllc->model_rejections;
         return reject(error, EulerLocalSteadyFailure::HllcModel);
     }
+    catch (const EulerHlleModelError &error)
+    {
+        return reject(error, EulerLocalSteadyFailure::HlleModel);
+    }
     catch (const EulerStateAdmissibilityError &error)
     {
         return reject(error, EulerLocalSteadyFailure::Reconstruction);
@@ -645,7 +667,7 @@ bool AxisymmetricEulerSteadySolver::candidate_assembly_compatible(const Conserva
 void AxisymmetricEulerSteadySolver::update_candidate()
 {
     const auto &assembly{accepted_assembly()};
-    auto &steps{(experimental_direction_ || scalar_lusgs_ || result_.hllc) ? proposed_steps_ : local_steps_};
+    auto &steps{proposed_steps_.empty() ? local_steps_ : proposed_steps_};
     for (Index cell = 0; cell < state().size(); ++cell)
     {
         const double volume{geometry().cell_volumes()[cell]}, wave{assembly.wave_sums()[cell]};

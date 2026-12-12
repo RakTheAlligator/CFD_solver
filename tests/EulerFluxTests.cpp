@@ -1,6 +1,8 @@
 #include "cfd/compressible/EulerFlux.hpp"
 #include "support/TestUtils.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -264,6 +266,220 @@ void test_hllc_failure_policies_and_scales()
         [&] { (void)cfd::select_euler_flux({cfd::EulerNumericalFlux::Rusanov, EulerHllcFallback::Rusanov}); },
         "Rusanov accepted an HLLC fallback option.");
 }
+
+using WideVector = std::array<long double, 4>;
+
+WideVector conservative_components(const cfd::ConservativeState &u)
+{
+    return {u.density, u.momentum_x, u.momentum_r, u.total_energy_density};
+}
+
+WideVector flux_components(const cfd::EulerFlux &f)
+{
+    return {f.mass, f.momentum_x, f.momentum_r, f.energy};
+}
+
+struct ExactTrace
+{
+    WideVector u, flux;
+    long double ux, ur, un, sound, enthalpy;
+};
+
+ExactTrace independent_trace(const cfd::ConservativeState &state, const cfd::Vector2 n, const long double gamma)
+{
+    const auto u{conservative_components(state)};
+    const long double ux{u[1] / u[0]}, ur{u[2] / u[0]}, w{ux * n.x + ur * n.y};
+    const auto p{(gamma - 1) * (u[3] - u[0] * (ux * ux + ur * ur) / 2)};
+    return {u,
+            {u[0] * w, u[1] * w + p * n.x, u[2] * w + p * n.y, (u[3] + p) * w},
+            ux,
+            ur,
+            w,
+            std::sqrt(gamma * p / u[0]),
+            (u[3] + p) / u[0]};
+}
+
+WideVector independent_hll(const ExactTrace &l, const ExactTrace &r, const long double sl, const long double sr)
+{
+    if (sl >= 0)
+        return l.flux;
+    if (sr <= 0)
+        return r.flux;
+    WideVector flux{};
+    for (std::size_t k = 0; k < flux.size(); ++k)
+        flux.at(k) = (sr * l.flux.at(k) - sl * r.flux.at(k) + sl * sr * (r.u.at(k) - l.u.at(k))) / (sr - sl);
+    return flux;
+}
+
+void relative_match(const long double actual, const long double expected, const long double scale, const char *why)
+{
+    require(std::abs(actual - expected) <= 5e-12L * std::max(std::abs(expected), scale), why);
+}
+
+void compare_hlle(const cfd::ConservativeState &a, const cfd::ConservativeState &b, const cfd::Vector2 normal,
+                  const cfd::CaloricallyPerfectGas &gas)
+{
+    const long double gamma{gas.gamma()};
+    const auto l{independent_trace(a, normal, gamma)}, r{independent_trace(b, normal, gamma)};
+    const auto wl{std::sqrt(l.u[0])}, wr{std::sqrt(r.u[0])};
+    const auto average = [&](long double x, long double y) { return (wl * x + wr * y) / (wl + wr); };
+    const auto ux{average(l.ux, r.ux)}, ur{average(l.ur, r.ur)}, un{ux * normal.x + ur * normal.y};
+    const auto sound{std::sqrt((gamma - 1) * (average(l.enthalpy, r.enthalpy) - (ux * ux + ur * ur) / 2))};
+    const auto sl{std::min(l.un - l.sound, un - sound)}, sr{std::max(r.un + r.sound, un + sound)};
+    const auto lambda{std::max(std::abs(l.un) + l.sound, std::abs(r.un) + r.sound)};
+    const auto cfl_bound{std::max({std::abs(sl), std::abs(sr), lambda})};
+    cfd::EulerHlleFan fan, reverse_fan;
+    const auto result{cfd::compute_hlle_flux(a, b, normal, gas, &fan)};
+    const auto reverse{cfd::compute_hlle_flux(b, a, {-normal.x, -normal.y}, gas, &reverse_fan)};
+    relative_match(fan.left_speed, sl, cfl_bound, "HLLE left Einfeldt speed");
+    relative_match(fan.right_speed, sr, cfl_bound, "HLLE right Einfeldt speed");
+    relative_match(result.maximum_wave_speed, cfl_bound, cfl_bound, "HLLE conservative CFL bound");
+    relative_match(reverse_fan.left_speed, -sr, cfl_bound, "HLLE reversal exchanges signed speeds");
+    relative_match(reverse_fan.right_speed, -sl, cfl_bound, "HLLE reversal exchanges signed speeds");
+
+    const auto found{flux_components(result.flux)}, other{flux_components(reverse.flux)};
+    const auto reference{independent_hll(l, r, sl, sr)};
+    const auto symmetric{independent_hll(l, r, -lambda, lambda)};
+    const auto rusanov{flux_components(cfd::compute_rusanov_flux(a, b, normal, gas).flux)};
+    for (std::size_t k = 0; k < reference.size(); ++k)
+    {
+        const auto scale{
+            std::max({std::abs(l.flux.at(k)), std::abs(r.flux.at(k)), lambda * std::abs(r.u.at(k) - l.u.at(k))})};
+        relative_match(found.at(k), reference.at(k), scale, "HLLE independent flux");
+        relative_match(other.at(k), -found.at(k), scale, "HLLE normal and state reversal");
+        relative_match(rusanov.at(k), symmetric.at(k), scale, "HLL with symmetric speeds is Rusanov");
+    }
+    require(fan.intermediate.has_value() == (sl < 0 && sr > 0), "HLLE fan diagnostic belongs to the mixed branch");
+    if (fan.intermediate)
+    {
+        const auto middle{conservative_components(*fan.intermediate)};
+        for (std::size_t k = 0; k < middle.size(); ++k)
+        {
+            const auto v{(sr * r.u.at(k) - sl * l.u.at(k) - (r.flux.at(k) - l.flux.at(k))) / (sr - sl)};
+            const auto scale{std::max(std::abs(r.u.at(k)), std::abs(l.u.at(k)))};
+            relative_match(middle.at(k), v, scale, "Independent HLL intermediate conservative state");
+        }
+        require(gas.evaluate(*fan.intermediate).primitive.pressure > 0, "HLL intermediate pressure is admissible");
+    }
+}
+
+void test_hlle_reference_and_rotation()
+{
+    using namespace cfd;
+    const CaloricallyPerfectGas gas{1.4, 1};
+    constexpr Vector2 n{1, 0};
+
+    struct Pair
+    {
+        PrimitiveState l, r;
+    };
+
+    const auto compression{(gas.gamma() + 1) * 4 / ((gas.gamma() - 1) * 4 + 2)};
+    const auto upstream{2 * std::sqrt(gas.gamma())};
+    const std::array cases{
+        Pair{{1., .2, .3, 1.}, {1., .2, .3, 1.}},                                     // Consistency.
+        Pair{{1., 5., .2, 1.}, {.5, 6., -.3, 1.}},                                    // Supersonic right.
+        Pair{{1., -5., .2, 1.}, {.5, -6., -.3, 1.}},                                  // Supersonic left.
+        Pair{{1., 0., 0., 1.}, {.125, 0., 0., .1}},                                   // Sod.
+        Pair{{1., 0., 0., 1.}, {.125, 0., 0., 1.}},                                   // Stationary contact.
+        Pair{{1., 0., .5, 1.}, {1., 0., -.5, 1.}},                                    // Tangential discontinuity.
+        Pair{{1., upstream, 0., 1.}, {compression, upstream / compression, 0., 4.5}}, // Mach 2.
+        Pair{{1., -2.5, 0., .4}, {1., 2.5, 0., .4}},                                  // Double rarefaction.
+        Pair{{1., -3.74, 0., .4}, {1., 3.74, 0., .4}},              // Just below exact vacuum threshold.
+        Pair{{1., 0., 0., 1000.}, {1., 0., 0., .01}},               // Pressure ratio 10^5.
+        Pair{{1e-160, .1, 0., 1e-163}, {1., 0., .1, .2}},           // Large density ratio.
+        Pair{{1e-240, -.4, .1, 1e-241}, {2e-240, .5, -.2, 2e-241}}, // Small absolute scales.
+        Pair{{1., .2, 1e5, 1.}, {1., -.1, -1e5, 2.}},               // Tangential kinetic energy.
+    };
+    for (const auto &fixture : cases)
+        compare_hlle(gas.to_conservative(fixture.l), gas.to_conservative(fixture.r), n, gas);
+
+    const auto l{gas.to_conservative({1, .7, .3, 1})}, r{gas.to_conservative({.5, -.2, .4, .5})};
+    const auto rotate = [](double x, double y) { return Vector2{.6 * x - .8 * y, .8 * x + .6 * y}; };
+    const auto rotated_state = [&](ConservativeState a) {
+        const auto m{rotate(a.momentum_x, a.momentum_r)};
+        return ConservativeState{a.density, m.x, m.y, a.total_energy_density};
+    };
+    const auto flux{compute_hlle_flux(l, r, n, gas)},
+        rotated{compute_hlle_flux(rotated_state(l), rotated_state(r), rotate(n.x, n.y), gas)};
+    const auto m{rotate(flux.flux.momentum_x, flux.flux.momentum_r)};
+    require_flux(rotated.flux, {flux.flux.mass, m.x, m.y, flux.flux.energy});
+    require_near(rotated.maximum_wave_speed, flux.maximum_wave_speed, tolerance, "Rotate the CFL bound");
+    compare_hlle(rotated_state(l), rotated_state(r), rotate(n.x, n.y), gas);
+
+    const auto a{gas.to_conservative({1., -2.5, 0., .4})}, b{gas.to_conservative({1., 2.5, 0., .4})};
+    const auto hll{compute_hlle_flux(a, b, n, gas)}, llf{compute_rusanov_flux(a, b, n, gas)};
+    require_flux(hll.flux, llf.flux);
+    require(hll.maximum_wave_speed == llf.maximum_wave_speed, "The historical symmetric expansion has equal bounds");
+    const auto contact{
+        compute_hlle_flux(gas.to_conservative({1, 0, 0, 1}), gas.to_conservative({.125, 0, 0, 1}), n, gas)};
+    require(contact.flux.mass > 0, "HLLE diffuses a stationary density contact");
+}
+
+void test_hlle_invalid_data()
+{
+    using namespace cfd;
+    const CaloricallyPerfectGas gas{1.4, 1};
+    for (const auto invalid : {ConservativeState{}, ConservativeState{1., 2., 0., 1.},
+                               ConservativeState{1., 0., 0., std::numeric_limits<double>::quiet_NaN()}})
+        require_throws<EulerStateAdmissibilityError>([&] { (void)compute_hlle_flux(invalid, left, {1, 0}, gas); },
+                                                     "HLLE must reject invalid conservative input.");
+    for (const auto normal : {Vector2{}, Vector2{.6, .6}, Vector2{std::numeric_limits<double>::infinity(), 0}})
+        require_throws<std::invalid_argument>([&] { (void)compute_hlle_flux(left, right, normal, gas); },
+                                              "HLLE must reject invalid normals.");
+    const auto energetic{gas.to_conservative({1e298, 4e4, 0, 1e306})};
+    require_throws<EulerHlleModelError>([&] { (void)compute_hlle_flux(energetic, right, {1, 0}, gas); },
+                                        "HLLE must report unrepresentable physical fluxes explicitly.");
+    require_throws<std::invalid_argument>(
+        [] { (void)select_euler_flux({EulerNumericalFlux::Hlle, EulerHllcFallback::Rusanov}); },
+        "HLLE must not accept an HLLC fallback policy.");
+}
+
+void test_hllc_hlle_fallback()
+{
+    using namespace cfd;
+    const CaloricallyPerfectGas gas{1.4, 1};
+    constexpr Vector2 n{1, 0};
+    constexpr auto hlle{EulerHllcFallback::Hlle};
+    const auto a{gas.to_conservative({1, -2.5, 0, .4})}, b{gas.to_conservative({1, 2.5, 0, .4})};
+    const auto backup{compute_hllc_flux(a, b, n, gas, hlle)};
+    const auto primary{compute_hlle_flux(a, b, n, gas)};
+    require(backup.fallback_reason == EulerHllcFailure::StarPressure &&
+                backup.fallback_flux == EulerNumericalFlux::Hlle,
+            "The star-pressure failure must be attributed to the actual rescue flux.");
+    require_flux(backup.flux, primary.flux);
+    require(backup.maximum_wave_speed == primary.maximum_wave_speed, "The rescued point must use the HLLE CFL bound.");
+    const auto unequal{gas.to_conservative({.7, 1.9, 0, .3})};
+    const auto asymmetric{compute_hllc_flux(a, unequal, n, gas, hlle)};
+    const auto asymmetric_hlle{compute_hlle_flux(a, unequal, n, gas)};
+    const auto asymmetric_rusanov{compute_rusanov_flux(a, unequal, n, gas)};
+    require(asymmetric.fallback_reason == EulerHllcFailure::StarPressure &&
+                asymmetric.fallback_flux == EulerNumericalFlux::Hlle &&
+                flux_components(asymmetric.flux) == flux_components(asymmetric_hlle.flux) &&
+                flux_components(asymmetric.flux) != flux_components(asymmetric_rusanov.flux),
+            "The asymmetric rescue must evaluate HLLE where its flux differs from Rusanov.");
+
+    const auto strict{compute_hllc_flux(left, right, n, gas)};
+    const auto dormant{compute_hllc_flux(left, right, n, gas, hlle)};
+    require(flux_components(strict.flux) == flux_components(dormant.flux) &&
+                strict.maximum_wave_speed == dormant.maximum_wave_speed &&
+                dormant.fallback_reason == EulerHllcFailure::None,
+            "A dormant fallback must reproduce strict HLLC.");
+
+    const auto cold{gas.to_conservative({1, 0, 0, 1e-80})}, dilute{gas.to_conservative({1e-100, -2, 0, 1e-101})};
+    require_throws<EulerHllcModelError>([&] { (void)compute_hllc_flux(cold, dilute, n, gas, hlle); },
+                                        "An unresolved HLLC fan is ineligible for model-star fallback.");
+    require_throws<EulerStateAdmissibilityError>(
+        [&] { (void)compute_hllc_flux(ConservativeState{}, right, n, gas, hlle); },
+        "HLLE must never rescue an inadmissible input.");
+    require_throws<std::invalid_argument>([&] { (void)compute_hllc_flux(a, b, {}, gas, hlle); },
+                                          "HLLE must never rescue invalid normals.");
+    const auto huge_left{gas.to_conservative({1.6e307, -2.5, 0, 6.4e306})};
+    const auto huge_right{gas.to_conservative({1.6e307, 2.5, 0, 6.4e306})};
+    cfd::test::require_throws_with_message<EulerHlleModelError>(
+        [&] { (void)compute_hllc_flux(huge_left, huge_right, n, gas, hlle); }, "HLLE fallback failed",
+        "Failure of the selected rescue flux must remain explicit.");
+}
 } // namespace
 
 int main()
@@ -281,5 +497,9 @@ int main()
     failures += cfd::test::run_test("HLLC contacts and orientation", test_hllc_contacts_and_orientation);
     failures += cfd::test::run_test("HLLC shock and compression", test_hllc_shock_and_compression);
     failures += cfd::test::run_test("HLLC failure policies and scales", test_hllc_failure_policies_and_scales);
+    failures +=
+        cfd::test::run_test("Independent HLLE waves, intermediate state and flux", test_hlle_reference_and_rotation);
+    failures += cfd::test::run_test("HLLE rejects invalid inputs and unrepresentable models", test_hlle_invalid_data);
+    failures += cfd::test::run_test("HLLC with HLLE model-star fallback", test_hllc_hlle_fallback);
     return cfd::test::finish_tests(failures, "Euler flux");
 }
