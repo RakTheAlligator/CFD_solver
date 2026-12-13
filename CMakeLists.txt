@@ -154,27 +154,27 @@ target_compile_definitions(cfd_core PRIVATE
 add_library(
     cfd_compressible
     STATIC
-    src/compressible/ConservativeField.cpp
-    src/compressible/CaloricallyPerfectGas.cpp
-    src/compressible/EulerFlux.cpp
-    src/compressible/EulerLuSgs.cpp
-    src/compressible/EulerScalarLuSgs.cpp
-    src/compressible/EulerHllcFlux.cpp
-    src/compressible/EulerHlleFlux.cpp
-    src/compressible/AxisymmetricEulerQuadrature.cpp
-    src/compressible/AxisymmetricEulerReconstruction.cpp
-    src/compressible/AxisymmetricEulerLimiter.cpp
-    src/compressible/AxisymmetricEulerPositivity.cpp
-    src/compressible/AxisymmetricEulerSpatialOperator.cpp
-    src/compressible/AxisymmetricEulerSolver.cpp
-    src/compressible/AxisymmetricEulerSteadySolver.cpp
-    src/compressible/EulerImplicitResidualSmoothing.cpp
-    src/compressible/EulerLocalSteadyMonitor.cpp
-    src/compressible/EulerSlipWallFlux.cpp
-    src/compressible/EulerBoundaryConditions.cpp
-    src/compressible/EulerCharacteristicBoundaryFlux.cpp
-    src/compressible/EulerSteadyMonitor.cpp
-    src/compressible/EulerFarfieldBoundaryFlux.cpp
+    src/compressible/state/ConservativeField.cpp
+    src/compressible/state/CaloricallyPerfectGas.cpp
+    src/compressible/fluxes/EulerFlux.cpp
+    src/compressible/pseudo_time/EulerLuSgs.cpp
+    src/compressible/pseudo_time/EulerScalarLuSgs.cpp
+    src/compressible/fluxes/EulerHllcFlux.cpp
+    src/compressible/fluxes/EulerHlleFlux.cpp
+    src/compressible/reconstruction/AxisymmetricEulerQuadrature.cpp
+    src/compressible/reconstruction/AxisymmetricEulerReconstruction.cpp
+    src/compressible/limiters/AxisymmetricEulerLimiter.cpp
+    src/compressible/positivity/AxisymmetricEulerPositivity.cpp
+    src/compressible/spatial/AxisymmetricEulerSpatialOperator.cpp
+    src/compressible/solvers/AxisymmetricEulerSolver.cpp
+    src/compressible/solvers/AxisymmetricEulerSteadySolver.cpp
+    src/compressible/residual_smoothing/EulerImplicitResidualSmoothing.cpp
+    src/compressible/monitoring/EulerLocalSteadyMonitor.cpp
+    src/compressible/boundary/EulerSlipWallFlux.cpp
+    src/compressible/boundary/EulerBoundaryConditions.cpp
+    src/compressible/boundary/EulerCharacteristicBoundaryFlux.cpp
+    src/compressible/monitoring/EulerSteadyMonitor.cpp
+    src/compressible/boundary/EulerFarfieldBoundaryFlux.cpp
     src/io/EulerSteadyCsvWriter.cpp
     src/io/EulerCheckpoint.cpp
     src/io/EulerCheckpointFormat.cpp

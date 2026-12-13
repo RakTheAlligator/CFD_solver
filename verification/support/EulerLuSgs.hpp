@@ -1,6 +1,6 @@
 #pragma once
 
-#include "cfd/compressible/detail/EulerLuSgs.hpp"
+#include "cfd/compressible/pseudo_time/detail/EulerLuSgs.hpp"
 
 #include <Eigen/LU>
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "cfd/compressible/AxisymmetricEulerSteadySolver.hpp"
+#include "cfd/compressible/solvers/AxisymmetricEulerSteadySolver.hpp"
 
 namespace cfd::verification::cdv
 {

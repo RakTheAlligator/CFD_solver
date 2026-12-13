@@ -1,4 +1,4 @@
-#include "cfd/compressible/EulerFlux.hpp"
+#include "cfd/compressible/fluxes/EulerFlux.hpp"
 #include "support/TestUtils.hpp"
 
 #include <algorithm>
@@ -15,6 +15,8 @@ using cfd::test::require_throws;
 constexpr double tolerance{1.0e-12};
 constexpr cfd::ConservativeState left{2.0, 6.0, 8.0, 35.0};  // ux=3, ur=4, p=10 at gamma=2.
 constexpr cfd::ConservativeState right{1.0, -1.0, 2.0, 6.5}; // ux=-1, ur=2, p=4.
+constexpr std::array interior_fluxes{cfd::EulerNumericalFlux::Rusanov, cfd::EulerNumericalFlux::Hllc,
+                                     cfd::EulerNumericalFlux::Hlle};
 
 void require_flux(const cfd::EulerFlux &actual, const cfd::EulerFlux &expected)
 {
@@ -72,18 +74,39 @@ void test_different_states_with_independent_reference()
                                        2147.5 - 84.5 * right_speed});
 }
 
-void test_conservative_symmetry()
+void test_interior_flux_contract()
 {
+    using namespace cfd;
     const cfd::CaloricallyPerfectGas gas{2.0, 3.0};
-    for (const cfd::Vector2 normal :
-         {cfd::Vector2{1.0, 0.0}, cfd::Vector2{0.0, 1.0}, cfd::Vector2{0.6, 0.8}, cfd::Vector2{-0.6, 0.8}})
+    const auto a{gas.to_conservative({1.0, 0.7, 0.3, 1.0})};
+    const auto b{gas.to_conservative({0.5, -0.2, 0.4, 0.5})};
+    constexpr Vector2 axial{1.0, 0.0};
+    for (const auto method : interior_fluxes)
     {
-        const auto forward{cfd::compute_rusanov_flux(left, right, normal, gas)};
-        const auto reverse{cfd::compute_rusanov_flux(right, left, {-normal.x, -normal.y}, gas)};
-        require_flux(reverse.flux,
-                     {-forward.flux.mass, -forward.flux.momentum_x, -forward.flux.momentum_r, -forward.flux.energy});
-        require_near(forward.maximum_wave_speed, reverse.maximum_wave_speed, tolerance,
-                     "Signal speed must be orientation independent.");
+        const auto kernel{select_euler_flux({method})};
+        const auto axial_flux{kernel(a, b, axial, gas)};
+        for (const Vector2 normal : {axial, Vector2{0.0, 1.0}, Vector2{0.6, 0.8}, Vector2{-0.6, 0.8}})
+        {
+            const auto rotate = [&](const ConservativeState &u) {
+                return ConservativeState{u.density, normal.x * u.momentum_x - normal.y * u.momentum_r,
+                                         normal.y * u.momentum_x + normal.x * u.momentum_r, u.total_energy_density};
+            };
+            const auto l{rotate(a)}, r{rotate(b)};
+            require_flux(kernel(l, l, normal, gas).flux, compute_physical_euler_flux(l, normal, gas));
+            const auto forward{kernel(l, r, normal, gas)};
+            const auto reverse{kernel(r, l, {-normal.x, -normal.y}, gas)};
+            const auto &f{axial_flux.flux};
+            require_flux(forward.flux, {f.mass, normal.x * f.momentum_x - normal.y * f.momentum_r,
+                                        normal.y * f.momentum_x + normal.x * f.momentum_r, f.energy});
+            require_flux(reverse.flux, {-forward.flux.mass, -forward.flux.momentum_x, -forward.flux.momentum_r,
+                                        -forward.flux.energy});
+            const double bound{0.7 + std::sqrt(2.0)}; // Both sound speeds are sqrt(2).
+            require(std::isfinite(forward.maximum_wave_speed) && forward.maximum_wave_speed >= bound - tolerance,
+                    "The CFL bound must cover the input acoustic spectra on this fixture.");
+            require_near(forward.maximum_wave_speed, axial_flux.maximum_wave_speed, tolerance, "Rotate the CFL bound.");
+            require_near(forward.maximum_wave_speed, reverse.maximum_wave_speed, tolerance, "Reverse the CFL bound.");
+            require(forward.fallback_reason == EulerHllcFailure::None, "The default kernels never rescue silently.");
+        }
     }
 }
 
@@ -108,9 +131,10 @@ void test_invalid_normals_and_states()
         require_throws<std::invalid_argument>(
             [&] { static_cast<void>(cfd::compute_physical_euler_flux(left, normal, gas)); },
             "Invalid physical-flux normal accepted.");
-        require_throws<std::invalid_argument>(
-            [&] { static_cast<void>(cfd::compute_rusanov_flux(left, right, normal, gas)); },
-            "Invalid Rusanov normal accepted.");
+        for (const auto method : interior_fluxes)
+            require_throws<std::invalid_argument>(
+                [&] { (void)cfd::select_euler_flux({method})(left, right, normal, gas); },
+                "Invalid numerical flux normal accepted.");
     }
     for (const cfd::ConservativeState invalid :
          {cfd::ConservativeState{}, cfd::ConservativeState{-1.0, 0.0, 0.0, 2.0},
@@ -121,12 +145,14 @@ void test_invalid_normals_and_states()
         require_throws<std::runtime_error>(
             [&] { static_cast<void>(cfd::compute_physical_euler_flux(invalid, {1.0, 0.0}, gas)); },
             "Invalid physical state accepted.");
-        require_throws<std::runtime_error>(
-            [&] { static_cast<void>(cfd::compute_rusanov_flux(invalid, right, {1.0, 0.0}, gas)); },
-            "Invalid left state accepted.");
-        require_throws<std::runtime_error>(
-            [&] { static_cast<void>(cfd::compute_rusanov_flux(left, invalid, {1.0, 0.0}, gas)); },
-            "Invalid right state accepted.");
+        for (const auto method : interior_fluxes)
+        {
+            const auto kernel{cfd::select_euler_flux({method})};
+            require_throws<cfd::EulerStateAdmissibilityError>([&] { (void)kernel(invalid, right, {1.0, 0.0}, gas); },
+                                                              "Invalid left state accepted.");
+            require_throws<cfd::EulerStateAdmissibilityError>([&] { (void)kernel(left, invalid, {1.0, 0.0}, gas); },
+                                                              "Invalid right state accepted.");
+        }
     }
 }
 
@@ -159,7 +185,8 @@ void test_inputs_unchanged()
     cfd::ConservativeState l{left}, r{right};
     cfd::Vector2 normal{0.6, 0.8};
     static_cast<void>(cfd::compute_physical_euler_flux(l, normal, gas));
-    static_cast<void>(cfd::compute_rusanov_flux(l, r, normal, gas));
+    for (const auto method : interior_fluxes)
+        (void)cfd::select_euler_flux({method})(l, r, normal, gas);
     require(l.density == left.density && l.momentum_x == left.momentum_x && l.momentum_r == left.momentum_r &&
                 l.total_energy_density == left.total_energy_density,
             "Left state changed.");
@@ -420,13 +447,6 @@ void test_hlle_invalid_data()
 {
     using namespace cfd;
     const CaloricallyPerfectGas gas{1.4, 1};
-    for (const auto invalid : {ConservativeState{}, ConservativeState{1., 2., 0., 1.},
-                               ConservativeState{1., 0., 0., std::numeric_limits<double>::quiet_NaN()}})
-        require_throws<EulerStateAdmissibilityError>([&] { (void)compute_hlle_flux(invalid, left, {1, 0}, gas); },
-                                                     "HLLE must reject invalid conservative input.");
-    for (const auto normal : {Vector2{}, Vector2{.6, .6}, Vector2{std::numeric_limits<double>::infinity(), 0}})
-        require_throws<std::invalid_argument>([&] { (void)compute_hlle_flux(left, right, normal, gas); },
-                                              "HLLE must reject invalid normals.");
     const auto energetic{gas.to_conservative({1e298, 4e4, 0, 1e306})};
     require_throws<EulerHlleModelError>([&] { (void)compute_hlle_flux(energetic, right, {1, 0}, gas); },
                                         "HLLE must report unrepresentable physical fluxes explicitly.");
@@ -488,7 +508,7 @@ int main()
     failures += cfd::test::run_test("analytical physical Euler fluxes", test_analytical_physical_fluxes);
     failures += cfd::test::run_test("uniform Rusanov flux and speed", test_uniform_state_consistency_and_wave_speed);
     failures += cfd::test::run_test("unequal Rusanov states", test_different_states_with_independent_reference);
-    failures += cfd::test::run_test("Rusanov conservative symmetry", test_conservative_symmetry);
+    failures += cfd::test::run_test("Interior Euler flux contract", test_interior_flux_contract);
     failures += cfd::test::run_test("diffusive stationary contact", test_stationary_contact_is_diffusive);
     failures += cfd::test::run_test("invalid Euler normals and states", test_invalid_normals_and_states);
     failures +=
@@ -499,7 +519,8 @@ int main()
     failures += cfd::test::run_test("HLLC failure policies and scales", test_hllc_failure_policies_and_scales);
     failures +=
         cfd::test::run_test("Independent HLLE waves, intermediate state and flux", test_hlle_reference_and_rotation);
-    failures += cfd::test::run_test("HLLE rejects invalid inputs and unrepresentable models", test_hlle_invalid_data);
+    failures +=
+        cfd::test::run_test("HLLE rejects unrepresentable models and unsupported policies", test_hlle_invalid_data);
     failures += cfd::test::run_test("HLLC with HLLE model-star fallback", test_hllc_hlle_fallback);
     return cfd::test::finish_tests(failures, "Euler flux");
 }

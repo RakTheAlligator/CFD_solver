@@ -45,7 +45,7 @@ for experiments with nonlinear stationary iterations.
 ## Integrated equation and signs
 
 Write $U=(\rho,m_x,m_r,E_v)^T$, where $E_v=\rho E$ is total energy per
-volume. In the [spatial assembly](../src/compressible/AxisymmetricEulerSpatialOperator.cpp),
+volume. In the [spatial assembly](../src/compressible/spatial/AxisymmetricEulerSpatialOperator.cpp),
 $R_i$ adds the integrated geometric and prescribed sources and subtracts
 outward fluxes. For a face oriented out of owner $i$ into neighbor $j$,
 $R_i\mathrel{-}=S_f\widehat F_f$ and $R_j\mathrel{+}=S_f\widehat F_f$,
@@ -72,7 +72,7 @@ in a consistent basis are speeds. A consistently scaled $J_R/V_i$ would
 require both the mass matrix and the right-hand side to be scaled by the
 same $V_i$. The experimental linear algebra uses the integrated system.
 
-The existing [steady solver](../src/compressible/AxisymmetricEulerSteadySolver.cpp)
+The existing [steady solver](../src/compressible/solvers/AxisymmetricEulerSteadySolver.cpp)
 uses $V_i/\Delta\tau_i=\sum_f S_f\lambda_f/C$ with pseudo-CFL $C$.
 Without IRS the direction is $M_\tau^{-1}R$. IRS smooths the integrated
 right-hand side before that local multiplication. LU-SGS instead approximates

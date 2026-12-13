@@ -1,4 +1,4 @@
-#include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
+#include "cfd/compressible/spatial/detail/AxisymmetricEulerSpatialOperator.hpp"
 #include "cfd/mesh/Mesh.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
 #include "support/EulerLuSgsChecks.hpp"

@@ -1,7 +1,7 @@
-#include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
-#include "cfd/compressible/EulerFlux.hpp"
-#include "cfd/compressible/detail/AxisymmetricEulerQuadrature.hpp"
-#include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
+#include "cfd/compressible/fluxes/EulerFlux.hpp"
+#include "cfd/compressible/reconstruction/AxisymmetricEulerReconstruction.hpp"
+#include "cfd/compressible/reconstruction/detail/AxisymmetricEulerQuadrature.hpp"
+#include "cfd/compressible/spatial/detail/AxisymmetricEulerSpatialOperator.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
 #include "support/AxisymmetricEulerManufactured.hpp"
 

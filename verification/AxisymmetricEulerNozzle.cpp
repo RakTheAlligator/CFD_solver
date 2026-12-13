@@ -1,5 +1,5 @@
-#include "cfd/compressible/EulerCharacteristicBoundaryFlux.hpp"
-#include "cfd/compressible/EulerSteadyMonitor.hpp"
+#include "cfd/compressible/boundary/EulerCharacteristicBoundaryFlux.hpp"
+#include "cfd/compressible/monitoring/EulerSteadyMonitor.hpp"
 #include "cfd/io/EulerSteadyCsvWriter.hpp"
 #include "cfd/io/VtkWriter.hpp"
 #include "support/EulerBoundaryWave.hpp"

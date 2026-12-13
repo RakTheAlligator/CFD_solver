@@ -1,5 +1,5 @@
-#include "cfd/compressible/AxisymmetricEulerSolver.hpp"
-#include "cfd/compressible/EulerFarfieldBoundaryFlux.hpp"
+#include "cfd/compressible/boundary/EulerFarfieldBoundaryFlux.hpp"
+#include "cfd/compressible/solvers/AxisymmetricEulerSolver.hpp"
 #include "support/EulerBoundaryWave.hpp"
 #include "support/TestUtils.hpp"
 

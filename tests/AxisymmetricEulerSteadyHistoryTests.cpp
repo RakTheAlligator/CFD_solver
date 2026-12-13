@@ -1,4 +1,4 @@
-#include "cfd/compressible/AxisymmetricEulerSteadySolver.hpp"
+#include "cfd/compressible/solvers/AxisymmetricEulerSteadySolver.hpp"
 #include "cfd/io/VtkWriter.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
 #include "support/EulerTube.hpp"

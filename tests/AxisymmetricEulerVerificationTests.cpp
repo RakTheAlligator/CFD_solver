@@ -1,5 +1,5 @@
-#include "cfd/compressible/AxisymmetricEulerSolver.hpp"
-#include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
+#include "cfd/compressible/solvers/AxisymmetricEulerSolver.hpp"
+#include "cfd/compressible/spatial/detail/AxisymmetricEulerSpatialOperator.hpp"
 #include "support/AxisymmetricCellQuadrature.hpp"
 #include "support/RadialExpansionStudy.hpp"
 #include "support/TestUtils.hpp"

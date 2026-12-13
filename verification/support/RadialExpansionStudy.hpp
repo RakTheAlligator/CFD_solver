@@ -3,7 +3,7 @@
 #include "EulerTube.hpp"
 #include "RadialExpansionExact.hpp"
 #include "VolumeErrorNorms.hpp"
-#include "cfd/compressible/AxisymmetricEulerSolver.hpp"
+#include "cfd/compressible/solvers/AxisymmetricEulerSolver.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
 
 #include <algorithm>

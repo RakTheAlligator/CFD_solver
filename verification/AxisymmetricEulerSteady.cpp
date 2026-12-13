@@ -1,5 +1,5 @@
-#include "cfd/compressible/AxisymmetricEulerSolver.hpp"
-#include "cfd/compressible/AxisymmetricEulerSteadySolver.hpp"
+#include "cfd/compressible/solvers/AxisymmetricEulerSolver.hpp"
+#include "cfd/compressible/solvers/AxisymmetricEulerSteadySolver.hpp"
 #include "cfd/input/OpenFOAMCaseReader.hpp"
 #include "cfd/io/VtkWriter.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"

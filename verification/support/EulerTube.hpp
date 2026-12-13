@@ -1,6 +1,6 @@
 #pragma once
 
-#include "cfd/compressible/EulerBoundaryConditions.hpp"
+#include "cfd/compressible/boundary/EulerBoundaryConditions.hpp"
 #include "cfd/meshing/RawMeshData.hpp"
 
 #include <cstdint>

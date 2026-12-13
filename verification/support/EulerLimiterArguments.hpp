@@ -1,9 +1,9 @@
 #pragma once
 
-#include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
-#include "cfd/compressible/EulerFlux.hpp"
-#include "cfd/compressible/EulerPositivity.hpp"
-#include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
+#include "cfd/compressible/fluxes/EulerFlux.hpp"
+#include "cfd/compressible/positivity/EulerPositivity.hpp"
+#include "cfd/compressible/reconstruction/AxisymmetricEulerReconstruction.hpp"
+#include "cfd/compressible/spatial/detail/AxisymmetricEulerSpatialOperator.hpp"
 
 #include <algorithm>
 #include <charconv>

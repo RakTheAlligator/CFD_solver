@@ -1,11 +1,11 @@
 #include "support/AxisymmetricEulerDiagnostics.hpp"
 
-#include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
-#include "cfd/compressible/EulerFarfieldBoundaryFlux.hpp"
-#include "cfd/compressible/EulerSlipWallFlux.hpp"
-#include "cfd/compressible/detail/AxisymmetricEulerLimiter.hpp"
-#include "cfd/compressible/detail/AxisymmetricEulerQuadrature.hpp"
-#include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
+#include "cfd/compressible/boundary/EulerFarfieldBoundaryFlux.hpp"
+#include "cfd/compressible/boundary/EulerSlipWallFlux.hpp"
+#include "cfd/compressible/limiters/detail/AxisymmetricEulerLimiter.hpp"
+#include "cfd/compressible/reconstruction/AxisymmetricEulerReconstruction.hpp"
+#include "cfd/compressible/reconstruction/detail/AxisymmetricEulerQuadrature.hpp"
+#include "cfd/compressible/spatial/detail/AxisymmetricEulerSpatialOperator.hpp"
 
 #include <algorithm>
 #include <array>

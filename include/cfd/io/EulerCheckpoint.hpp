@@ -1,7 +1,7 @@
 #pragma once
 
-#include "cfd/compressible/AxisymmetricEulerSteadySolver.hpp"
-#include "cfd/compressible/EulerSteadyMonitor.hpp"
+#include "cfd/compressible/monitoring/EulerSteadyMonitor.hpp"
+#include "cfd/compressible/solvers/AxisymmetricEulerSteadySolver.hpp"
 
 #include <filesystem>
 #include <functional>

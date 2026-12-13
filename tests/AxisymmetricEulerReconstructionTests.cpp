@@ -1,4 +1,4 @@
-#include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
+#include "cfd/compressible/reconstruction/AxisymmetricEulerReconstruction.hpp"
 #include "cfd/geometry/AxisymmetricGeometry.hpp"
 #include "cfd/mesh/Mesh.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
@@ -180,6 +180,13 @@ void test_geometry_and_affine()
             const auto constant{check_affine(
                 mesh, reconstruction, constant_means, [&](long double, long double) { return values(constant_state); },
                 {}, {}, 0)};
+            for (const auto mode : {EulerAxisReconstruction::Regular, EulerAxisReconstruction::PolynomialParity})
+            {
+                const AxisymmetricEulerReconstruction with_parity{geometry, mode};
+                (void)check_affine(
+                    mesh, with_parity, constant_means, [&](long double, long double) { return values(constant_state); },
+                    {}, {}, 0);
+            }
             const auto affine{
                 check_affine(mesh, reconstruction, project(mesh, affine_field), affine_field, dx, dr, tolerance)};
             std::cout << "reproduction," << name << ',' << axis << ',' << constant.gradient << ',' << constant.point
@@ -405,18 +412,24 @@ void test_invalid_inputs()
 
     const auto built{build_mesh(make_euler_tube(4, 4))};
     const AxisymmetricGeometry geometry{built.mesh};
-    const AxisymmetricEulerReconstruction reconstruction{geometry};
     ConservativeField means{built.mesh.cell_count(), {1, .2, 0, 3}};
     std::vector<ConservativeGradient> gradients(means.size(), {{5, 0, 0, 0}, {}});
-    require_throws<std::invalid_argument>([&] { reconstruction.compute_gradients(ConservativeField{1}, gradients); },
-                                          "Mean size mismatch");
-    require_throws<std::invalid_argument>([&] { reconstruction.compute_gradients(means, {}); },
-                                          "Gradient size mismatch");
-    means.momentum_x().back() = std::numeric_limits<double>::quiet_NaN();
-    require_throws<std::invalid_argument>([&] { reconstruction.compute_gradients(means, gradients); },
-                                          "Nonfinite input");
-    require(gradients.front().dx.density == 5, "Invalid input must precede workspace writes");
-    means.momentum_x().back() = 0;
+    for (const auto mode : {EulerAxisReconstruction::Unconstrained, EulerAxisReconstruction::Regular,
+                            EulerAxisReconstruction::PolynomialParity})
+    {
+        const AxisymmetricEulerReconstruction reconstruction{geometry, mode};
+        require_throws<std::invalid_argument>(
+            [&] { reconstruction.compute_gradients(ConservativeField{1}, gradients); }, "Mean size mismatch");
+        require_throws<std::invalid_argument>([&] { reconstruction.compute_gradients(means, {}); },
+                                              "Gradient size mismatch");
+        means.momentum_x().back() = std::numeric_limits<double>::quiet_NaN();
+        require_throws<std::invalid_argument>([&] { reconstruction.compute_gradients(means, gradients); },
+                                              "Nonfinite input");
+        require(gradients.front().dx.density == 5, "Invalid input must precede workspace writes");
+        means.momentum_x().back() = .2;
+    }
+
+    const AxisymmetricEulerReconstruction reconstruction{geometry};
     means.density().front() = -std::numeric_limits<double>::max();
     means.density()[1] = std::numeric_limits<double>::max();
     require_throws<std::runtime_error>([&] { reconstruction.compute_gradients(means, gradients); },

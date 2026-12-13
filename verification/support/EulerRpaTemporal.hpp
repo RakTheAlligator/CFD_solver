@@ -1,8 +1,8 @@
 #pragma once
 
 #include "EulerRpaExploratory.hpp"
-#include "cfd/compressible/EulerCharacteristicBoundaryFlux.hpp"
-#include "cfd/compressible/EulerFlux.hpp"
+#include "cfd/compressible/boundary/EulerCharacteristicBoundaryFlux.hpp"
+#include "cfd/compressible/fluxes/EulerFlux.hpp"
 #include "cfd/geometry/AxisymmetricGeometry.hpp"
 
 #include <algorithm>

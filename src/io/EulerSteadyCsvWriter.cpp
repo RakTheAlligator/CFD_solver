@@ -1,6 +1,6 @@
 #include "cfd/io/EulerSteadyCsvWriter.hpp"
 
-#include "cfd/compressible/EulerSteadyMonitor.hpp"
+#include "cfd/compressible/monitoring/EulerSteadyMonitor.hpp"
 
 #include <iomanip>
 #include <limits>

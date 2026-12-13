@@ -1,4 +1,4 @@
-#include "cfd/compressible/EulerSlipWallFlux.hpp"
+#include "cfd/compressible/boundary/EulerSlipWallFlux.hpp"
 #include "support/EulerLuSgsChecks.hpp"
 #include "support/TestUtils.hpp"
 

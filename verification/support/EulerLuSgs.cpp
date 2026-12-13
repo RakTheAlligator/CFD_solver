@@ -1,6 +1,6 @@
 #include "EulerLuSgs.hpp"
 
-#include "../../src/compressible/EulerFluxDetail.hpp"
+#include "../../src/compressible/fluxes/detail/EulerFluxDetail.hpp"
 
 #include <algorithm>
 #include <cmath>

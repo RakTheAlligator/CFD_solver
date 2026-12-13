@@ -1,9 +1,9 @@
 #pragma once
 
 #include "AxisymmetricEulerManufactured.hpp"
-#include "cfd/compressible/AxisymmetricEulerReconstruction.hpp"
-#include "cfd/compressible/ConservativeField.hpp"
 #include "cfd/compressible/EulerDiagnostics.hpp"
+#include "cfd/compressible/reconstruction/AxisymmetricEulerReconstruction.hpp"
+#include "cfd/compressible/state/ConservativeField.hpp"
 
 #include <chrono>
 #include <functional>

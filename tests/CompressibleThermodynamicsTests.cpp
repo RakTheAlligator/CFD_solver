@@ -1,4 +1,4 @@
-#include "cfd/compressible/CaloricallyPerfectGas.hpp"
+#include "cfd/compressible/state/CaloricallyPerfectGas.hpp"
 #include "support/TestUtils.hpp"
 
 #include <cmath>

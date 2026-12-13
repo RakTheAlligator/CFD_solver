@@ -165,10 +165,10 @@ with sustained rescues is still open.
 - `src/configuration/EulerCase.cpp` owns the dictionary choices and
   dependencies. `src/configuration/EulerCaseReport.cpp` and
   `src/app/EulerCaseMain.cpp` expose the effective choices and run counts.
-- `include/cfd/compressible/AxisymmetricEulerSolver.hpp` and
-  `src/compressible/AxisymmetricEulerSolver.cpp` own transient restart
+- `include/cfd/compressible/solvers/AxisymmetricEulerSolver.hpp` and
+  `src/compressible/solvers/AxisymmetricEulerSolver.cpp` own transient restart
   identity and the accepted fallback ledger.
-  `src/compressible/AxisymmetricEulerSteadySolver.cpp` admits primary HLLE
+  `src/compressible/solvers/AxisymmetricEulerSteadySolver.cpp` admits primary HLLE
   on the native explicit update and retains pilot-only restrictions.
 - `src/io/EulerContinuationCheckpoint.cpp` restores v2 numerical identity
   and `src/io/EulerCheckpoint.cpp` preserves v1 restrictions.

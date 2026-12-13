@@ -1,4 +1,4 @@
-#include "cfd/compressible/CaloricallyPerfectGas.hpp"
+#include "cfd/compressible/state/CaloricallyPerfectGas.hpp"
 #include "support/RadialExpansionExact.hpp"
 #include "support/RadialExpansionStudy.hpp"
 #include "support/TestUtils.hpp"

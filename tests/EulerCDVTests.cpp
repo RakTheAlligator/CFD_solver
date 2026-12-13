@@ -1,5 +1,5 @@
-#include "cfd/compressible/EulerCharacteristicBoundaryFlux.hpp"
-#include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
+#include "cfd/compressible/boundary/EulerCharacteristicBoundaryFlux.hpp"
+#include "cfd/compressible/spatial/detail/AxisymmetricEulerSpatialOperator.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
 #include "support/EulerCDVReference.hpp"
 #include "support/TestUtils.hpp"

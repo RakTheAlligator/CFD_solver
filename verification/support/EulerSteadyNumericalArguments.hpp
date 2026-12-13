@@ -1,7 +1,7 @@
 #pragma once
 
 #include "EulerLimiterArguments.hpp"
-#include "cfd/compressible/EulerResidualSmoothing.hpp"
+#include "cfd/compressible/residual_smoothing/EulerResidualSmoothing.hpp"
 
 #include <charconv>
 #include <optional>

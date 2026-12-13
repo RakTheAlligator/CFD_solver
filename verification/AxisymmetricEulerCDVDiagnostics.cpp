@@ -1,10 +1,10 @@
 #include "support/EulerCDV.hpp"
 #include "support/EulerCDVDiagnostics.hpp"
 
-#include "cfd/compressible/EulerCharacteristicBoundaryFlux.hpp"
-#include "cfd/compressible/detail/AxisymmetricEulerLimiter.hpp"
-#include "cfd/compressible/detail/AxisymmetricEulerPositivity.hpp"
-#include "cfd/compressible/detail/AxisymmetricEulerQuadrature.hpp"
+#include "cfd/compressible/boundary/EulerCharacteristicBoundaryFlux.hpp"
+#include "cfd/compressible/limiters/detail/AxisymmetricEulerLimiter.hpp"
+#include "cfd/compressible/positivity/detail/AxisymmetricEulerPositivity.hpp"
+#include "cfd/compressible/reconstruction/detail/AxisymmetricEulerQuadrature.hpp"
 #include "cfd/mesh/Mesh.hpp"
 
 #include <algorithm>

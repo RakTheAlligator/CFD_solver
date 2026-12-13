@@ -54,7 +54,7 @@ default of two. Use `bash tools/quality.sh test-debug` or
 `.quality-tools/llvm-<version>/bin/clangd`. For a command-line check:
 
 ```bash
-bash tools/quality.sh clangd --check=src/compressible/AxisymmetricEulerSolver.cpp
+bash tools/quality.sh clangd --check=src/compressible/solvers/AxisymmetricEulerSolver.cpp
 ```
 
 ## Updating pinned versions

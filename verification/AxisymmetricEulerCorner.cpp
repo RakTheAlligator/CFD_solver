@@ -1,8 +1,8 @@
 #include "support/AxisymmetricEulerDiagnostics.hpp"
 
-#include "cfd/compressible/EulerFarfieldBoundaryFlux.hpp"
-#include "cfd/compressible/detail/AxisymmetricEulerQuadrature.hpp"
-#include "cfd/compressible/detail/AxisymmetricEulerSpatialOperator.hpp"
+#include "cfd/compressible/boundary/EulerFarfieldBoundaryFlux.hpp"
+#include "cfd/compressible/reconstruction/detail/AxisymmetricEulerQuadrature.hpp"
+#include "cfd/compressible/spatial/detail/AxisymmetricEulerSpatialOperator.hpp"
 
 #include <algorithm>
 #include <array>

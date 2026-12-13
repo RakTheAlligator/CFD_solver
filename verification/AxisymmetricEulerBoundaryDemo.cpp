@@ -1,4 +1,4 @@
-#include "cfd/compressible/EulerCharacteristicBoundaryFlux.hpp"
+#include "cfd/compressible/boundary/EulerCharacteristicBoundaryFlux.hpp"
 #include "cfd/io/VtkWriter.hpp"
 #include "support/EulerBoundaryWave.hpp"
 

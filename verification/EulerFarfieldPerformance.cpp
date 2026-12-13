@@ -1,4 +1,4 @@
-#include "cfd/compressible/EulerFarfieldBoundaryFlux.hpp"
+#include "cfd/compressible/boundary/EulerFarfieldBoundaryFlux.hpp"
 
 #include <array>
 #include <bit>

@@ -2,8 +2,8 @@
 
 #include "EulerLuSgs.hpp"
 
-#include "cfd/compressible/AxisymmetricEulerSteadySolver.hpp"
-#include "cfd/compressible/detail/EulerScalarLuSgs.hpp"
+#include "cfd/compressible/pseudo_time/detail/EulerScalarLuSgs.hpp"
+#include "cfd/compressible/solvers/AxisymmetricEulerSteadySolver.hpp"
 
 #include <functional>
 #include <iosfwd>

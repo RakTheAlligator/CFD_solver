@@ -265,6 +265,9 @@ tools/              Live convergence plotter
 cases/              Supplied Poiseuille and backward-facing-step cases
 ```
 
+The Euler directory structure, numerical contracts and extension points are
+described in the [numerical architecture guide](docs/NumericalArchitecture.md).
+
 ## Design principles
 
 - Preserve mathematical meaning in types and interfaces

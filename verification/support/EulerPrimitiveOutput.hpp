@@ -1,6 +1,6 @@
 #pragma once
 
-#include "cfd/compressible/CaloricallyPerfectGas.hpp"
+#include "cfd/compressible/state/CaloricallyPerfectGas.hpp"
 
 #include <cmath>
 #include <stdexcept>

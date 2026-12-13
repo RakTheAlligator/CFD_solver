@@ -201,8 +201,8 @@ switches both the state and assembly slots after a successful candidate.
 The next iteration and an intervening observation use the accepted
 residual and spectral sums. There is no second full assembly of that
 accepted iterate on the zero-rejection path. See
-[`prepare_spatial_residual` and `assemble`](../src/compressible/AxisymmetricEulerSteadySolver.cpp#L301)
-and the [success path](../src/compressible/AxisymmetricEulerSteadySolver.cpp#L513).
+[`prepare_spatial_residual` and `assemble`](../src/compressible/solvers/AxisymmetricEulerSteadySolver.cpp#L301)
+and the [success path](../src/compressible/solvers/AxisymmetricEulerSteadySolver.cpp#L513).
 
 Valgrind 3.26.0 DHAT reports 564,514 allocated bytes in 450 blocks and a
 281,088-byte peak live heap for both 25 and 50 steps on QUAD 8,
@@ -213,7 +213,7 @@ those two successful traces. It does not measure cache traffic or
 separate all field copying from other reads and writes. The convergence
 observation copies the current field into its preallocated previous
 observation storage every 25 steps. Accepted and candidate fields switch
-slots between steps. See the [observation and field copy](../src/compressible/AxisymmetricEulerSteadySolver.cpp#L403).
+slots between steps. See the [observation and field copy](../src/compressible/solvers/AxisymmetricEulerSteadySolver.cpp#L403).
 
 ## Order-one initialization on QUAD 8
 

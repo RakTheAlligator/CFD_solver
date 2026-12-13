@@ -2,7 +2,7 @@
 
 #include "AxisymmetricCellQuadrature.hpp"
 #include "EulerTube.hpp"
-#include "cfd/compressible/CaloricallyPerfectGas.hpp"
+#include "cfd/compressible/state/CaloricallyPerfectGas.hpp"
 
 #include <array>
 #include <cmath>

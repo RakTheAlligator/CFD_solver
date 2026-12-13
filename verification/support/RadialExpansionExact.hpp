@@ -1,6 +1,6 @@
 #pragma once
 
-#include "cfd/compressible/ConservativeField.hpp"
+#include "cfd/compressible/state/ConservativeField.hpp"
 
 #include <cmath>
 #include <limits>

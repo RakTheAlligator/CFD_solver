@@ -1,4 +1,4 @@
-#include "cfd/compressible/EulerSteadyMonitor.hpp"
+#include "cfd/compressible/monitoring/EulerSteadyMonitor.hpp"
 #include "cfd/io/EulerSteadyCsvWriter.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
 #include "support/EulerTube.hpp"
