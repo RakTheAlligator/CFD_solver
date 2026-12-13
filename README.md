@@ -258,12 +258,15 @@ and release update instructions.
 
 ```text
 include/cfd/        Public fields, mesh, I/O, linear algebra, and numerics
-src/                Implementations and the main case runner
+src/                Implementations and application entry points
 tests/              CTest unit, integration, and regression tests
 verification/       Manual numerical-verification and performance drivers
-tools/              Live convergence plotter
-cases/              Supplied Poiseuille and backward-facing-step cases
+tools/              Quality tooling, CAD adapter and reporting
+cases/              Public SIMPLE, Euler tube and RPA inputs
 ```
+
+The repository structure, numerical contracts and extension points are
+described in the [numerical architecture guide](docs/NumericalArchitecture.md).
 
 ## Design principles
 

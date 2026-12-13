@@ -76,7 +76,7 @@ cmake --build build-release --target cfd_axisymmetric_euler_rpa_exploratory
   cases/rpaNozzleSimple /tmp/cfd-rpa-smoke 300 0 0.01 200 25
 ./build-release/cfd_axisymmetric_euler_rpa_exploratory \
   cases/rpaNozzleSimple /tmp/cfd-rpa-run1 300 0 0.01 3000 100
-python3 verification/validate_rpa_euler_output.py /tmp/cfd-rpa-run1
+python3 verification/compressible/validate_rpa_euler_output.py /tmp/cfd-rpa-run1
 paraview /tmp/cfd-rpa-run1/rpa.pvd
 ```
 

@@ -398,7 +398,8 @@ bilan figé vérifie aussi l'annulation des flux internes après agrégation,
 avec un défaut absolu inférieur à (9,1,10^{-16}). Cet essai agrégé
 ne mesure pas une erreur de flux sur chaque face. Les 44 avances sur
 22 maillages ont conservé des états finis et admissibles. Les minima
-sur tous les états acceptés étaient (ho=0{,}998579) et (p=0{,}997727).
+sur tous les états acceptés étaient (
+ho=0{,}998579) et (p=0{,}997727).
 
 Les durées d'avancement incluent les deux pas. Le temps mural inclut
 aussi lecture, lancement et écriture. La construction du solveur
@@ -425,7 +426,10 @@ en normes intégrales. Elle laisse indéterminé le régime asymptotique
 pour chaque composante et chaque norme.
 
 À (N=64), les (L_2) globaux comparés à la référence historique
-sont les suivants, dans l'ordre ((ho,ho u,ho v,mathcal E)).
+sont les suivants, dans l'ordre ((
+ho,
+ho u,
+ho v,mathcal E)).
 
 | Domaine | QUAD | TRI | Hybride |
 |---|---|---|---|
@@ -443,7 +447,8 @@ du QUAD à 32 et ses 4 096 à 64. Ces deux QUAD encadrent leurs
 sur cette subdivision, cette position du raccord et ce champ.
 
 - **Intérieur et bord.** À (N=64), les pentes (L_2) intérieures
-  vont de 0,873 à 0,973, proches des pentes QUAD. Pour (ho u),
+  vont de 0,873 à 0,973, proches des pentes QUAD. Pour (
+ho u),
   elles restent dans [0,969, 0,973], contre [0,442, 0,463] au bord.
   Sur TRI, son maximum est à ((0,95833,0,99479)), légèrement en
   amont du coin aval extérieur. Les deux hybrides retrouvent
@@ -451,10 +456,12 @@ sur cette subdivision, cette position du raccord et ce champ.
   aval. Le (L_infty) axial y vaut (9,365,10^{-3}) et celui du
   TRI (1,095,10^{-2}). La comparaison du défaut figé avec et
   sans l'écart de flux des faces de bord montre une compensation
-  partielle. Pour (ho u) sur l'anneau TRI à 64, la RMS au bord
+  partielle. Pour (
+ho u) sur l'anneau TRI à 64, la RMS au bord
   passe de 0,357 dans le défaut total à 0,373 pour la seule
   divergence des écarts sur faces internes.
-- **Axe.** Sur TRI tube à 64, le maximum de (ho) est dans la
+- **Axe.** Sur TRI tube à 64, le maximum de (
+ho) est dans la
   première couronne à ((0,88542,0,00521)), tandis que celui de
   l'énergie reste au coin aval extérieur. Sur hybride tube,
   les maxima de masse et d'énergie sont près de l'axe du côté
@@ -470,7 +477,8 @@ sur cette subdivision, cette position du raccord et ce champ.
   effet peut rester d'ordre un. Le terme de flux reste dominant
   dans le défaut total. Les normes d'erreur de la solution
   décroissent sur ces mêmes cellules.
-- **Interfaces.** Sur les deux hybrides, le maximum de (ho v)
+- **Interfaces.** Sur les deux hybrides, le maximum de (
+ho v)
   à 64 est dans le premier QUAD après le raccord, à
   ((0,5078125,0,9609375)). Il atteint (2,730,10^{-3})
   et demeure supérieur au maximum QUAD historique
@@ -487,7 +495,8 @@ sur cette subdivision, cette position du raccord et ce champ.
   sans face sur le contour. Les maxima de toutes les composantes
   et de tous les niveaux sont conservés dans `maximum.csv`.
 - **Orientation et défaut intérieur.** À (N=32), inverser
-  la diagonale sur TRI ramène la RMS globale de (ho u) à
+  la diagonale sur TRI ramène la RMS globale de (
+ho u) à
   0,527 / 0,537 fois celle de la diagonale initiale, pour
   anneau / tube. Dans la couronne du tube, la même inversion
   multiplie la RMS axiale par 3,25 et ramène la RMS radiale à
@@ -791,7 +800,7 @@ evidence=output/verification/euler-order-two-prerequisites.PnbBMtuw
 out=$(mktemp -d output/verification/euler-order-two-recheck.XXXXXXXX)
 cp "$evidence/run-campaign.py" "$out/"
 timeout --kill-after=.25s 110s python3 "$out/run-campaign.py"
-timeout --kill-after=.25s 7s python3 verification/analyze_axisymmetric_euler_diagnostics.py "$out"
+timeout --kill-after=.25s 7s python3 verification/compressible/analyze_axisymmetric_euler_diagnostics.py "$out"
 ```
 
 The main run took 29.41 s elapsed and 32.19 s across guarded

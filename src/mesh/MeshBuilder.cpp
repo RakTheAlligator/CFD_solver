@@ -3,10 +3,10 @@
 #include "cfd/meshing/RawMeshData.hpp"
 #include "cfd/meshing/RawMeshValidation.hpp"
 
-#include "mesh_build/GeometryBuilder.hpp"
-#include "mesh_build/GeometryValidation.hpp"
-#include "mesh_build/TopologyBuilder.hpp"
-#include "mesh_build/TopologyValidation.hpp"
+#include "mesh/detail/GeometryBuilder.hpp"
+#include "mesh/detail/GeometryValidation.hpp"
+#include "mesh/detail/TopologyBuilder.hpp"
+#include "mesh/detail/TopologyValidation.hpp"
 
 #include <chrono>
 #include <utility>

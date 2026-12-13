@@ -1,7 +1,7 @@
 #pragma once
 
-#include "cfd/compressible/EulerFlux.hpp"
-#include "support/EulerLuSgs.hpp"
+#include "cfd/compressible/fluxes/EulerFlux.hpp"
+#include "compressible/support/EulerLuSgs.hpp"
 
 #include <string_view>
 

@@ -359,7 +359,7 @@ timeout --kill-after=.25s 10s "$b/cfd_axisymmetric_euler_discontinuities" \
 
 The full input matrix, budgets, archived references, reduction commands
 and results are under <code>output/verification/euler-flux-robustness.Qjt3Bauw</code>.
-The reducer <code>verification/analyze_axisymmetric_euler_flux_robustness.py</code>
+The reducer <code>verification/compressible/analyze_axisymmetric_euler_flux_robustness.py</code>
 uses the archive layout <code>rusanov/</code>, <code>hllc/</code> and
 <code>shock/</code>. Raw and reduced CSVs preserve the matched physical
 times, locations, correction and fallback counts, and balances.

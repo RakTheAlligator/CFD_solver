@@ -49,7 +49,7 @@ python3 tools/reporting/euler_case.py report "$work/hlle-local/latest" "$work/st
 ```
 
 These uniform cases exercise selection and output. The asymmetric
-fixture in `tests/EulerCaseReference.cpp` uses nonuniform initial means
+fixture in `tests/app/EulerCaseReference.cpp` uses nonuniform initial means
 and triggers the HLLC-to-HLLE rescue. The catalogue
 (`--list-options --json`), terminal summary, archived resolved JSON
 and HTML identify the experimental selections. Run metadata gives the
@@ -165,16 +165,16 @@ with sustained rescues is still open.
 - `src/configuration/EulerCase.cpp` owns the dictionary choices and
   dependencies. `src/configuration/EulerCaseReport.cpp` and
   `src/app/EulerCaseMain.cpp` expose the effective choices and run counts.
-- `include/cfd/compressible/AxisymmetricEulerSolver.hpp` and
-  `src/compressible/AxisymmetricEulerSolver.cpp` own transient restart
+- `include/cfd/compressible/solvers/AxisymmetricEulerSolver.hpp` and
+  `src/compressible/solvers/AxisymmetricEulerSolver.cpp` own transient restart
   identity and the accepted fallback ledger.
-  `src/compressible/AxisymmetricEulerSteadySolver.cpp` admits primary HLLE
+  `src/compressible/solvers/AxisymmetricEulerSteadySolver.cpp` admits primary HLLE
   on the native explicit update and retains pilot-only restrictions.
 - `src/io/EulerContinuationCheckpoint.cpp` restores v2 numerical identity
   and `src/io/EulerCheckpoint.cpp` preserves v1 restrictions.
-- `tests/EulerCaseWorkflowTests.py`, `tests/EulerCaseReference.cpp`,
-  `tests/EulerCheckpointTests.cpp`, `tests/AxisymmetricEulerTimeIntegrationTests.cpp`
-  and `tests/EulerLuSgsSteadyTests.cpp` provide application, continuation,
+- `tests/app/EulerCaseWorkflowTests.py`, `tests/app/EulerCaseReference.cpp`,
+  `tests/io/EulerCheckpointTests.cpp`, `tests/compressible/AxisymmetricEulerTimeIntegrationTests.cpp`
+  and `tests/compressible/EulerLuSgsSteadyTests.cpp` provide application, continuation,
   provenance and transaction regressions.
 
 The proof directory is

@@ -101,7 +101,7 @@ done
 source tools/quality-versions.sh
 quality_python_paths
 timeout --kill-after=.25s 8s "$cad_dir/python" -B \
-  verification/analyze_axisymmetric_euler_limiter_bounds.py "$out"
+  verification/compressible/analyze_axisymmetric_euler_limiter_bounds.py "$out"
 
 for case in 'annulus quad 4 ssprk2 8' 'axis quad 4 ssprk2-axis 8' 'axis tri 8 ssprk2-axis 15'; do
   read -r domain topology steps mode guard <<< "$case"

@@ -119,7 +119,7 @@ cp "$ev/clawpack_euler.py.txt" "$ev/LICENSE-CLAWPACK-CODE" "$out/"
 timeout --kill-after=.25s 8s "$b/cfd_axisymmetric_euler_discontinuities" \
   lax D 100 4 quad 1 > "$out/lax-D-100-quad-1.csv"
 MPLCONFIGDIR=$(mktemp -d) OPENBLAS_NUM_THREADS=1 \
-  python3 -B verification/analyze_axisymmetric_euler_discontinuities.py \
+  python3 -B verification/compressible/analyze_axisymmetric_euler_discontinuities.py \
   "$out" --sod-archive output/verification/euler-positivity.tpV532pN --plot
 ```
 

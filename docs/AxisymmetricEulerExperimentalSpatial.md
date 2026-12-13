@@ -318,7 +318,7 @@ out=$(mktemp -d output/verification/euler-spatial-recheck.XXXXXXXX)
   cfd_axisymmetric_euler_mms cfd_axisymmetric_euler_spatial_tests
 cp "$evidence/run-spatial.py" "$out/"
 timeout --kill-after=.25s 42s python3 "$out/run-spatial.py"
-timeout --kill-after=.25s 26s python3 -B verification/analyze_axisymmetric_euler_spatial.py "$out"
+timeout --kill-after=.25s 26s python3 -B verification/compressible/analyze_axisymmetric_euler_spatial.py "$out"
 timeout --kill-after=.25s 8s "$cmake_dir/bin/ctest" --test-dir "$build" --no-tests=error \
   --output-on-failure -R '^axisymmetric_euler_spatial$'
 ```

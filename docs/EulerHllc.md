@@ -316,7 +316,7 @@ timeout --kill-after=.25s 9s "$b/cfd_axisymmetric_euler_discontinuities" \
 timeout --kill-after=.25s 9s "$b/cfd_axisymmetric_euler_discontinuities" \
   double D 100 4 quad 1 --flux hllc --hllc-fallback rusanov > "$out/double-D-100-quad-1.csv"
 MPLCONFIGDIR="$out/mpl-cache" OPENBLAS_NUM_THREADS=1 python3 -B \
-  verification/analyze_axisymmetric_euler_discontinuities.py "$out" --baseline "$old" --plot
+  verification/compressible/analyze_axisymmetric_euler_discontinuities.py "$out" --baseline "$old" --plot
 timeout --kill-after=.25s 8s "$b/cfd_axisymmetric_euler_mms" axis 16 tri 16 8 corner-history --flux hllc
 timeout --kill-after=.25s 8s "$b/cfd_axisymmetric_euler_discontinuities" \
   pressure-seeded D 100 4 quad 1 --flux hllc

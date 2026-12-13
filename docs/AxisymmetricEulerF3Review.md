@@ -21,7 +21,7 @@ cas privé `cases/rpaNozzleSimple`. Les résultats F3c sont protégés par SHA25
   backtracking, commit et diagnostics.
 - `EulerSteadyMonitor.hpp/.cpp`, `EulerSteadyCsvWriter.hpp/.cpp` : résidus
   courants, inventaires, historique et normalisations.
-- `verification/support/EulerBoundaryWave.hpp`, `EulerRpaExploratory.hpp`,
+- `verification/compressible/support/EulerBoundaryWave.hpp`, `EulerRpaExploratory.hpp`,
   `EulerRpaTemporal.hpp`, les drivers Farfield/RPA et le validateur Python.
 - Tests flux, paroi, caractéristiques, Farfield, solveur, Sod, expansion,
   moniteur, initialisation et sections ; CMake et configuration sanitizers.

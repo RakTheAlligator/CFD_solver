@@ -125,7 +125,7 @@ cmake --build build-release --target cfd_axisymmetric_euler_rpa_exploratory
   cases/rpaNozzleSimple /tmp/cfd-rpa-f3c-stage1 \
   300 0 0.01 100000 10000 0 0.0000509251737436 250 20 300 \
   --physical-exports
-python3 verification/validate_rpa_euler_output.py /tmp/cfd-rpa-f3c-stage1
+python3 verification/compressible/validate_rpa_euler_output.py /tmp/cfd-rpa-f3c-stage1
 ```
 
 Les arguments restent CASE OUTPUT T_inf ux_inf CFL MAX_STEPS SAVE_EVERY
@@ -376,7 +376,7 @@ Aucune méthode numérique ou option du solveur de production n'a changé.
   cases/rpaNozzleSimple /tmp/cfd-rpa-f3c-stage2 \
   300 0 0.01 500000 5000 0 0.000254625868718 250 20 900 \
   --physical-exports 0.0000509251737436
-python3 verification/validate_rpa_euler_output.py /tmp/cfd-rpa-f3c-stage2
+python3 verification/compressible/validate_rpa_euler_output.py /tmp/cfd-rpa-f3c-stage2
 ```
 
 Pour reproduire, choisir une sortie neuve ; les dossiers non vides restent

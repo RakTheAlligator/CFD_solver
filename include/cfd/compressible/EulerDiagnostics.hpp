@@ -6,7 +6,7 @@
 
 namespace cfd
 {
-/// Rusanov fallback counts by HLLC failure reason in enum order (excluding None).
+/// HLLC fallback counts by model failure reason in enum order (excluding None).
 struct EulerHllcDiagnostics
 {
     std::array<Index, 4> count{};
