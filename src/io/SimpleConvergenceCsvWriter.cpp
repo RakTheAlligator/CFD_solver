@@ -1,6 +1,6 @@
 #include "cfd/io/SimpleConvergenceCsvWriter.hpp"
 
-#include "cfd/numerics/IncompressibleSimpleSolver.hpp"
+#include "cfd/incompressible/solvers/IncompressibleSimpleSolver.hpp"
 
 #include <iomanip>
 #include <limits>

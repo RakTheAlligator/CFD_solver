@@ -5,7 +5,125 @@ solver for a calorically perfect gas without swirl. The incompressible SIMPLE
 solver shares mesh and numerical infrastructure with it. The model equations,
 boundary closure and solution controls are separate.
 
-## Organization and dependencies
+## Repository map
+
+Planar SIMPLE and axisymmetric Euler share foundations and infrastructure.
+Each owns its physical discretization and convergence controls.
+
+| Layer | Location and contract |
+|---|---|
+| Math and fields | `include/cfd/math` provides geometry value types. `field` owns ordinary cell and face arrays and exposes borrowed views. Callers supply the matching index order. |
+| Mesh | `mesh` owns nodes, cells, faces, connectivity and group IDs. `src/mesh/detail` validates and builds topology and geometric data for that storage. `meshing` prepares raw meshes from structured inputs, Gmsh and RPA geometry. |
+| Geometry | `geometry` owns metric and moment calculations. Face projection gives an owner-oriented interpolation factor. Revolved geometry adds axisymmetric area and volume weights independently of thermodynamics. |
+| Generic numerics | `numerics` contains WLS, cell-initialization transfer, mass-balance reduction, scalar limiters and `transport` operators. `linear_algebra` covers scalar sparse systems, Eigen patterns and linear solvers. |
+| Incompressible | `incompressible/boundary` holds pressure-correction boundary data. `pressure_velocity` provides momentum response, Rhie–Chow, pressure-reference and correction. `spatial` provides momentum assembly, and `solvers` owns the SIMPLE iteration. |
+| Compressible | `compressible` contains the Euler states, fluxes, boundaries, reconstruction, residual, update directions and monitors detailed below. |
+| Configuration and applications | `input` parses the OpenFOAM-like dictionaries and the original SIMPLE inputs. `configuration` resolves typed Euler case options using the existing catalogue. `src/app` contains both production entry points and the mesh preview, with their initialization, reporting and publication. |
+| File boundaries | `io` exports mesh and field data, logs numerical summaries and owns Euler checkpoint persistence. The application decides when to write. |
+| Tests | `tests/{app,compressible,field,incompressible,io,mesh,numerics}` hold CTest software regressions and conformance fixtures. Common assertions and fixtures remain in `tests/support`. |
+| Scientific verification | `verification/{compressible,incompressible,mesh,numerics}` groups drivers and case-specific reference code. `verification/common` holds analytical projection, convergence and error-reduction helpers. Analysis scripts stay with their scientific family. |
+| Cases and documentation | `cases` preserves working-directory conventions for Poiseuille, backward-facing step, the two Euler tube examples and the tracked RPA inputs. `docs` preserves stable links to numerical qualifications and retained results. |
+| Development | `tools` holds pinned installation and quality scripts, the CAD adapter and report and plot tools. The root build and style configuration and `.github/workflows` apply across the project. |
+
+```mermaid
+flowchart TD
+    AP[Applications and resolved configuration] --> S[SIMPLE solver]
+    AP --> E[Euler physical time and steady solvers]
+    AP --> IO[File adapters]
+    IO --> S
+    IO --> E
+    S --> I[Incompressible momentum and pressure velocity]
+    E --> A[Euler spatial operator and update directions]
+    I --> N[Generic finite volume and linear algebra]
+    I --> G[Fields, mesh, geometry and math]
+    A --> N
+    A --> G
+    N --> G
+    T[Tests and verification drivers] --> AP
+    T --> N
+    T --> G
+```
+
+`cfd_core` still compiles the generic infrastructure and SIMPLE together.
+`cfd_compressible` uses that library, including the shared field and mesh
+infrastructure. Its checkpoint and CSV adapters remain in the established
+target. The Euler configuration and application are separate consumers.
+The experimental LU-SGS verification target, analytical support and
+scientific drivers consume existing production interfaces. A future target
+split is warranted if a separate consumer needs dependency isolation,
+such as reusing transport without linking a solver.
+
+### Shared numerical and SIMPLE contracts
+
+Cell and face arrays follow global mesh IDs. An internal signed face
+value is positive from owner to neighbor. A positive boundary value
+denotes outward transport. `FaceFluxField` stores an integrated carrier
+rate whose units come from the supplied model. `MassFluxBalance`
+accumulates equal and opposite internal contributions without volume
+normalization. A scalar finite-volume assembler uses the same face
+orientation and the supplied coefficients and boundary data. Its
+additive output belongs to the caller, which clears it for another
+assembly and discards a partially written system after arithmetic
+failure. Generic field views require compatible, disjoint storage where
+the operation writes alongside its inputs.
+
+The WLS gradient uses cell and neighbor coordinates with boundary
+information. Its output has the units of the input field divided by
+length. The Euler reconstruction uses its own revolved centroids,
+weighted moments and parity representation. Joining these fits would
+require an explicitly shared geometry and boundary contract and new
+qualification. Scalar convection and diffusion, linear algebra,
+field storage, topological checks and analytical verification norms
+already provide reusable components. The planar face measure used by
+SIMPLE and the revolved measure used by Euler serve different balances.
+
+An assembled sparse system has a fixed mesh-derived pattern and a
+numerical matrix and right-hand side. Reusable Eigen preparation and
+workspaces own that sparse representation. Values and residuals carry
+the units of the assembled equation. A reported linear residual
+compares the solved equation with its RHS, independently of the
+nonlinear convergence criterion. `CellFieldTransfer` is an
+initialization-only mapping with the contract described below.
+
+The SIMPLE solver uses prescribed velocity and physical pressure
+fields, a matching pressure-correction boundary classification and
+positive fluid properties. Momentum assembly supplies the provisional
+velocity and algebraic response. The coupling family computes the
+owner-oriented Rhie–Chow mass rate per unit depth, pressure response
+and corrected velocity, pressure and mass flux. For a closed pressure
+system the solver applies its existing zero pressure-correction gauge.
+An imposed pressure boundary anchors the system through its closure.
+Generic scalar boundary data and Euler characteristic conditions
+represent separate physical contracts. The solver owns its persistent
+iteration workspace, measures external continuity and physical momentum
+and reports completed iterations. The caller owns the current fields,
+which are modified during solving. An inner failure terminates the
+iteration and the application preserves its publication contract.
+[SIMPLE production contract](IncompressibleSimpleV1.md)
+
+### Placement guide
+
+| Component to add | Placement and first verification |
+|---|---|
+| Math operation or value type | `math` for small local operations, `linear_algebra` for equation systems. Test the invariant independently of a CFD case. |
+| Field | `field` for generic storage or view, `compressible/state` or `incompressible/pressure_velocity` for physical quantities. Document ordering, ownership and units. |
+| Mesh generator or geometry operation | `meshing` for raw generation and imports from Gmsh, `mesh/detail` for topology construction, `geometry` for metrics that consume geometry. Test orientation, degeneracy and indexing. |
+| Gradient or interpolation | `numerics` or `geometry` for generic operations, otherwise the physical reconstruction or coupling family. Test reproduction on representative meshes. |
+| Linear solver | `linear_algebra` for a general system, the governing method family for physics-specific approximations. Test the explicit residual contract. |
+| Incompressible scheme or boundary | `incompressible` in the relevant family. Test prescribed data, balances and pressure gauge before the end-to-end case. |
+| Compressible flux, limiter or boundary | Use the Euler family documented below. Put a genuinely scalar limiter function in `numerics/limiters`. |
+| Software test, benchmark or script | Put unit and integration tests in the matching `tests` family and drivers and scientific analyses in `verification`. Use `tools` for cross-project development, reporting or installation. |
+
+Use the owning family in C++ includes and the existing recursive checks
+under `include`, `src`, `tests` and `verification`. CMake lists compiled
+sources and test registration explicitly. Public case commands and CMake
+target names carry across the migration. Scientific Python commands use
+the family-qualified path, for example
+`verification/compressible/analyze_axisymmetric_euler_discontinuities.py`.
+Published scientific archives retain the paths of their recorded
+revision. [Quality commands](QualityTooling.md)
+
+## Compressible organization and dependencies
 
 The public C++ headers live under `include/cfd/`. Source paths under
 `src/compressible/` follow the same numerical families. The repository uses
@@ -49,7 +167,7 @@ provide volume and moment calculations independently of EOS or Euler options.
 geometry, scalar transport, WLS gradients, sparse systems and the existing
 SIMPLE implementation. The scalar limitation function can be used without
 Euler. Incompressible pressure correction, Rhie–Chow and pressure-reference
-logic remain under `numerics` in this mission. `cfd_compressible` depends on
+logic belong to the pressure–velocity family. `cfd_compressible` depends on
 `cfd_core`. `cfd_euler_configuration` and the applications compose the
 solver and I/O. The checkpoint code knows the accepted state and parsing
 format. Numerical components never read a dictionary or a checkpoint.
@@ -151,7 +269,7 @@ The fit builds a per-cell representation from volume means on a
 fixed mesh. `Constant` uses that mean directly. `Linear` uses
 volume-centered affine reconstruction, with an available regular-axis
 variant in the numerical implementation. `AxisParity` fits even
-fields in a centered, scaled ((x,r^2)) basis. For odd radial momentum
+fields in a centered, scaled $(x,r^2)$ basis. For odd radial momentum
 the fit represents $m_r/r$ with its corresponding weighted moments
 and multiplies the point value by $r$. Each branch integrates back
 to its supplied conservative mean up to arithmetic error.

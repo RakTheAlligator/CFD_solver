@@ -276,8 +276,8 @@ L'indépendance au domaine extérieur reste une étude séparée avant poussée/
   cases/rpaNozzleSimple /tmp/NOUVEAU_DOSSIER \
   300 0 0.05 100000 10000 0 0.0000509251737436 250 20 150 \
   --physical-exports --checkpoint-every 100000
-python3 verification/validate_rpa_euler_output.py /tmp/NOUVEAU_DOSSIER
-python3 verification/compare_rpa_euler_cfl.py \
+python3 verification/compressible/validate_rpa_euler_output.py /tmp/NOUVEAU_DOSSIER
+python3 verification/compressible/compare_rpa_euler_cfl.py \
   /tmp/cfd-f3d-cfl-001 /tmp/cfd-f3d-cfl-002 \
   /tmp/cfd-f3d-cfl-005 /tmp/cfd-f3d-cfl-010
 ```

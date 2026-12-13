@@ -5,14 +5,14 @@
 #include "cfd/field/CellVectorField.hpp"
 #include "cfd/field/CellVelocityField.hpp"
 #include "cfd/field/FaceFluxField.hpp"
-#include "cfd/field/PressureCorrectionBoundaryConditions.hpp"
 #include "cfd/field/ScalarBoundaryConditions.hpp"
+#include "cfd/incompressible/boundary/PressureCorrectionBoundaryConditions.hpp"
+#include "cfd/incompressible/solvers/IncompressibleSimpleSolver.hpp"
 #include "cfd/input/OpenFOAMCaseReader.hpp"
 #include "cfd/mesh/Boundary.hpp"
 #include "cfd/mesh/Mesh.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
 #include "cfd/numerics/CellFieldTransfer.hpp"
-#include "cfd/numerics/IncompressibleSimpleSolver.hpp"
 
 #include <algorithm>
 #include <chrono>

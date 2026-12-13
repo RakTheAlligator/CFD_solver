@@ -218,7 +218,7 @@ snapshot preparation. They are indicative I/O costs on this machine.
 | QUAD annulus, N=16 | 192 | 111,995 | 2.22 | 2.74 |
 | QUAD annulus, N=32 | 768 | 448,324 | 8.36 | 9.64 |
 
-`tests/EulerCheckpointTests.cpp` also exercises v1 compatibility,
+`tests/io/EulerCheckpointTests.cpp` also exercises v1 compatibility,
 constant and reconstructed local restarts immediately before the final
 confirmation and within a stagnation window, and reconstructed SSP-RK2
 under Rusanov with sources and HLLC with fallback at both stages. It checks

@@ -160,7 +160,7 @@ repeat variation and support no meaningful integration speed claim.
   and restores the saved diagnostics.
 - `EulerCase.cpp`, `EulerCaseReport.cpp` and `EulerCaseMain.cpp` connect the
   dictionary, catalogue, reporting and run metadata.
-- `verification/support/EulerLuSgs*.cpp` and the stationary MMS pilot adapt
+- `verification/compressible/support/EulerLuSgs*.cpp` and the stationary MMS pilot adapt
   the test drivers. The shock and CDV pilots reuse the same adapter.
 - `EulerLuSgsSteadyTests.cpp`, `EulerCheckpointTests.cpp` and
   `EulerCaseWorkflowTests.py` cover selections, transactions and continuation.

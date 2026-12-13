@@ -108,7 +108,7 @@ FARFIELD=6/7 et TRANSITION=8. Les blocs absents n'ont pas de cellules.
 ```sh
 cmake --build build-release --target cfd_rpa_hybrid_mesh cfd_rpa_nozzle_tests
 timeout 90s ./build-release/cfd_rpa_hybrid_mesh VARIANTE NOUVEAU_DOSSIER
-python3 -B verification/rpa_mesh_topology_report.py \
+python3 -B verification/compressible/rpa_mesh_topology_report.py \
   NOUVEAU_DOSSIER/mesh.vtu NOUVEL_AUDIT --subsets
 timeout 180s ctest --test-dir build-release \
   -R '^(rpa_nozzle|rpa_nozzle_integration|rpa_dxf_import|rpa_mesh_topology_report|gmsh_mesher)$' \

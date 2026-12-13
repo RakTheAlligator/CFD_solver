@@ -49,7 +49,7 @@ python3 tools/reporting/euler_case.py report "$work/hlle-local/latest" "$work/st
 ```
 
 These uniform cases exercise selection and output. The asymmetric
-fixture in `tests/EulerCaseReference.cpp` uses nonuniform initial means
+fixture in `tests/app/EulerCaseReference.cpp` uses nonuniform initial means
 and triggers the HLLC-to-HLLE rescue. The catalogue
 (`--list-options --json`), terminal summary, archived resolved JSON
 and HTML identify the experimental selections. Run metadata gives the
@@ -172,9 +172,9 @@ with sustained rescues is still open.
   on the native explicit update and retains pilot-only restrictions.
 - `src/io/EulerContinuationCheckpoint.cpp` restores v2 numerical identity
   and `src/io/EulerCheckpoint.cpp` preserves v1 restrictions.
-- `tests/EulerCaseWorkflowTests.py`, `tests/EulerCaseReference.cpp`,
-  `tests/EulerCheckpointTests.cpp`, `tests/AxisymmetricEulerTimeIntegrationTests.cpp`
-  and `tests/EulerLuSgsSteadyTests.cpp` provide application, continuation,
+- `tests/app/EulerCaseWorkflowTests.py`, `tests/app/EulerCaseReference.cpp`,
+  `tests/io/EulerCheckpointTests.cpp`, `tests/compressible/AxisymmetricEulerTimeIntegrationTests.cpp`
+  and `tests/compressible/EulerLuSgsSteadyTests.cpp` provide application, continuation,
   provenance and transaction regressions.
 
 The proof directory is

@@ -314,7 +314,7 @@ timeout --kill-after=1s 8s "$bin" double D 100 4 quad 1 \
     --flux hllc --hllc-fallback hlle --snapshots matched > "$out/double-D-100-quad-1.csv"
 cp output/verification/euler-discontinuities.4KDAqh9b/clawpack_euler.py.txt "$out/"
 .quality-tools/cad-3.15.2-26.04/python \
-    verification/analyze_axisymmetric_euler_discontinuities.py "$out"
+    verification/compressible/analyze_axisymmetric_euler_discontinuities.py "$out"
 ```
 
 The ignored archive `output/verification/euler-hlle.doEFAbeA/`

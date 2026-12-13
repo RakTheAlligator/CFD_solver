@@ -368,11 +368,11 @@ done
 for pid in "${pids[@]}"; do
   wait "$pid" || exit 1
 done
-timeout --kill-after=.25s 15s python3 -B verification/analyze_axisymmetric_euler_axis.py "$out"
+timeout --kill-after=.25s 15s python3 -B verification/compressible/analyze_axisymmetric_euler_axis.py "$out"
 timeout --kill-after=.25s 7s "$build/cfd_axisymmetric_euler_mms" axis 16 quad 8 4 ssprk2-axis > "$out/tube-8-16.csv"
 timeout --kill-after=.25s 12s "$build/cfd_axisymmetric_euler_mms" axis 32 quad 32 4 ssprk2-axis > "$out/tube-32.csv"
 timeout --kill-after=.25s 38s "$build/cfd_axisymmetric_euler_mms" axis 64 quad 64 4 ssprk2-axis > "$out/tube-64.csv"
-timeout --kill-after=.25s 5s python3 -B verification/analyze_axisymmetric_euler_axis.py "$out" --evolution
+timeout --kill-after=.25s 5s python3 -B verification/compressible/analyze_axisymmetric_euler_axis.py "$out" --evolution
 ```
 
 The guarded frozen execution cost was 5.18 s cumulative,

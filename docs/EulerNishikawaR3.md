@@ -135,7 +135,7 @@ quality_python_paths
 a=output/verification/euler-axis-parity.J8Kbe77N
 b=output/verification/euler-ssprk2.ICy0vlzt
 c=output/verification/euler-axis-corner.nwt4eE0E
-timeout --kill-after=.25s 7s "$cad_dir/python" -B verification/analyze_axisymmetric_euler_limiter.py "$out" \
+timeout --kill-after=.25s 7s "$cad_dir/python" -B verification/compressible/analyze_axisymmetric_euler_limiter.py "$out" \
   --archives "$a"/tube-{8-16,32,64}.csv "$b"/mms-{8-16,32}.csv "$c"/tri-corrected-mms.csv
 
 timeout --kill-after=.25s 7s "$build/cfd_axisymmetric_euler_sod" \

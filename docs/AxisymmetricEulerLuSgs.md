@@ -1,7 +1,7 @@
 # Algebraic verification of axisymmetric Euler LU-SGS
 
 Phase 1 uses the finite-volume operator and the steady solver at `f7b7e9d`.
-The [experimental components](../verification/support/EulerLuSgs.hpp)
+The [experimental components](../verification/compressible/support/EulerLuSgs.hpp)
 were first verified in the `euler_lusgs` test using small matrices and
 instantaneous spatial assemblies. These phase-one results do not establish a
 steady CFL limit. See the [phase-two prototype](AxisymmetricEulerSteadyLuSgs.md)
@@ -301,7 +301,7 @@ spectrum at a given step; the data below show both advantages and drawbacks.
 
 ## Independent verification
 
-[Jacobian and sweep tests](../tests/EulerLuSgsTests.cpp) use four gas
+[Jacobian and sweep tests](../tests/compressible/EulerLuSgsTests.cpp) use four gas
 states with $\gamma=1.21,\ 1.4,\ 1.67$, different gas constants, pressures
 and densities spanning several scales. The test includes a rest state,
 oblique normals, nonzero axial and radial speeds, and subsonic and supersonic
@@ -359,7 +359,7 @@ source-implicit block pair and natural ordering.
 | QUAD | $1.57\,10^{-16}$ | $1.16\,10^{-16}$ | $2.20\,10^{-16}$ | 0.0271 | 0.0424 | 0.0208 |
 | Thin skewed hybrid | $2.37\,10^{-15}$ | $4.09\,10^{-15}$ | $1.66\,10^{-16}$ | 0.0769 | 0.1201 | 0.6321 |
 
-The [mesh test](../tests/EulerLuSgsSpectrum.cpp) checks the signed geometric
+The [mesh test](../tests/compressible/EulerLuSgsSpectrum.cpp) checks the signed geometric
 identity and assembles all nonzero internal and boundary faces. With
 transmissive ends, a common unit pressure increment gives
 $\|J_{\mathrm{approx}}\delta U\|_2=1.76\,10^{-15}$ on QUAD and
@@ -520,7 +520,7 @@ args=(-p "$quality_dir/build/gcc-release" "--config-file=$PWD/.clang-tidy"
 timeout --kill-after=.5s 100s bash -c '
     tidy=$1; shift
     "$tidy" "$@" --verify-config || exit
-    for unit in verification/support/EulerLuSgs.cpp tests/EulerLuSgsTests.cpp tests/EulerLuSgsSpectrum.cpp; do
+    for unit in verification/compressible/support/EulerLuSgs.cpp tests/compressible/EulerLuSgsTests.cpp tests/compressible/EulerLuSgsSpectrum.cpp; do
         "$tidy" "$@" "$unit" || exit
     done
 ' bash "$llvm_dir/bin/clang-tidy" "${args[@]}"

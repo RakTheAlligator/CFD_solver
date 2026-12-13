@@ -135,7 +135,7 @@ quality_python_paths
 axis=output/verification/euler-axis-parity.J8Kbe77N
 quad=output/verification/euler-ssprk2.ICy0vlzt
 first=output/verification/euler-mms-topologies-20261206.23jRRloh
-timeout --kill-after=.25s 19s "$cad_dir/python" -B verification/analyze_axisymmetric_euler_topologies.py \
+timeout --kill-after=.25s 19s "$cad_dir/python" -B verification/compressible/analyze_axisymmetric_euler_topologies.py \
   "$out" --historical-first-order "$first/error.csv" \
   --historical-quad "$axis"/tube-{8-16,32,64}.csv "$quad"/mms-{8-16,32,64}.csv
 ```

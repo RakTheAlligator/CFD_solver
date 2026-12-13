@@ -115,7 +115,7 @@ done
 source tools/quality-versions.sh
 quality_python_paths
 OPENBLAS_NUM_THREADS=1 timeout --kill-after=.25s 5s "$cad_dir/python" -B \
-  verification/analyze_axisymmetric_euler_corner.py "$out" \
+  verification/compressible/analyze_axisymmetric_euler_corner.py "$out" \
   --historical output/verification/euler-tri-hybrid-rk2.3asBYEEG/evolution.csv
 ```
 
