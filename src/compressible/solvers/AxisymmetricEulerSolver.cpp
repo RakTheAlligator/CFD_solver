@@ -309,6 +309,10 @@ const detail::EulerSpatialAssembly *AxisymmetricEulerSolver::assemble_candidate(
     {
         failure = std::string{context} + ": " + error.what();
     }
+    catch (const EulerSlau2ModelError &error)
+    {
+        failure = std::string{context} + ": " + error.what();
+    }
     catch (const EulerBoundaryCompatibilityError &error)
     {
         failure = std::string{context} + ": " + error.what();

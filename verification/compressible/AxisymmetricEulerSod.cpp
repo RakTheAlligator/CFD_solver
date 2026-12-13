@@ -205,10 +205,11 @@ int main(int argc, char **argv)
             throw std::invalid_argument("Usage: cfd_axisymmetric_euler_sod [output_directory [constant|linear|parity "
                                         "[forward-euler|ssprk2 [short]]]] [--limiter none|nishikawa-r3] "
                                         "[--limiter-bounds face|wls|vertex] [--positivity none|contraction] "
-                                        "[--flux rusanov|hllc|hlle] [--hllc-fallback reject|rusanov|hlle]");
+                                        "[--flux rusanov|hllc|hlle|slau2] [--hllc-fallback reject|rusanov|hlle]");
         const std::filesystem::path output{positions.size() > 1 ? positions[1] : "euler_sod_results"};
         cfd::AxisymmetricEulerOptions options;
-        const auto controls{cfd::verification::parse_euler_reconstruction(arguments.subspan(positions.size()), true)};
+        const auto controls{
+            cfd::verification::parse_euler_reconstruction(arguments.subspan(positions.size()), true, true)};
         options.limiter = controls.limiter;
         options.positivity = controls.positivity;
         options.flux = controls.flux;

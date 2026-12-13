@@ -16,7 +16,7 @@ constexpr double tolerance{1.0e-12};
 constexpr cfd::ConservativeState left{2.0, 6.0, 8.0, 35.0};  // ux=3, ur=4, p=10 at gamma=2.
 constexpr cfd::ConservativeState right{1.0, -1.0, 2.0, 6.5}; // ux=-1, ur=2, p=4.
 constexpr std::array interior_fluxes{cfd::EulerNumericalFlux::Rusanov, cfd::EulerNumericalFlux::Hllc,
-                                     cfd::EulerNumericalFlux::Hlle};
+                                     cfd::EulerNumericalFlux::Hlle, cfd::EulerNumericalFlux::Slau2};
 
 void require_flux(const cfd::EulerFlux &actual, const cfd::EulerFlux &expected)
 {
@@ -118,6 +118,53 @@ void test_stationary_contact_is_diffusive()
     const auto result{cfd::compute_rusanov_flux({1.0, 0.0, 0.0, 2.0}, {4.0, 0.0, 0.0, 2.0}, {1.0, 0.0}, gas)};
     require_flux(result.flux, {-3.0, 2.0, 0.0, 0.0});
     require_near(result.maximum_wave_speed, 2.0, tolerance, "Incorrect stationary contact speed.");
+}
+
+void test_slau2_limits_and_arithmetic()
+{
+    using namespace cfd;
+    const CaloricallyPerfectGas gas{2, 1};
+    constexpr Vector2 n{1, 0};
+    const auto state = [&](double rho, double ux, double ur, double p) {
+        return gas.to_conservative({rho, ux, ur, p});
+    };
+    const auto still{state(1, 0, 0, .5)};
+    require_flux(compute_slau2_flux(still, state(4, 0, 0, .5), n, gas).flux, {0, .5, 0, 0});
+    require_flux(compute_slau2_flux(state(1, 0, 3, .5), state(2, 0, -4, .5), n, gas).flux, {0, .5, 0, 0});
+    // At rest chi=1 and both pressure weights equal one half. Wave speed is
+    // the larger input sound speed, distinct from the mean used by SLAU2.
+    const auto jump{compute_slau2_flux(still, state(1, 0, 0, 2), n, gas)};
+    require_flux(jump.flux, {-.5, 1.25, 0, -2});
+    require_near(jump.maximum_wave_speed, 2, tolerance, "SLAU2 uses the input acoustic envelope.");
+
+    // Opposing supersonic traces in expansion: g=1, chi=0, m=0.
+    // The pressure correction is negative. This is no intermediate gas state.
+    EulerSlau2Interface expansion;
+    require_flux(compute_slau2_flux(state(1, -3, 0, .5), state(1, 2, 0, .5), n, gas, &expansion).flux,
+                 {0, .5 - std::sqrt(6.5), 0, 0});
+    require(expansion.expansion == 1 && expansion.chi == 0 && expansion.pressure < 0,
+            "Strong expansion must retain the unmodified signed pressure flux.");
+    const double delta{std::ldexp(1.0, -32)};
+    const auto near_expansion{compute_slau2_flux(state(1, -1 + delta, 0, .5), state(1, 1 - 2 * delta, 0, .5), n, gas)};
+    const double tiny_mass{-.5 * delta * delta * (3 - 2 * delta)};
+    require(std::abs(near_expansion.flux.mass / tiny_mass - 1) < 1e-6,
+            "The nonzero mass rate near the fully outgoing sonic limit must survive cancellation.");
+    const auto fast{state(1, 2, .5, .5)};
+    // Both traces supersonic in the same direction. Pressure and transported
+    // state are upwind, but mass uses the density-weighted normal speed.
+    const auto coflow{compute_slau2_flux(fast, state(3, 4, -.5, .5), n, gas)};
+    require_flux(coflow.flux, {3.5, 7.5, 1.75, 3.5 * 3.125});
+    const auto huge_ratio{compute_slau2_flux(still, state(1e-80, 0, 0, 1e-80), n, gas)};
+    require(std::isfinite(huge_ratio.flux.energy), "Dilute but representable trace must be usable.");
+    const auto huge{state(1e306, 12, 0, 1e304)};
+    EulerSlau2Interface untouched;
+    untouched.pressure = 1234;
+    require_throws<EulerSlau2ModelError>([&] { (void)compute_slau2_flux(huge, huge, n, gas, &untouched); },
+                                         "Unrepresentable SLAU2 energy flux must be diagnosed.");
+    require(untouched.pressure == 1234, "A failed SLAU2 flux must not publish diagnostics.");
+    require_throws<std::invalid_argument>(
+        [] { (void)select_euler_flux({EulerNumericalFlux::Slau2, EulerHllcFallback::Hlle}); },
+        "SLAU2 does not accept a fallback.");
 }
 
 void test_invalid_normals_and_states()
@@ -522,5 +569,6 @@ int main()
     failures +=
         cfd::test::run_test("HLLE rejects unrepresentable models and unsupported policies", test_hlle_invalid_data);
     failures += cfd::test::run_test("HLLC with HLLE model-star fallback", test_hllc_hlle_fallback);
+    failures += cfd::test::run_test("SLAU2 limits, pressure and arithmetic", test_slau2_limits_and_arithmetic);
     return cfd::test::finish_tests(failures, "Euler flux");
 }

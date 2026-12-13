@@ -58,6 +58,8 @@ EulerLocalSteadyPseudoTimeIdentity pseudo_time_identity(const EulerLocalSteadyOp
 
 detail::EulerSpatialMode steady_spatial_mode(const EulerLocalSteadyOptions &options, const bool verification)
 {
+    if (options.flux.method == EulerNumericalFlux::Slau2)
+        throw std::invalid_argument("Local steady SLAU2 is not qualified.");
     if (options.flux.fallback == EulerHllcFallback::Hlle && !verification)
         throw std::invalid_argument("Stationary HLLC with HLLE fallback is available only in verification pilots.");
     using Mode = detail::EulerSpatialMode;

@@ -23,7 +23,8 @@ enum class EulerNumericalFlux : std::uint8_t
 {
     Rusanov,
     Hllc,
-    Hlle
+    Hlle,
+    Slau2
 };
 
 enum class EulerHllcFallback : std::uint8_t
@@ -62,6 +63,13 @@ class EulerHllcModelError : public std::runtime_error
 
 /// Valid input traces for which the selected HLLE model could not supply a flux.
 class EulerHlleModelError : public std::runtime_error
+{
+  public:
+    using std::runtime_error::runtime_error;
+};
+
+/// Valid input traces for which SLAU2 could not represent a finite flux or CFL speed.
+class EulerSlau2ModelError : public std::runtime_error
 {
   public:
     using std::runtime_error::runtime_error;
@@ -122,6 +130,21 @@ struct EulerHlleFan
 [[nodiscard]] EulerNumericalFluxResult compute_hlle_flux(const ConservativeState &left, const ConservativeState &right,
                                                          const Vector2 &unit_normal, const CaloricallyPerfectGas &gas,
                                                          EulerHlleFan *fan = nullptr);
+
+struct EulerSlau2Interface
+{
+    long double sound_speed{}, left_mach{}, right_mach{}, rms_speed{}, chi{}, expansion{};
+    long double left_pressure_split{}, right_pressure_split{}, mass_flux{}, pressure{};
+};
+
+/// SLAU2 with arithmetic interfacial sound speed and no fallback. The optional
+/// interface record is written on success. Its pressure is a numerical flux
+/// term. The CFL speed encloses the input acoustic spectra.
+/// Input validation follows compute_rusanov_flux(). Representation errors
+/// after input validation throw EulerSlau2ModelError.
+[[nodiscard]] EulerNumericalFluxResult compute_slau2_flux(const ConservativeState &left, const ConservativeState &right,
+                                                          const Vector2 &unit_normal, const CaloricallyPerfectGas &gas,
+                                                          EulerSlau2Interface *interface = nullptr);
 
 using EulerFluxKernel = EulerNumericalFluxResult (*)(const ConservativeState &, const ConservativeState &,
                                                      const Vector2 &, const CaloricallyPerfectGas &);

@@ -928,6 +928,18 @@ void test_transient_restart_and_initialization()
     write_euler_checkpoint(path, config, {saved});
     const auto bytes{read_bytes(path)};
 
+    auto experimental{controls};
+    experimental.flux.method = EulerNumericalFlux::Slau2;
+    AxisymmetricEulerSolver slau2{mesh, field, gas, bc, experimental};
+    const EulerTransientCheckpointConfiguration slau2_config{model, experimental};
+    require_throws_with_message<std::invalid_argument>(
+        [&] { write_euler_checkpoint(path, slau2_config, {slau2.restart_state()}); }, "no continuation identity",
+        "Experimental SLAU2 must not silently acquire a version 2 identity.");
+    require_throws_with_message<std::invalid_argument>([&] { (void)read_euler_checkpoint(path, slau2_config); },
+                                                       "no continuation identity",
+                                                       "A v2 checkpoint cannot resume an experimental SLAU2 run.");
+    require(read_bytes(path) == bytes, "Refusing a SLAU2 checkpoint must preserve the existing file.");
+
     const auto reject = [&](const AxisymmetricEulerOptions changed) {
         require_throws_with_message<std::runtime_error>(
             [&] { (void)read_euler_checkpoint(path, EulerTransientCheckpointConfiguration{model, changed}); },

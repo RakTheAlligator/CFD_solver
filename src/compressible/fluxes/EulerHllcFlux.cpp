@@ -179,6 +179,11 @@ EulerFluxKernel select_euler_flux(const EulerFluxOptions options)
             return [](const ConservativeState &l, const ConservativeState &r, const Vector2 &n,
                       const CaloricallyPerfectGas &gas) { return compute_hlle_flux(l, r, n, gas); };
         break;
+    case EulerNumericalFlux::Slau2:
+        if (options.fallback == EulerHllcFallback::Reject)
+            return [](const ConservativeState &l, const ConservativeState &r, const Vector2 &n,
+                      const CaloricallyPerfectGas &gas) { return compute_slau2_flux(l, r, n, gas); };
+        break;
     }
     throw std::invalid_argument("Unsupported Euler numerical flux and fallback combination.");
 }

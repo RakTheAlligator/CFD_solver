@@ -335,7 +335,7 @@ int main(const int argc, char **argv)
         if (positional_euler_arguments(args).size() != 7 || args.size() % 2 == 0)
             throw std::invalid_argument(
                 "Usage: cfd_axisymmetric_euler_discontinuities fixture A|B|C|D nx nr topology cap_divisor "
-                "[--flux rusanov|hllc|hlle] [--hllc-fallback reject|rusanov|hlle] [--snapshots matched]");
+                "[--flux rusanov|hllc|hlle|slau2] [--hllc-fallback reject|rusanov|hlle] [--snapshots matched]");
         const auto start{Clock::now()};
         const std::string_view name{args[1]};
         const auto data{problem(name)};
@@ -345,7 +345,7 @@ int main(const int argc, char **argv)
         for (Index i = 7; i < args.size(); i += 2)
             if (std::string_view{args[i]} == "--snapshots" && std::string_view{args[i + 1]} == "matched")
                 matched_snapshots = true;
-            else if (!parse_euler_flux_option(args[i], args[i + 1], options.flux, true))
+            else if (!parse_euler_flux_option(args[i], args[i + 1], options.flux, true, true))
                 throw std::invalid_argument("Unknown discontinuity study option.");
         options.collect_hllc_fallback_points = options.flux.fallback != EulerHllcFallback::Reject;
         const auto nx{positive_index(args[3])}, nr{positive_index(args[4])}, divisor{positive_index(args[6])};
@@ -424,6 +424,8 @@ int main(const int argc, char **argv)
         }
         else if (options.flux.method == EulerNumericalFlux::Hlle)
             std::cout << "flux,hlle,reject\n";
+        else if (options.flux.method == EulerNumericalFlux::Slau2)
+            std::cout << "flux,slau2,reject\n";
         try
         {
             advance(solver, mesh, options, data.end, cap, matched_snapshots);

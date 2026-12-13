@@ -161,6 +161,7 @@ add_library(
     src/compressible/pseudo_time/EulerScalarLuSgs.cpp
     src/compressible/fluxes/EulerHllcFlux.cpp
     src/compressible/fluxes/EulerHlleFlux.cpp
+    src/compressible/fluxes/EulerSlau2Flux.cpp
     src/compressible/reconstruction/AxisymmetricEulerQuadrature.cpp
     src/compressible/reconstruction/AxisymmetricEulerReconstruction.cpp
     src/compressible/limiters/AxisymmetricEulerLimiter.cpp
@@ -304,6 +305,12 @@ if(BUILD_VERIFICATION)
 
     cfd_add_verification(cfd_axisymmetric_euler_discontinuities verification/compressible/AxisymmetricEulerDiscontinuities.cpp)
     target_link_libraries(cfd_axisymmetric_euler_discontinuities PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_all_mach_flux_probe verification/compressible/EulerAllMachFluxProbe.cpp)
+    target_link_libraries(cfd_euler_all_mach_flux_probe PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_axisymmetric_euler_all_mach verification/compressible/AxisymmetricEulerAllMach.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_all_mach PRIVATE cfd_compressible)
 
     cfd_add_verification(cfd_axisymmetric_euler_radial_flux verification/compressible/AxisymmetricEulerRadialFlux.cpp)
     target_link_libraries(cfd_axisymmetric_euler_radial_flux PRIVATE cfd_compressible)
@@ -526,6 +533,15 @@ if(BUILD_TESTING)
         tests/compressible/EulerFluxTests.cpp
     )
     target_link_libraries(cfd_euler_flux_tests PRIVATE cfd_compressible)
+
+    if(BUILD_VERIFICATION)
+        add_test(NAME euler_slau2_reference
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/verification/compressible/verify_euler_slau2.py"
+                    $<TARGET_FILE:cfd_euler_all_mach_flux_probe>)
+        set_tests_properties(euler_slau2_reference PROPERTIES LABELS "python;verification")
+        add_test(NAME axisymmetric_euler_all_mach_frozen COMMAND cfd_axisymmetric_euler_all_mach mms .03 4)
+        set_tests_properties(axisymmetric_euler_all_mach_frozen PROPERTIES LABELS "verification")
+    endif()
 
     cfd_add_test(cfd_euler_slip_wall_flux_tests euler_slip_wall_flux tests/compressible/EulerSlipWallFluxTests.cpp)
     target_link_libraries(cfd_euler_slip_wall_flux_tests PRIVATE cfd_compressible)
