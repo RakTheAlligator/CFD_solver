@@ -6,12 +6,17 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <span>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 namespace
 {
@@ -111,12 +116,48 @@ void emit_history(const EulerLocalSteadyResult &r, const double seconds)
     std::cout << ',' << r.mass_flow_in << ',' << r.mass_flow_out << ',' << r.flow_change << '\n';
 }
 
+ConservativeField import_means(const Mesh &mesh, const Index nx, const char *path)
+{
+    std::ifstream input{path};
+    if (!input)
+        throw std::invalid_argument("Unable to read archived CDV CSV.");
+    const AxisymmetricGeometry geometry{mesh};
+    ConservativeField field{mesh.cell_count()};
+    std::vector<bool> seen(mesh.cell_count());
+    Index count{};
+    for (std::string line; std::getline(input, line);)
+    {
+        if (!line.starts_with("cell,"))
+            continue;
+        std::vector<std::string> columns;
+        std::istringstream row{line};
+        for (std::string value; std::getline(row, value, ',');)
+            columns.push_back(value);
+        const auto id{parse_number<Index>(columns.at(1))};
+        if (id >= mesh.cell_count() || seen[id] || parse_number<Index>(columns.at(2)) != id % nx ||
+            parse_number<Index>(columns.at(3)) != id / nx)
+            throw std::invalid_argument("Archived CDV cell numbering does not match.");
+        const auto [x, r]{mesh.cell_centers()[id]};
+        if (parse_number<double>(columns.at(4)) != x || parse_number<double>(columns.at(5)) != r ||
+            parse_number<double>(columns.at(6)) != geometry.cell_volumes()[id])
+            throw std::invalid_argument("Archived CDV mesh centers and volumes must match exactly.");
+        field.set_state(id, {parse_number<double>(columns.at(7)), parse_number<double>(columns.at(8)),
+                             parse_number<double>(columns.at(9)), parse_number<double>(columns.at(10))});
+        seen[id] = true;
+        ++count;
+    }
+    if (input.bad() || count != mesh.cell_count())
+        throw std::invalid_argument("Archived CDV field is incomplete.");
+    return field;
+}
+
 int solve(const std::span<char *const> args)
 {
     if (args.size() < 8)
         throw std::invalid_argument(
             "Usage: cfd_axisymmetric_euler_cdv solve 89|16|75 NX NR A|B|C|D CFL uniform|quasi1d STEPS WALL [strict] "
-            "[--flux rusanov|hllc|hlle] [--hllc-fallback reject|rusanov|hlle] [--profile-interior-flux on|off]");
+            "[--flux rusanov|hllc|hlle|slau2] [--hllc-fallback reject|rusanov|hlle] [--profile-interior-flux on|off] "
+            "[--limiter none|nishikawa-r3] [--seed-csv FILE]");
     const auto regime{parse_regime(args[0])};
     const auto nx{parse_number<Index>(args[1])}, nr{parse_number<Index>(args[2])};
     const std::string_view method{args[3]}, initialization{args[5]};
@@ -126,14 +167,49 @@ int solve(const std::span<char *const> args)
     if (initialization != "uniform" && initialization != "quasi1d")
         throw std::invalid_argument("Expected uniform or quasi1d initialization.");
     const bool strict{args.size() > 8 && std::string_view{args[8]} == "strict"};
-    const auto comparison{parse_flux_experiment(args.subspan(strict ? 9 : 8))};
+    const auto switches{args.subspan(strict ? 9 : 8)};
+    if (switches.size() % 2 != 0)
+        throw std::invalid_argument("Each CDV switch requires a value.");
+    std::optional<ReconstructionLimiter> limiter;
+    const char *seed{};
+    std::vector<char *> flux_switches;
+    for (Index i = 0; i < switches.size(); i += 2)
+    {
+        const std::string_view key{switches[i]}, value{switches[i + 1]};
+        if (key == "--seed-csv")
+        {
+            if (seed != nullptr)
+                throw std::invalid_argument("Duplicate --seed-csv.");
+            seed = switches[i + 1];
+        }
+        else if (key == "--limiter")
+        {
+            if (!parity || limiter)
+                throw std::invalid_argument("A CDV limiter may be specified once and requires AxisParity.");
+            if (value == "none")
+                limiter = ReconstructionLimiter::None;
+            else if (value == "nishikawa-r3")
+                limiter = ReconstructionLimiter::NishikawaR3;
+            else
+                throw std::invalid_argument("Expected none or nishikawa-r3 for --limiter.");
+        }
+        else
+        {
+            flux_switches.push_back(switches[i]);
+            flux_switches.push_back(switches[i + 1]);
+        }
+    }
+    if (seed != nullptr && initialization != "quasi1d")
+        throw std::invalid_argument("An archived CDV seed uses the quasi1d positional form.");
+    const auto comparison{parse_flux_experiment(flux_switches)};
     const auto cfl{parse_number<double>(args[4])}, wall{parse_number<double>(args[7])};
     const auto steps{parse_number<Index>(args[6])};
     constexpr Index cadence{25};
     const auto built{build_mesh(make_mesh(nx, nr))};
     const auto &mesh{built.mesh};
     const Reference reference{regime};
-    const auto initial{initial_field(nx, nr, reference, initialization == "uniform")};
+    const auto initial{seed != nullptr ? import_means(mesh, nx, seed)
+                                       : initial_field(nx, nr, reference, initialization == "uniform")};
     const auto boundary{boundaries(regime, strict)};
     const CaloricallyPerfectGas gas{heat_capacity_ratio, gas_constant};
     EulerLocalSteadyOptions options{.cfl = cfl,
@@ -153,15 +229,19 @@ int solve(const std::span<char *const> args)
     if (parity)
     {
         options.spatial_mode = detail::EulerSpatialMode::PolynomialParity;
-        options.limiter = {.method = ReconstructionLimiter::NishikawaR3,
+        options.limiter = {.method = limiter.value_or(ReconstructionLimiter::NishikawaR3),
                            .regularization = .5,
                            .bounds = EulerLimiterBounds::VertexNeighbors};
         options.positivity = EulerPositivity::ConservativeContraction;
     }
-    std::cout << "case," << args[0] << ',' << nx << ',' << nr << ',' << method << ',' << cfl << ',' << initialization
-              << ',' << (strict ? "supersonic" : "pressure") << ',' << reference.mass_flow() << '\n';
+    std::cout << "case," << args[0] << ',' << nx << ',' << nr << ',' << method << ',' << cfl << ','
+              << (seed != nullptr ? "archived_means" : initialization) << ',' << (strict ? "supersonic" : "pressure")
+              << ',' << reference.mass_flow() << '\n';
     if (comparison.describe)
         report_flux_selection(std::cout, options.flux);
+    if (seed != nullptr || limiter)
+        std::cout << "cdv_controls," << (seed != nullptr ? seed : "-") << ','
+                  << (options.limiter.method == ReconstructionLimiter::None ? "none" : "nishikawa-r3") << '\n';
     // Store precisely the initial means, including each shock-cut axial strip.
     for (Index i = 0; i < nx; ++i)
     {
@@ -205,7 +285,9 @@ int solve(const std::span<char *const> args)
             last_observation = r.observation_iteration;
         }
     }
-    const auto &r{solver.diagnostics()};
+    const auto &r{solver.observe()};
+    if (r.observation_iteration != last_observation)
+        emit_history(r, seconds);
     const auto lim{r.positivity};
     const auto t{experiment.statistics()};
     std::cout << "result," << to_string(r.status) << ',' << r.iteration << ',' << seconds << ','
@@ -218,7 +300,12 @@ int solve(const std::span<char *const> args)
         std::cerr << solver.failure_message() << '\n';
     experiment.report_flux_cost(std::cout);
     if (comparison.describe)
+    {
+        const auto &timings{solver.timings()};
+        std::cout << "spatial_cost," << timings.reconstruction_seconds << ',' << timings.limiting_seconds << ','
+                  << timings.positivity_seconds << ',' << timings.boundary_flux_seconds << '\n';
         std::cout << "update_workspace," << experiment.memory_bytes() << '\n';
+    }
     report_field(mesh, solver.state(), boundary, options, nx, nr, comparison.describe);
     return 0;
 }

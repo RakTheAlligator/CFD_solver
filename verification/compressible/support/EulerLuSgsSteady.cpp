@@ -69,7 +69,7 @@ FluxExperimentOptions parse_flux_experiment(const std::span<char *const> switche
         const std::string_view key{switches[i]}, value{switches[i + 1]};
         if (key == "--profile-interior-flux" && (value == "on" || value == "off"))
             selected.profile_interior = value == "on";
-        else if (!parse_euler_flux_option(key, value, selected.flux, true))
+        else if (!parse_euler_flux_option(key, value, selected.flux, true, true))
             throw std::invalid_argument("Unknown steady flux switch: " + std::string{key});
     }
     selected.describe = !switches.empty();
@@ -79,9 +79,20 @@ FluxExperimentOptions parse_flux_experiment(const std::span<char *const> switche
 
 void report_flux_selection(std::ostream &out, const EulerFluxOptions &flux)
 {
-    const auto primary{flux.method == EulerNumericalFlux::Hlle   ? "hlle"
-                       : flux.method == EulerNumericalFlux::Hllc ? "hllc"
-                                                                 : "rusanov"};
+    const auto primary{[method = flux.method] {
+        switch (method)
+        {
+        case EulerNumericalFlux::Rusanov:
+            return "rusanov";
+        case EulerNumericalFlux::Hllc:
+            return "hllc";
+        case EulerNumericalFlux::Hlle:
+            return "hlle";
+        case EulerNumericalFlux::Slau2:
+            return "slau2";
+        }
+        throw std::invalid_argument("Unknown steady numerical flux.");
+    }()};
     const auto fallback{flux.fallback == EulerHllcFallback::Hlle      ? "hlle"
                         : flux.fallback == EulerHllcFallback::Rusanov ? "rusanov"
                                                                       : "reject"};

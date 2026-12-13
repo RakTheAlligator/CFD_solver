@@ -79,7 +79,8 @@ enum class EulerLocalSteadyFailure : std::uint8_t
     Boundary,
     Arithmetic,
     HllcModel, ///< Candidate or accepted-state HLLC model failure.
-    HlleModel  ///< Candidate or accepted-state HLLE model failure in a pilot.
+    HlleModel, ///< Candidate or accepted-state HLLE model failure.
+    Slau2Model ///< Candidate or accepted-state SLAU2 model failure in a pilot.
 };
 
 [[nodiscard]] const char *to_string(EulerLocalSteadyFailure failure) noexcept;
