@@ -2,8 +2,9 @@
 
 SLAU2 is a local inviscid interior flux for the existing cell-centered
 axisymmetric Euler discretization. The reference baseline is `f7b6f2b`.
-SLAU2 is opt-in in the transient scientific pilots. The file-based case
-catalogue and existing continuation identities are unchanged.
+This document records the initial local and transient qualification.
+The later [user integration](AxisymmetricEulerSlau2Integration.md) lists
+the file-based selections and continuation contracts.
 
 ## Formulation
 
@@ -145,11 +146,10 @@ and reduced-step retry remain relevant even with admissible traces.
   The spatial operator adds point or face context to representation
   failures and the transient solver can reject and retry a trial
   assembly. The pre-existing kernels use their established paths.
-- The C++ steady entry point rejects SLAU2 for this transient
-  qualification. The file continuation adapter rejects an SLAU2
-  discretization before publishing or matching a checkpoint. Prior
-  v1 and v2 identities keep their numeric values. No new method
-  name is accepted by the user dictionary registry.
+- This qualification used the opt-in transient pilots. The later
+  [stationary study](AxisymmetricEulerSteadySlau2.md) and
+  [user integration](AxisymmetricEulerSlau2Integration.md) define the
+  applicable steady and exact-continuation scope.
 - `EulerFluxTests.cpp` adds SLAU2 to existing checks for consistency,
   reversal, rotation, immutable inputs, invalid normals and states,
   and the acoustic bound. It also checks contacts, tangential jumps,

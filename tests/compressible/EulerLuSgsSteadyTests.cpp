@@ -437,19 +437,19 @@ void check_stationary_flux_residual_and_steps(const EulerNumericalFlux method_fl
                                  "The frozen Rusanov direction consumes the physical flux's raw RHS and pseudo-steps");
             }
         }
-        if (method == SteadyMethod::ForwardEuler && method_flux == EulerNumericalFlux::Hlle)
+        if (method == SteadyMethod::ForwardEuler)
         {
             AxisymmetricEulerSteadySolver native{mesh, field, gas, bc, options};
             require(native.observe() == initial && native.iterate() == advanced &&
                         std::ranges::equal(native.local_steps(), solver.local_steps()),
-                    "Native HLLE reproduces the pilot observation and update");
+                    "The native solver reproduces the pilot observation and update");
             const auto &a{native.state()};
             const auto &b{solver.state()};
             require(std::ranges::equal(a.density(), b.density()) &&
                         std::ranges::equal(a.momentum_x(), b.momentum_x()) &&
                         std::ranges::equal(a.momentum_r(), b.momentum_r()) &&
                         std::ranges::equal(a.total_energy_density(), b.total_energy_density()),
-                    "Native and pilot HLLE use the same conservative update");
+                    "Native and pilot use the same conservative update");
         }
         cfd::test::require_throws<std::logic_error>([&] { (void)solver.restart_state(); },
                                                     "An experimental steady combination must refuse continuation");
@@ -467,10 +467,6 @@ void check_stationary_flux_residual_and_steps(const EulerNumericalFlux method_fl
     cfd::test::require_throws<std::invalid_argument>(
         [&] { (void)AxisymmetricEulerSteadySolver{mesh, field, gas, bc, unsupported}; },
         "Native solver cannot use these fluxes with Scalar LU-SGS");
-    if (method_flux == EulerNumericalFlux::Slau2)
-        cfd::test::require_throws<std::invalid_argument>(
-            [&] { (void)AxisymmetricEulerSteadySolver{mesh, field, gas, bc, options}; },
-            "Native ForwardEulerLocal must also keep SLAU2 verification-only");
 
     SteadyDirection implicit{transient.geometry(), bc, gas, SteadyMethod::Scalar, false};
     const ConservativeField zero{field.size(), {0, 0, 0, 0}};
@@ -514,13 +510,10 @@ void check_stationary_flux_transaction(const EulerNumericalFlux flux, const Eule
     require(failed.absolute_residual == accepted_before.absolute_residual &&
                 failed.integrals == accepted_before.integrals && failed.positivity == accepted_before.positivity,
             "Trial flux failure preserves the accepted residual, ledger and positivity counters");
-    if (flux == EulerNumericalFlux::Hlle)
-    {
-        AxisymmetricEulerSteadySolver native{mesh, rest, gas, bc, options, {}, source};
-        require(native.iterate() == failed, "Native and pilot HLLE classify the same terminal failure");
-        AxisymmetricEulerSteadySolver terminal{mesh, native.restart_state(), gas, bc, options, {}, source};
-        require(terminal.iterate() == failed, "A restored HLLE model failure stays terminal");
-    }
+    AxisymmetricEulerSteadySolver native{mesh, rest, gas, bc, options, {}, source};
+    require(native.iterate() == failed, "Native and pilot classify the same terminal failure");
+    AxisymmetricEulerSteadySolver terminal{mesh, native.restart_state(), gas, bc, options, {}, source};
+    require(terminal.iterate() == failed, "A restored interior flux model failure stays terminal");
     options.maximum_step_attempts = 8;
     SteadyExperiment retry{mesh, rest, gas, bc, options, source, SteadyMethod::ForwardEuler};
     auto &retried{retry.solver()};

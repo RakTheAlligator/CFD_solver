@@ -122,6 +122,13 @@ HLLE with Scalar LU-SGS or IRS. The optional
 fallback locations for either transient HLLC rescue policy when writing
 checkpoints. See the [HLLE case examples and exact-continuation rules](AxisymmetricEulerHlleIntegration.md).
 
+`SLAU2` is an experimental primary flux with transient `ForwardEuler`
+and `SSP-RK2`, and with steady `ForwardEulerLocal` and residual smoothing
+`None`. Its fallback policy is `Reject`, by default or explicitly.
+The catalogue, resolved reports and run metadata identify this scope.
+SLAU2 with Scalar LU-SGS and the alternative low-Mach wall treatments
+remain scientific pilot combinations. See the [SLAU2 examples, continuation and scientific limits](AxisymmetricEulerSlau2Integration.md).
+
 Constant reconstruction disables
 limiting and contraction controls. The `None` limiter disables R3-only
 parameters, including `Face`, `WLS` and `Vertex` bounds. The C++ defaults

@@ -21,10 +21,10 @@ struct EulerFlux
 
 enum class EulerNumericalFlux : std::uint8_t
 {
-    Rusanov,
-    Hllc,
-    Hlle,
-    Slau2
+    Rusanov = 0,
+    Hllc = 1,
+    Hlle = 2,
+    Slau2 = 3
 };
 
 enum class EulerHllcFallback : std::uint8_t

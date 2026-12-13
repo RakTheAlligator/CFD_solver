@@ -479,6 +479,10 @@ where the numerical contracts are established.
 
 ## 7. Reproduction and validation
 
+The [later user integration](AxisymmetricEulerSlau2Integration.md)
+exposes the interior flux with the historical closures. The projected
+and trace-pressure wall laws remain verification controls.
+
 Use the repository-pinned tools with `BUILD_TESTING=ON` and
 `BUILD_VERIFICATION=ON` in a fresh build directory. Select
 the optional targets `cfd_euler_low_mach_boundaries` and

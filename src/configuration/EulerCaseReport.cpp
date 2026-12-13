@@ -118,6 +118,9 @@ constexpr std::string_view steady_hllc_qualification{
 
 std::string_view flux_qualification(const std::span<const Parameter> parameters)
 {
+    if (selected(parameters, "convection/flux", "SLAU2"))
+        return "SLAU2 is experimental with policy Reject. Steady runs require ForwardEulerLocal and no IRS. "
+               "See docs/AxisymmetricEulerSlau2Integration.md for the qualified cases.";
     if (selected(parameters, "convection/flux", "HLLE"))
         return "HLLE is experimental. In steady runs it requires ForwardEulerLocal and no IRS. "
                "See docs/AxisymmetricEulerHlleIntegration.md for the qualified cases.";

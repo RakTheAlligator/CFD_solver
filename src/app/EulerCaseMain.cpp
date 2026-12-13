@@ -201,19 +201,31 @@ void metadata(const fs::path &run, const EulerCase &c, const Outcome &result,
                         << ",\"failedDirections\":" << scalar_history->failed_directions;
         }
         const auto flux{local ? local->flux : std::get<TransientCaseOptions>(c.settings().solver).solver.flux};
-        const auto *flux_name{flux.method == EulerNumericalFlux::Hlle   ? "HLLE"
-                              : flux.method == EulerNumericalFlux::Hllc ? "HLLC"
-                                                                        : "Rusanov"};
+        const auto resolved_choice = [&](const std::string_view key) -> const std::string & {
+            const auto parameters{c.parameters()};
+            const auto parameter{std::ranges::find(parameters, key, &Parameter::key)};
+            if (parameter == parameters.end())
+                throw std::logic_error("Missing resolved Euler option: " + std::string{key});
+            return std::get<std::string>(parameter->value);
+        };
         out << ",\"flux\":";
-        write_json_string(out, flux_name);
+        write_json_string(out, resolved_choice("convection/flux"));
         out << ",\"fluxQualification\":";
         write_json_string(out, flux.method == EulerNumericalFlux::Rusanov ? "Reference" : "Experimental");
+        if (flux.method == EulerNumericalFlux::Slau2)
+        {
+            out << ",\"fluxFallbackPolicy\":";
+            write_json_string(out, resolved_choice("convection/fallback"));
+            if (steady != nullptr && steady->diagnostics().failure != EulerLocalSteadyFailure::None)
+            {
+                out << ",\"failureKind\":";
+                write_json_string(out, to_string(steady->diagnostics().failure));
+            }
+        }
         if (flux.method == EulerNumericalFlux::Hllc)
         {
             out << ",\"hllcFallbackPolicy\":";
-            write_json_string(out, flux.fallback == EulerHllcFallback::Hlle      ? "HLLE"
-                                   : flux.fallback == EulerHllcFallback::Rusanov ? "Rusanov"
-                                                                                 : "Reject");
+            write_json_string(out, resolved_choice("convection/fallback"));
             if (flux.fallback == EulerHllcFallback::Hlle)
                 out << ",\"hllcFallbackQualification\":\"Experimental\"";
             if (steady != nullptr)

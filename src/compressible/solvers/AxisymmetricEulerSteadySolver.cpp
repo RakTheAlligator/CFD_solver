@@ -60,8 +60,8 @@ detail::EulerSpatialMode steady_spatial_mode(const EulerLocalSteadyOptions &opti
 {
     if (options.flux.method == EulerNumericalFlux::Slau2)
     {
-        if (!verification)
-            throw std::invalid_argument("Local steady SLAU2 is available only in verification pilots.");
+        if (!verification && options.method != EulerLocalSteadyMethod::ForwardEulerLocal)
+            throw std::invalid_argument("Local steady SLAU2 requires ForwardEulerLocal; ScalarLUSGS requires Rusanov.");
         if (options.residual_smoothing.method != EulerResidualSmoothing::None)
             throw std::invalid_argument("Local steady SLAU2 requires residual smoothing None.");
     }
@@ -191,6 +191,7 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     const auto &smoothing{options_.residual_smoothing};
     const bool hllc{options_.flux.method == EulerNumericalFlux::Hllc};
     const bool hlle{options_.flux.method == EulerNumericalFlux::Hlle};
+    const bool slau2{options_.flux.method == EulerNumericalFlux::Slau2};
     const bool scalar{options_.method == EulerLocalSteadyMethod::ScalarLUSGS};
     if (hllc)
     {
@@ -207,7 +208,7 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     if (scalar)
         scalar_lusgs_ = std::make_unique<detail::EulerScalarLuSgs>(geometry(), spatial_.boundaries(), gas,
                                                                    options_.collect_timings);
-    if (scalar || experimental_direction_ || hllc || hlle)
+    if (scalar || experimental_direction_ || hllc || hlle || slau2)
     {
         if (scalar || (experimental_direction_ && *experimental_direction_))
             implicit_increment_.resize(mesh.cell_count());
@@ -216,7 +217,7 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     if (smoothing.method == EulerResidualSmoothing::ImplicitJacobi && smoothing.coefficient != 0.0)
         smoothing_.emplace(mesh, geometry().cell_volumes(), smoothing);
     if (options_.spatial_mode == detail::EulerSpatialMode::Constant && !experimental_direction_ && !scalar_lusgs_ &&
-        !hllc && !hlle)
+        !hllc && !hlle && !slau2)
     {
         for (Index face = 0; face < mesh.face_count(); ++face)
             if (mesh.face_adjacencies()[face].is_boundary() && spatial_.face_areas()[face] > 0.0)
@@ -284,8 +285,7 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
 
 EulerLocalSteadyRestartState AxisymmetricEulerSteadySolver::restart_state() const
 {
-    if (experimental_direction_ || options_.flux.method == EulerNumericalFlux::Slau2 ||
-        options_.flux.fallback == EulerHllcFallback::Hlle ||
+    if (experimental_direction_ || options_.flux.fallback == EulerHllcFallback::Hlle ||
         (scalar_lusgs_ && options_.flux.method != EulerNumericalFlux::Rusanov))
         throw std::logic_error("Experimental steady updates do not support exact continuation.");
     return {ConservativeField{state()},
@@ -324,7 +324,8 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     const bool valid_failure{
         d.failure <= EulerLocalSteadyFailure::Arithmetic ||
         (result_.hllc && d.failure == EulerLocalSteadyFailure::HllcModel) ||
-        (options_.flux.method == EulerNumericalFlux::Hlle && d.failure == EulerLocalSteadyFailure::HlleModel)};
+        (options_.flux.method == EulerNumericalFlux::Hlle && d.failure == EulerLocalSteadyFailure::HlleModel) ||
+        (options_.flux.method == EulerNumericalFlux::Slau2 && d.failure == EulerLocalSteadyFailure::Slau2Model)};
     if (d.status > EulerLocalSteadyStatus::NumericalFailure || !valid_failure ||
         d.iteration > options_.maximum_iterations || d.observation_iteration > d.iteration ||
         d.rejected_attempts > options_.maximum_rejected_attempts || d.minimum_density != result_.minimum_density ||

@@ -7,18 +7,18 @@ tube and the two smooth regimes of NASA CDV with Constant reconstruction.
 AxisParity on the NASA nozzle, reconstructed Mach 6 and the SLAU2/Scalar
 LU-SGS combination remain pilot options. Scalar LU-SGS has useful
 case-specific results, including the forced tube and Constant CDV.
-The software changes in this study expose SLAU2 through the scientific
-pilots. The user catalogue and continuation format retain their previous
-contracts.
+This report records the pilot-only state used for the measurements.
+The [user integration](AxisymmetricEulerSlau2Integration.md) subsequently
+exposes the explicit steady combination with its own continuation identity.
 
 ## Solver contracts and experimental selection
 
 The pilots for manufactured solutions, CDV and the normal shock share
 the existing `SteadyExperiment` entry point. The verification authorization
 opens SLAU2 with ForwardEulerLocal or the existing Scalar LU-SGS direction.
-The public stationary constructor continues to refuse SLAU2. IRS, block
-LU-SGS and HLLC fallback are excluded from this selection. The solver
-refuses to create a continuation state for SLAU2. The CDV import of
+At this study's baseline the public stationary constructor and exact
+continuation excluded SLAU2. IRS, block LU-SGS and HLLC fallback were
+outside the pilot selection. The CDV import of
 archived CSV means is an initialization that checks cell IDs, centers
 and revolved volumes, then starts a fresh monitor. The historical
 quasi-1D cold start is also available.
