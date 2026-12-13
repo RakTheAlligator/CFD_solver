@@ -312,6 +312,12 @@ if(BUILD_VERIFICATION)
     cfd_add_verification(cfd_axisymmetric_euler_all_mach verification/compressible/AxisymmetricEulerAllMach.cpp)
     target_link_libraries(cfd_axisymmetric_euler_all_mach PRIVATE cfd_compressible)
 
+    cfd_add_verification(cfd_euler_low_mach_boundaries verification/compressible/EulerLowMachBoundaryStudy.cpp)
+    target_link_libraries(cfd_euler_low_mach_boundaries PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_low_mach_wall_dynamics verification/compressible/EulerLowMachWallDynamics.cpp)
+    target_link_libraries(cfd_euler_low_mach_wall_dynamics PRIVATE cfd_compressible)
+
     cfd_add_verification(cfd_axisymmetric_euler_radial_flux verification/compressible/AxisymmetricEulerRadialFlux.cpp)
     target_link_libraries(cfd_axisymmetric_euler_radial_flux PRIVATE cfd_compressible)
 
@@ -541,6 +547,10 @@ if(BUILD_TESTING)
         set_tests_properties(euler_slau2_reference PROPERTIES LABELS "python;verification")
         add_test(NAME axisymmetric_euler_all_mach_frozen COMMAND cfd_axisymmetric_euler_all_mach mms .03 4)
         set_tests_properties(axisymmetric_euler_all_mach_frozen PROPERTIES LABELS "verification")
+        add_test(NAME euler_low_mach_boundary_budget COMMAND cfd_euler_low_mach_boundaries closed .01 4 quad)
+        set_tests_properties(euler_low_mach_boundary_budget PROPERTIES LABELS "verification")
+        add_test(NAME euler_low_mach_wall_contract COMMAND cfd_euler_low_mach_wall_dynamics local)
+        set_tests_properties(euler_low_mach_wall_contract PROPERTIES LABELS "verification")
     endif()
 
     cfd_add_test(cfd_euler_slip_wall_flux_tests euler_slip_wall_flux tests/compressible/EulerSlipWallFluxTests.cpp)
