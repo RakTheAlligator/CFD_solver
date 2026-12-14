@@ -143,7 +143,7 @@ each interface. File-based case and checkpoint interfaces are unchanged.
 | Directory under `cfd/compressible/` | Ownership and responsibility | Dependencies and scope |
 |---|---|---|
 | `state` | `ConservativeField` owns the four arrays. `CaloricallyPerfectGas` evaluates one state and owns only gas parameters. The internal-energy calculation stays next to the EOS implementation. | Field storage and scalar arithmetic. Euler, with no axisymmetric dependency. |
-| `fluxes` | Local physical flux, Rusanov, HLLC, HLLE, selected policy and result. Kernel-local side and Roe computations are shared in `src/compressible/fluxes/detail`. | States, EOS and a normal. Euler, with no mesh dependency. |
+| `fluxes` | Local physical flux, Rusanov, HLLC, HLLE, SLAU2, AUSM+-up, selected policy and result. Kernel-local side and Roe computations are shared in `src/compressible/fluxes/detail`. | States, EOS and a normal. Euler, with no mesh dependency. |
 | `boundary` | Typed prescribed data and independent wall, characteristic and Farfield closures. Boundary data are owned by the spatial operator. | State, physical-flux infrastructure, boundary IDs and normal. The spatial operator enforces axis geometry. |
 | `reconstruction` | WLS reconstruction owns geometry-derived coefficients and stencils. Caller owns the field-dependent coefficients. Geometry-only flux/source points live here because the fit, limiter, contraction and assembly use the same locations. | Axisymmetric metrics, moment geometry, connectivity and conservative means. |
 | `limiters` | The compressible limiter owns compact bound stencils and regularization scales, and selects a scalar coefficient function. | Axisymmetric fit, quadrature and field. Generic scalar rule lives in `cfd/numerics/limiters`. |
@@ -243,6 +243,24 @@ in the implemented discretization. A general nonlinear stability or
 positivity guarantee for the fully discrete axisymmetric scheme
 requires additional hypotheses. [HLLE verification](EulerHlle.md)
 · [HLLC verification](EulerHllc.md)
+
+SLAU2 splits pressure and convected transport and returns an acoustic
+envelope with the same interface. It uses `Reject` on a model failure.
+The user registry allows it for physical ForwardEuler and SSP-RK2, and
+for stationary ForwardEulerLocal with smoothing `None`. Scalar LU-SGS
+uses the SLAU2 residual only in its scientific comparisons.
+[SLAU2 integration and limits](AxisymmetricEulerSlau2Integration.md)
+
+The experimental AUSM+-up binding owns a validated numerical context.
+The registry requires a reference Mach for transient ForwardEuler,
+SSP-RK2 and steady ForwardEulerLocal with smoothing `None`, using
+Constant or AxisParity. The two
+diffusion coefficients use Liou's reference values in file-based cases.
+The version 2 continuation identity records the formulation tag and
+the entire flux context. Scalar LU-SGS with the AUSM+-up residual
+remains available to stationary verification pilots.
+[AUSM+-up integration](AxisymmetricEulerAusmPlusUpIntegration.md) ·
+[Stationary qualification](AxisymmetricEulerSteadyAusmPlusUp.md)
 
 With full revolution, $dV=2\pi r\,dx\,dr$ and
 $dS=2\pi r\,ds$ on a meridional edge. The raw cell residual is the
@@ -366,7 +384,7 @@ termination or decides whether to persist a candidate.
 
 | Family | Current and near-term mechanism | When a different boundary may be useful |
 |---|---|---|
-| Local fluxes | Typed options bind a plain function pointer once. Free functions share the state evaluation and normal conventions. | A stateful flux would justify a functor or separately owned parameters. A hierarchy or `variant` dispatch per face has no demonstrated benefit here. |
+| Local fluxes | Typed options bind one callable and own the prepared AUSM+-up context by value. Historical callables ignore the context. The kernels share state evaluation and normal conventions. | A new parametrized method needs its own validated type and continuation identity. An independently mutable model would require explicit ownership and lifetime contracts. |
 | Reconstruction | Ordinary owning fit plus borrowed input/output work spans and method-specific basis. | A separate representation for higher polynomials can expose only the point and derivative services it implements. Splitting the coefficient type today would change interfaces broadly. |
 | Limitation and positivity | A scalar coefficient function for R3 and independent explicit selection of bounds and contraction. | Move a bound policy out once it has independent data and consumers. A callable or template is appropriate when shared by a real algorithm. |
 | Physical and steady solver | Typed integrator, ordinary composed operators and conditional `optional` workspaces. The app uses a `variant` for the two regime configurations. | Extract reusable step machinery when another method needs meaningful sharing. Keep stage-specific allocations and the transactional owner explicit. |
@@ -430,9 +448,8 @@ transfer semantics. The existing scalar `CellFieldTransfer` is a
 center-based initial guess without an integral-conservation guarantee.
 It is not a conservative Euler remapping. [Checkpoint contract](EulerContinuationCheckpoint.md)
 
-SLAU2 and AUSM+-up can enter through the local flux family. Shared
-mass/pressure splitting is justified when both implementations have
-a proven common formula. BoundaryAware and further limiters are
+SLAU2 and AUSM+-up use the local flux family. They share state and normal
+conventions and each evaluates its own mass and pressure splitting. BoundaryAware and further limiters are
 future choices to qualify, not current options. Named combinations,
 multi-phase control and Grid Sequencing belong above the solvers,
 with conservative transfer separated from the checkpoint adapter.

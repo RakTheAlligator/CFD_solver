@@ -13,10 +13,10 @@ visualization interfaces. They neither carry the convergence state nor serve
 as input to checkpoint readers.
 
 The version 2 overloads of `write_euler_checkpoint` support the existing
-constant and reconstructed modes. The transient solver also supports its
-existing forward Euler and SSP-RK2 methods and its Rusanov and HLLC flux
-options. Local pseudo-time supports Rusanov and, with `ForwardEulerLocal`
-and smoothing `None`, experimental HLLC. Write between solver calls and
+constant and reconstructed modes. The transient solver supports
+ForwardEuler and SSP-RK2 with Rusanov, HLLC, HLLE, SLAU2 and AUSM+-up. Local
+pseudo-time supports Rusanov and, with `ForwardEulerLocal` and smoothing
+`None`, the experimental HLLC, HLLE, SLAU2 and AUSM+-up fluxes. Write between solver calls and
 pass the same configuration and additional cell sources that produced the
 snapshot.
 
@@ -96,6 +96,37 @@ to its historical configuration. The stationary HLLE/Scalar LU-SGS
 and stationary HLLC/HLLE rescue experiments do not support exact
 continuation. `InitializeFrom` intentionally reads only the stored
 means with the same mesh, EOS and boundary identity.
+
+SLAU2 appends primary flux identity `3` with policy `Reject` (`0`),
+using the same `TRANSIENT` or `LOCAL_STEADY` v2 record layout.
+It carries the accepted fields, applicable residual and balance data,
+positivity and rejection counts, and the steady monitor and local
+steps. A terminal local SLAU2 model failure uses `SLAU2_MODEL` in
+the existing failure field. The reader matches the complete numerical
+identity before restoring state. It rebuilds derived assemblies
+from the accepted means when needed, with the original monitor cadence.
+Readers predating SLAU2 refuse exact continuation of its identity.
+`InitializeFrom` is available in both directions with matching physical
+identity. SLAU2 with Scalar LU-SGS remains a verification combination
+and refuses exact continuation. [SLAU2 integration](AxisymmetricEulerSlau2Integration.md)
+
+AUSM+-up uses primary flux identity `4` and policy `Reject` (`0`).
+The length-delimited numerical block includes a dedicated line after
+the discretization record. It contains `AUSMPlusUp-Liou-1` followed
+by the round-trip values of reference Mach, Kp and Ku. The tag
+identifies the fixed formula and acoustic choice. The whole block
+is checked against the receiving configuration before accepting the
+trajectory. Equivalent input spellings yield the same identity.
+Distinct numerical parameter values require `InitializeFrom` even
+when the cutoff saturates in the current flow. The format version,
+solver kinds, physical block and accepted-state layouts support this
+extension. Stationary model failure adds `AUSM_PLUS_UP_MODEL` to the
+existing failure field. Readers predating AUSM+-up reject exact restart
+at their configuration or numerical-identity check. Their v2
+initialization reader can import the accepted means on a matching
+physical model because it reads the field after skipping the
+length-delimited numerical block. See the
+[AUSM+-up integration](AxisymmetricEulerAusmPlusUpIntegration.md).
 
 For Scalar LU-SGS, exact continuation also retains the lifetime assembly
 attempt and failed-direction counts, and records whether the accepted raw

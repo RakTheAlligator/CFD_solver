@@ -161,6 +161,8 @@ add_library(
     src/compressible/pseudo_time/EulerScalarLuSgs.cpp
     src/compressible/fluxes/EulerHllcFlux.cpp
     src/compressible/fluxes/EulerHlleFlux.cpp
+    src/compressible/fluxes/EulerSlau2Flux.cpp
+    src/compressible/fluxes/EulerAusmPlusUpFlux.cpp
     src/compressible/reconstruction/AxisymmetricEulerQuadrature.cpp
     src/compressible/reconstruction/AxisymmetricEulerReconstruction.cpp
     src/compressible/limiters/AxisymmetricEulerLimiter.cpp
@@ -304,6 +306,18 @@ if(BUILD_VERIFICATION)
 
     cfd_add_verification(cfd_axisymmetric_euler_discontinuities verification/compressible/AxisymmetricEulerDiscontinuities.cpp)
     target_link_libraries(cfd_axisymmetric_euler_discontinuities PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_all_mach_flux_probe verification/compressible/EulerAllMachFluxProbe.cpp)
+    target_link_libraries(cfd_euler_all_mach_flux_probe PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_axisymmetric_euler_all_mach verification/compressible/AxisymmetricEulerAllMach.cpp)
+    target_link_libraries(cfd_axisymmetric_euler_all_mach PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_low_mach_boundaries verification/compressible/EulerLowMachBoundaryStudy.cpp)
+    target_link_libraries(cfd_euler_low_mach_boundaries PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_low_mach_wall_dynamics verification/compressible/EulerLowMachWallDynamics.cpp)
+    target_link_libraries(cfd_euler_low_mach_wall_dynamics PRIVATE cfd_compressible)
 
     cfd_add_verification(cfd_axisymmetric_euler_radial_flux verification/compressible/AxisymmetricEulerRadialFlux.cpp)
     target_link_libraries(cfd_axisymmetric_euler_radial_flux PRIVATE cfd_compressible)
@@ -471,10 +485,12 @@ if(BUILD_TESTING)
     add_executable(cfd_euler_case_reference tests/app/EulerCaseReference.cpp)
     target_link_libraries(cfd_euler_case_reference PRIVATE cfd_euler_configuration)
     cfd_enable_warnings(cfd_euler_case_reference)
-    add_test(NAME euler_case_workflow COMMAND "${Python3_EXECUTABLE}" -B
-        "${PROJECT_SOURCE_DIR}/tests/app/EulerCaseWorkflowTests.py"
-        $<TARGET_FILE:cfd_euler_case> $<TARGET_FILE:cfd_euler_case_reference> "${PROJECT_SOURCE_DIR}")
-    set_tests_properties(euler_case_workflow PROPERTIES TIMEOUT 25 LABELS "io;integration")
+    foreach(suite IN ITEMS core hlle slau2 ausm_plus_up)
+        add_test(NAME euler_case_workflow_${suite} COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/app/EulerCaseWorkflowTests.py"
+            $<TARGET_FILE:cfd_euler_case> $<TARGET_FILE:cfd_euler_case_reference> "${PROJECT_SOURCE_DIR}" "${suite}")
+        set_tests_properties(euler_case_workflow_${suite} PROPERTIES TIMEOUT 25 LABELS "io;integration")
+    endforeach()
 
     cfd_add_test(
         cfd_incompressible_case_initialization_tests
@@ -526,6 +542,24 @@ if(BUILD_TESTING)
         tests/compressible/EulerFluxTests.cpp
     )
     target_link_libraries(cfd_euler_flux_tests PRIVATE cfd_compressible)
+
+    if(BUILD_VERIFICATION)
+        add_test(NAME euler_slau2_reference
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/verification/compressible/verify_euler_slau2.py"
+                    $<TARGET_FILE:cfd_euler_all_mach_flux_probe>)
+        set_tests_properties(euler_slau2_reference PROPERTIES LABELS "python;verification")
+        add_test(NAME euler_ausm_plus_up_reference
+            COMMAND "${Python3_EXECUTABLE}" -B
+                    "${PROJECT_SOURCE_DIR}/verification/compressible/verify_euler_ausm_plus_up.py"
+                    $<TARGET_FILE:cfd_euler_all_mach_flux_probe>)
+        set_tests_properties(euler_ausm_plus_up_reference PROPERTIES TIMEOUT 15 LABELS "python;verification")
+        add_test(NAME axisymmetric_euler_all_mach_frozen COMMAND cfd_axisymmetric_euler_all_mach mms .03 4)
+        set_tests_properties(axisymmetric_euler_all_mach_frozen PROPERTIES LABELS "verification")
+        add_test(NAME euler_low_mach_boundary_budget COMMAND cfd_euler_low_mach_boundaries closed .01 4 quad)
+        set_tests_properties(euler_low_mach_boundary_budget PROPERTIES LABELS "verification")
+        add_test(NAME euler_low_mach_wall_contract COMMAND cfd_euler_low_mach_wall_dynamics local)
+        set_tests_properties(euler_low_mach_wall_contract PROPERTIES LABELS "verification")
+    endif()
 
     cfd_add_test(cfd_euler_slip_wall_flux_tests euler_slip_wall_flux tests/compressible/EulerSlipWallFluxTests.cpp)
     target_link_libraries(cfd_euler_slip_wall_flux_tests PRIVATE cfd_compressible)

@@ -176,10 +176,14 @@ void report_field(const Mesh &mesh, const ConservativeField &state, const EulerB
     if (parity)
     {
         fit.emplace(geometry, EulerAxisReconstruction::PolynomialParity);
-        const AxisymmetricEulerLimiter limiter{geometry, *fit, rule, options.limiter};
         fit->compute_gradients(state, gradients);
-        limiter.apply(state, gradients);
-        if (AxisymmetricEulerPositivity::apply(mesh, *fit, rule, state, gradients) != op.assembly().positivity())
+        if (options.limiter.method != ReconstructionLimiter::None)
+        {
+            const AxisymmetricEulerLimiter limiter{geometry, *fit, rule, options.limiter};
+            limiter.apply(state, gradients);
+        }
+        if (options.positivity == EulerPositivity::ConservativeContraction &&
+            AxisymmetricEulerPositivity::apply(mesh, *fit, rule, state, gradients) != op.assembly().positivity())
             throw std::runtime_error("CDV diagnostic failed to reproduce the traced contraction.");
     }
     const auto value_at = [&](const Index cell, const Point2 p) {
@@ -206,7 +210,39 @@ void report_field(const Mesh &mesh, const ConservativeField &state, const EulerB
     std::cout << "outlet," << outlet_points << ',' << supersonic_points << ',' << min_mach << ',' << max_mach << '\n';
     report_fluxes(mesh, geometry, trace, op.assembly(), nx);
     if (report_entropy)
+    {
         report_internal_entropy(mesh, geometry, state, gas, trace);
+        // Compare with the centered physical flux evaluated on the same limited traces.
+        // This reference isolates a numerical flux difference, including upwind transport.
+        std::array<long double, 4> interior_flux_difference{};
+        for (Index face = 0; face < mesh.face_count(); ++face)
+        {
+            const auto adj{mesh.face_adjacencies()[face]};
+            if (adj.is_boundary())
+                continue;
+            const auto area_vector{mesh.face_area_vectors()[face]};
+            const double length{mesh.face_lengths()[face]};
+            const Vector2 normal{area_vector.x / length, area_vector.y / length};
+            std::array<long double, 4> centered{};
+            for (const auto &[point, weight] : rule.face_points(face))
+                for (const auto cell : {adj.owner, adj.neighbor})
+                {
+                    const auto f{compute_physical_euler_flux(value_at(cell, point), normal, gas)};
+                    const long double half_weight{.5L * weight};
+                    centered[0] += half_weight * f.mass;
+                    centered[1] += half_weight * f.momentum_x;
+                    centered[2] += half_weight * f.momentum_r;
+                    centered[3] += half_weight * f.energy;
+                }
+            const auto f{trace.face_fluxes()[face]};
+            const std::array integrated{f.mass, f.momentum_x, f.momentum_r, f.energy};
+            for (Index k = 0; k < integrated.size(); ++k)
+                interior_flux_difference.at(k) += std::abs(integrated.at(k) - centered.at(k));
+        }
+        std::cout << "interior_flux_difference_l1";
+        emit(interior_flux_difference);
+        std::cout << '\n';
+    }
 
     Index skipped{};
     const auto point_sample = [&](const Index cell, const Point2 p) {

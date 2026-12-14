@@ -615,7 +615,7 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
         {
             const auto &e{(*error_norms)[n]}, &d{(*difference_norms)[n]};
             std::cout << "time_ratio," << nx << ',' << regions[i] << ',' << equations[n];
-            for (const auto [delta, error] :
+            for (const auto &[delta, error] :
                  {std::pair{d.l1, e.l1}, std::pair{d.rms, e.rms}, std::pair{d.linf, e.linf}})
             {
                 std::cout << ',';
@@ -729,6 +729,8 @@ void report_steady_mms(const Mesh &mesh, const AxisymmetricEulerSteadySolver &so
     RegionErrors errors;
     std::array<double, 4> magnitude{};
     std::array<Index, 4> peaks{};
+    std::array<long double, 3> primitive_l1{};
+    long double volume{};
     for (Index cell = 0; cell < mesh.cell_count(); ++cell)
     {
         const auto actual{solver.state().state(cell)};
@@ -736,6 +738,12 @@ void report_steady_mms(const Mesh &mesh, const AxisymmetricEulerSteadySolver &so
         const auto error{difference(actual, exact)};
         const auto point{mesh.cell_centers()[cell]};
         errors.add(masks[cell], ref.volumes[cell], error);
+        const auto q{gas.evaluate(actual).primitive}, reference{gas.evaluate(exact).primitive};
+        const long double weight{ref.volumes[cell]};
+        primitive_l1[0] += weight * std::abs(q.velocity_x - reference.velocity_x);
+        primitive_l1[1] += weight * std::abs(q.velocity_r - reference.velocity_r);
+        primitive_l1[2] += weight * std::abs(q.pressure - reference.pressure);
+        volume += weight;
         std::cout << "steady_cell," << cell << ',' << point.x << ',' << point.y << ',' << ref.volumes[cell];
         for (const auto value : components(actual))
             std::cout << ',' << value;
@@ -751,6 +759,8 @@ void report_steady_mms(const Mesh &mesh, const AxisymmetricEulerSteadySolver &so
             }
     }
     (void)errors.report("steady_error", nx);
+    std::cout << "steady_primitive_l1," << primitive_l1[0] / volume << ',' << primitive_l1[1] / volume << ','
+              << primitive_l1[2] / volume << '\n';
     for (Index k = 0; k < peaks.size(); ++k)
     {
         const auto p{mesh.cell_centers()[peaks.at(k)]};
@@ -818,7 +828,8 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
             "[--residual-smoothing none|implicit-jacobi --irs-coefficient EPS --irs-sweeps 2|4] "
             "[--restart FILE | --initialize-from FILE] [--checkpoint NEW_FILE] [--stop-after N] [--timings on|off] "
             "[--steady-method forward-euler|scalar-lusgs|block-lusgs] "
-            "[--flux rusanov|hllc|hlle] [--hllc-fallback reject|rusanov|hlle]");
+            "[--flux rusanov|hllc|hlle|slau2|ausm-plus-up] [--ausm-reference-mach M] "
+            "[--hllc-fallback reject|rusanov|hlle]");
     std::optional<lusgs::SteadyMethod> method;
     std::vector<std::string_view> numerical;
     for (Index i = 0; i < checkpoint.numerical.size(); i += 2)
@@ -836,7 +847,7 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
             numerical.push_back(value);
         }
     }
-    const auto controls{parse_euler_steady_numerics(numerical, true)};
+    const auto controls{parse_euler_steady_numerics(numerical, true, true, true)};
     const bool experimental_flux{controls.spatial.flux.method != EulerNumericalFlux::Rusanov};
     if (experimental_flux && (checkpoint.restart || checkpoint.seed || checkpoint.output))
         throw std::invalid_argument("This steady flux experiment does not read or write checkpoints.");
@@ -1116,7 +1127,7 @@ int main(const int argc, char **argv)
         const auto args{positional_euler_arguments(arguments)};
         if (args.size() >= 2 && std::string_view{args[1]} == "steady")
             return steady_mms(args, parse_checkpoint_arguments(arguments.subspan(args.size())));
-        const auto controls{parse_euler_reconstruction(arguments.subspan(args.size()))};
+        const auto controls{parse_euler_reconstruction(arguments.subspan(args.size()), false, false, true)};
         const auto &limiter{controls.limiter};
         if (args.size() < 2 || args.size() > 7 ||
             (std::string_view{args[1]} != "axis" && std::string_view{args[1]} != "annulus"))
@@ -1126,7 +1137,8 @@ int main(const int argc, char **argv)
                                         "corner-parity|corner-corrected|corner-wide|corner-linear|corner-point|"
                                         "corner-fixed|limiter-frozen]]]]] [--limiter none|nishikawa-r3] "
                                         "[--limiter-bounds face|wls|vertex] [--positivity none|contraction] "
-                                        "[--flux rusanov|hllc] [--hllc-fallback reject|rusanov]");
+                                        "[--flux rusanov|hllc|ausm-plus-up] [--hllc-fallback reject|rusanov] "
+                                        "[--ausm-reference-mach M] [--ausm-kp Kp] [--ausm-ku Ku]");
         const bool axis{std::string_view{args[1]} == "axis"};
         const Index maximum{args.size() >= 3 ? parse_level(args[2]) : levels.back()};
         const std::string_view topology_name{args.size() >= 4 ? args[3] : "quad"};
@@ -1156,6 +1168,8 @@ int main(const int argc, char **argv)
         if (controls.flux.method == EulerNumericalFlux::Hllc && mode != "ssprk2" && mode != "ssprk2-axis" &&
             mode != "corner-history")
             throw std::invalid_argument("HLLC requires an evolving MMS mode; the frozen decomposition is for Rusanov.");
+        if (controls.flux.ausm_plus_up && mode != "ssprk2" && mode != "ssprk2-axis" && mode != "corner-history")
+            throw std::invalid_argument("AUSM+-up requires an evolving reconstructed MMS mode.");
         if (corner && (!axis || minimum < 16 || maximum > 32))
             throw std::invalid_argument("Corner probes require a tube at N=16 or N=32.");
         if (mode == "exact-boundary" && (axis || topology != EulerTubeCells::Quad))
@@ -1177,6 +1191,13 @@ int main(const int argc, char **argv)
         if (controls.flux.method == EulerNumericalFlux::Hllc)
             std::cout << "flux,hllc," << (controls.flux.fallback == EulerHllcFallback::Reject ? "reject" : "rusanov")
                       << '\n';
+        if (controls.flux.ausm_plus_up)
+        {
+            const auto &ausm{*controls.flux.ausm_plus_up};
+            std::cout << "flux,ausm-plus-up,reject\n"
+                      << "ausm-plus-up," << ausm.reference_mach << ',' << ausm.pressure_diffusion << ','
+                      << ausm.velocity_diffusion << '\n';
+        }
         RegionalNorms previous{};
         Index old_nx{};
         for (const Index nx : levels)

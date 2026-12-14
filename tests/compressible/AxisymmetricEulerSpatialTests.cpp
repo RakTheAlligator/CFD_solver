@@ -17,6 +17,7 @@
 #include <numbers>
 #include <ranges>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -194,7 +195,7 @@ void test_axial_pressure_balance()
             // momentum and varying density make pressure rational in x.
             field.set_state(cell, {1 + .8 * x, .15 + .9 * x, 0, 3 + .2 * x});
         }
-        for (const auto flux : {EulerNumericalFlux::Rusanov, EulerNumericalFlux::Hllc})
+        for (const auto flux : {EulerNumericalFlux::Rusanov, EulerNumericalFlux::Hllc, EulerNumericalFlux::Slau2})
             for (const auto mode : {EulerSpatialMode::Linear, EulerSpatialMode::PolynomialParity})
             {
                 AxisymmetricEulerSpatialOperator op{
@@ -228,7 +229,7 @@ void test_uniform_and_boundaries()
             const auto built{build_mesh(tube(topology, axis))};
             const auto &mesh{built.mesh};
             EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
-            for (const auto flux : {EulerNumericalFlux::Rusanov, EulerNumericalFlux::Hllc})
+            for (const auto flux : {EulerNumericalFlux::Rusanov, EulerNumericalFlux::Hllc, EulerNumericalFlux::Slau2})
                 for (const auto mode : modes)
                 {
                     AxisymmetricEulerSpatialOperator op{
@@ -717,6 +718,96 @@ void test_hllc_rejects_an_unusable_rk_stage()
         require_near(static_cast<double>(residual), 0, tolerance, "The accepted retry must close its source budget.");
 }
 
+void test_rejects_unrepresentable_rk_flux(const EulerFluxOptions flux, const std::string_view model)
+{
+    const CaloricallyPerfectGas gas{gamma, 1};
+    const auto built{build_mesh(make_euler_tube(8, 4))};
+    const auto &mesh{built.mesh};
+    const AxisymmetricGeometry geometry{mesh};
+    const auto rest{gas.to_conservative({1e306, 0, 0, 1e304})};
+    const ConservativeField field{mesh.cell_count(), rest};
+    constexpr double dt{.12}, speed{12};
+    std::vector<EulerIntegralQuantities> sources(field.size());
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        const auto [x, r]{mesh.cell_centers()[cell]};
+        if (x > .25 && x < .5 && r < .25)
+        {
+            const double scale{geometry.cell_volumes()[cell] / dt};
+            sources[cell] = {0, scale * rest.density * speed, 0, scale * rest.density * (.5 * speed * speed)};
+        }
+    }
+    AxisymmetricEulerOptions options{
+        .cfl = 1, .maximum_step_attempts = 1, .time_integrator = EulerTimeIntegrator::SspRk2, .flux = flux};
+    AxisymmetricEulerSolver strict{mesh, field, gas, conditions(true), options, sources};
+    auto expected{strict.diagnostics()};
+    expected.rejected_steps = 1;
+    require_throws_with_message<std::runtime_error>([&] { (void)strict.step(dt); }, model,
+                                                    "An unrepresentable trial flux must reject the entire RK step.");
+    require(strict.diagnostics() == expected, "A rejected trial changed accepted diagnostics.");
+    for (Index cell = 0; cell < field.size(); ++cell)
+        require(values(strict.state().state(cell)) == values(rest), "A rejected trial modified the state.");
+    options.maximum_step_attempts = 20;
+    AxisymmetricEulerSolver retry{mesh, field, gas, conditions(true), options, sources};
+    const auto &result{retry.step(dt)};
+    require(result.time > 0 && result.time < dt && result.rejected_steps > 0 && result.accepted_steps == 1,
+            "The same trial must recover with a reduced global step.");
+}
+
+void test_ausm_plus_up_contexts()
+{
+    const CaloricallyPerfectGas gas{gamma, 1};
+    const auto built{build_mesh(make_euler_tube(4, 4))};
+    const auto &mesh{built.mesh};
+    const auto rest{gas.to_conservative({1, 0, 0, 1})};
+    ConservativeField field{mesh.cell_count(), rest};
+    for (Index cell = 0; cell < field.size(); ++cell)
+        if (mesh.cell_centers()[cell].x > .5)
+            field.set_state(cell, gas.to_conservative({1, 0, 0, 1.1}));
+    const auto flux = [](const double ref) {
+        return EulerFluxOptions{EulerNumericalFlux::AusmPlusUp, EulerHllcFallback::Reject, EulerAusmPlusUpOptions{ref}};
+    };
+    const auto options{flux(.1)};
+    AxisymmetricEulerSpatialOperator a{mesh,
+                                       gas,
+                                       conditions(true),
+                                       EulerSpatialMode::Constant,
+                                       EulerStencilExtent::Automatic,
+                                       {},
+                                       EulerPositivity::None,
+                                       options};
+    AxisymmetricEulerSpatialOperator b{mesh,
+                                       gas,
+                                       conditions(true),
+                                       EulerSpatialMode::Constant,
+                                       EulerStencilExtent::Automatic,
+                                       {},
+                                       EulerPositivity::None,
+                                       flux(.5)};
+    EulerSpatialAssemblyTrace trace_a{mesh.face_count(), mesh.cell_count()},
+        trace_b{mesh.face_count(), mesh.cell_count()};
+    a.assemble_traced(field, trace_a);
+    const auto first_face_fluxes{std::vector(trace_a.face_fluxes().begin(), trace_a.face_fluxes().end())};
+    const auto first_residual{ConservativeField{a.residual()}};
+    check_balance(a, trace_a);
+    b.assemble_traced(field, trace_b);
+    check_balance(b, trace_b);
+    require(!std::ranges::equal(first_face_fluxes, trace_b.face_fluxes()), "Reference Mach must affect the solution.");
+    a.assemble_traced(field, trace_a);
+    require(std::ranges::equal(first_face_fluxes, trace_a.face_fluxes()), "Operators must own independent contexts.");
+    for (Index cell = 0; cell < field.size(); ++cell)
+        require(values(a.residual().state(cell)) == values(first_residual.state(cell)),
+                "Residuals must be repeatable.");
+
+    AxisymmetricEulerSolver solver{mesh, field, gas, conditions(true), {.flux = options}};
+    const auto checkpoint{solver.restart_state()};
+    require(checkpoint.flux == options, "AUSM+-up snapshot retains the complete bound flux identity.");
+    AxisymmetricEulerSolver resumed{mesh, checkpoint, gas, conditions(true), {.flux = options}};
+    const auto &done{solver.step(.001)};
+    require(done.accepted_steps == 1, "The same parameterized flux must support Forward Euler.");
+    require(done == resumed.step(.001), "Resuming with the same AUSM+-up context reproduces the step.");
+}
+
 } // namespace
 
 int main()
@@ -739,7 +830,16 @@ int main()
     })};
     const int fallback{run_test("HLLC accepted-stage fallback on shared faces", test_hllc_fallback_on_shared_faces)};
     const int rejected{run_test("HLLC rejects and retries an SSP-RK2 trial", test_hllc_rejects_an_unusable_rk_stage)};
+    const int slau2_rejected{run_test("SLAU2 rejects and retries an SSP-RK2 trial", [] {
+        test_rejects_unrepresentable_rk_flux({EulerNumericalFlux::Slau2}, "SLAU2:");
+    })};
+    const int ausm_rejected{run_test("AUSM+-up rejects and retries an SSP-RK2 trial", [] {
+        test_rejects_unrepresentable_rk_flux(
+            {EulerNumericalFlux::AusmPlusUp, EulerHllcFallback::Reject, EulerAusmPlusUpOptions{1}}, "AUSM+-up:");
+    })};
+    const int ausm_contexts{
+        run_test("AUSM+-up bound contexts, face balance and transient contract", test_ausm_plus_up_contexts)};
     return cfd::test::finish_tests(quadrature + axial_balance + uniform + affine + axis + convergence + parity + wide +
-                                       corner + fallback + rejected,
+                                       corner + fallback + rejected + slau2_rejected + ausm_rejected + ausm_contexts,
                                    "Axisymmetric Euler spatial operator");
 }

@@ -122,6 +122,24 @@ HLLE with Scalar LU-SGS or IRS. The optional
 fallback locations for either transient HLLC rescue policy when writing
 checkpoints. See the [HLLE case examples and exact-continuation rules](AxisymmetricEulerHlleIntegration.md).
 
+`SLAU2` is an experimental primary flux with transient `ForwardEuler`
+and `SSP-RK2`, and with steady `ForwardEulerLocal` and residual smoothing
+`None`. Its fallback policy is `Reject`, by default or explicitly.
+The catalogue, resolved reports and run metadata identify this scope.
+SLAU2 with Scalar LU-SGS and the alternative low-Mach wall treatments
+remain scientific pilot combinations. See the [SLAU2 examples, continuation and scientific limits](AxisymmetricEulerSlau2Integration.md).
+
+`AUSMPlusUp` is an experimental primary flux with transient
+`ForwardEuler` and `SSP-RK2`, and steady `ForwardEulerLocal` with
+residual smoothing `None`. File-based cases use `Constant` or
+`AxisParity` reconstruction with this flux. Set `convection/referenceMach` to an
+explicit finite positive number in `system/fvSchemes`. The parameter
+is active only for `AUSMPlusUp` and has no default. The fallback policy
+is `Reject`, by default or explicitly. Liou's other coefficients
+are fixed for file-based runs. Exact restart requires the same resolved
+Mach. To change it, use `InitializeFrom` with the same physical identity.
+See the [AUSM+-up examples, continuation and scientific limits](AxisymmetricEulerAusmPlusUpIntegration.md).
+
 Constant reconstruction disables
 limiting and contraction controls. The `None` limiter disables R3-only
 parameters, including `Face`, `WLS` and `Vertex` bounds. The C++ defaults
@@ -285,17 +303,21 @@ rows without a second parser or a second set of defaults. A future GUI can
 use the catalogue and resolved schema. Qualify or version schema changes
 before changing their meaning.
 
-`euler_case_workflow` is a CTest integration check with temporary copies of
-the two public cases. It checks validation, reporting, configuration identity,
-conservation and both the steady and transient stop logic. The C++ reference
-builds the same public cases from independently assigned option structs and
-checks bitwise conservative fields, exact diagnostics and balances. Paused
-then resumed runs reproduce the uninterrupted checkpoints and VTU bytes.
+The `euler_case_workflow_*` CTest integration checks each prepare their own
+temporary copies of the public cases. The core suite checks validation,
+reporting, configuration identity, conservation, and steady and transient
+workflows, including IRS and Scalar LU-SGS. Three suites exercise HLLE and
+HLLC with HLLE fallback, SLAU2, and AUSM+-up. The C++ reference builds the
+same public cases from independently assigned option structs and checks
+bitwise conservative fields, exact diagnostics and balances. Paused then
+resumed runs reproduce the uninterrupted checkpoints and VTU bytes.
+CTest allows 25 seconds for each suite. The Python harness allows eight
+seconds per command, including directly invoked reference checks.
 
 ```bash
 ctest=.quality-tools/cmake-4.5.1/bin/ctest
-timeout --kill-after=.5s 25s "$ctest" --test-dir .quality-tools/build/gcc-release \
-  --output-on-failure -R '^(euler_case_workflow|openfoam_case_reader|euler_checkpoint)$'
+timeout --kill-after=.5s 120s "$ctest" --test-dir .quality-tools/build/gcc-release \
+  --output-on-failure -R '^(euler_case_workflow_.*|openfoam_case_reader|euler_checkpoint)$'
 bash tools/check-format.sh
 bash tools/quality.sh python
 ```

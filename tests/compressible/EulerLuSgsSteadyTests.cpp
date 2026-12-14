@@ -377,7 +377,7 @@ void check_hllc_steady_transactions()
             "The same candidate becomes admissible under global halving");
 }
 
-void check_hlle_stationary_residual_and_steps()
+void check_stationary_flux_residual_and_steps(const EulerFluxOptions flux)
 {
     const auto built{build_mesh(make_euler_tube(4, 3))};
     const auto &mesh{built.mesh};
@@ -389,7 +389,7 @@ void check_hlle_stationary_residual_and_steps()
         const auto [x, r]{mesh.cell_centers()[cell]};
         field.set_state(cell, gas.to_conservative({1.2 + .05 * x, .4 + .03 * x, .02 * r, 1.34 + .1 * r * r}));
     }
-    const EulerFluxOptions flux{EulerNumericalFlux::Hlle};
+    const bool ausm{flux.method == EulerNumericalFlux::AusmPlusUp};
     const auto space{EulerSpatialDiscretization::PolynomialParity};
     const EulerLocalSteadyOptions options{
         .cfl = .5, .spatial_mode = space, .positivity = EulerPositivity::ConservativeContraction, .flux = flux};
@@ -405,45 +405,83 @@ void check_hlle_stationary_residual_and_steps()
         const auto initial{solver.observe()};
         require(initial.absolute_residual == expected.absolute_residual &&
                     initial.mass_flow_in == expected.mass_flow_in && initial.mass_flow_out == expected.mass_flow_out,
-                "The transient and stationary paths see the same raw HLLE operator");
+                "The transient and stationary paths see the same raw physical operator");
         require(std::ranges::equal(steady.raw_assembly().wave_sums(), spectrum),
                 "Both updates use the same local spectrum on the accepted field");
-        const auto &advanced{solver.iterate()};
+        const auto &raw{steady.raw_residual()};
+        std::vector<double> steps;
+        steps.reserve(mesh.cell_count());
+        for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+            steps.push_back(static_cast<double>(.5L * solver.geometry().cell_volumes()[cell] / spectrum[cell]));
+        std::vector<std::array<double, 4>> increment(mesh.cell_count());
+        if (method == SteadyMethod::Scalar)
+        {
+            detail::EulerScalarLuSgs implicit{solver.geometry(), bc, gas, false};
+            implicit.compute(field, raw, steps, increment);
+        }
+        else
+        {
+            for (Index cell = 0; cell < field.size(); ++cell)
+            {
+                const auto rate{raw.state(cell)};
+                const double scale{steps[cell] / solver.geometry().cell_volumes()[cell]};
+                increment[cell] = {scale * rate.density, scale * rate.momentum_x, scale * rate.momentum_r,
+                                   scale * rate.total_energy_density};
+            }
+        }
+        const auto advanced{solver.iterate()};
         require(advanced.step_scale == 1 && advanced.rejected_attempts == 0 && advanced.iteration == 1 &&
                     steady.assemblies() == 2,
                 "The full candidate assembly is accepted and reused");
         for (Index cell = 0; cell < mesh.cell_count(); ++cell)
-            require(solver.local_steps()[cell] ==
-                        static_cast<double>(.5L * solver.geometry().cell_volumes()[cell] / spectrum[cell]),
-                    "The local pseudo-step uses the physical HLLE spectrum");
+        {
+            require(solver.local_steps()[cell] == steps[cell], "The pseudo-step uses the physical flux spectrum");
+            const auto before{field.state(cell)}, after{solver.state().state(cell)};
+            const std::array changes{after.density - before.density, after.momentum_x - before.momentum_x,
+                                     after.momentum_r - before.momentum_r,
+                                     after.total_energy_density - before.total_energy_density};
+            for (Index k = 0; k < changes.size(); ++k)
+                require_near(changes.at(k), increment[cell].at(k), 1e-15,
+                             "The explicit or frozen Rusanov direction uses the physical raw RHS and pseudo-steps");
+        }
+        if (ausm && method == SteadyMethod::ForwardEuler)
+        {
+            AxisymmetricEulerSolver accepted{
+                mesh, solver.state(), gas, bc, {.spatial_mode = space, .positivity = options.positivity, .flux = flux}};
+            require(accepted.evaluate_steady_residual().absolute_residual == solver.observe().absolute_residual &&
+                        steady.assemblies() == 2,
+                    "The accepted observation uses the raw candidate assembly without re-evaluating the flux");
+        }
         if (method == SteadyMethod::ForwardEuler)
         {
             AxisymmetricEulerSteadySolver native{mesh, field, gas, bc, options};
             require(native.observe() == initial && native.iterate() == advanced &&
                         std::ranges::equal(native.local_steps(), solver.local_steps()),
-                    "Native HLLE reproduces the pilot observation and update");
+                    "The native solver reproduces the pilot observation and update");
             const auto &a{native.state()};
             const auto &b{solver.state()};
             require(std::ranges::equal(a.density(), b.density()) &&
                         std::ranges::equal(a.momentum_x(), b.momentum_x()) &&
                         std::ranges::equal(a.momentum_r(), b.momentum_r()) &&
                         std::ranges::equal(a.total_energy_density(), b.total_energy_density()),
-                    "Native and pilot HLLE use the same conservative update");
+                    "Native and pilot use the same conservative update");
         }
         cfd::test::require_throws<std::logic_error>([&] { (void)solver.restart_state(); },
-                                                    "A stationary HLLE pilot must refuse exact continuation");
+                                                    "An experimental steady combination must refuse continuation");
 
         SteadyExperiment equilibrium{mesh, uniform, gas, bc, options, {}, method};
         const auto equi{equilibrium.solver().observe()};
         require(std::ranges::all_of(equi.maximum_cell_residual, [](const double q) { return q < 5e-14; }),
-                "Uniform-axisymmetric HLLE flow has balanced fluxes and source");
-        require(equilibrium.solver().iterate().rejected_attempts == 0, "Uniform HLLE flow remains admissible");
+                "Uniform axisymmetric flow has balanced fluxes and source");
+        const auto &uniform_update{equilibrium.solver().iterate()};
+        require(uniform_update.iteration == 1 && uniform_update.rejected_attempts == 0 && equilibrium.assemblies() == 2,
+                "Uniform flow remains admissible and reuses the candidate assembly");
     }
     auto unsupported{options};
     unsupported.method = EulerLocalSteadyMethod::ScalarLUSGS;
     cfd::test::require_throws<std::invalid_argument>(
         [&] { (void)AxisymmetricEulerSteadySolver{mesh, field, gas, bc, unsupported}; },
-        "Native HLLE cannot use Scalar LU-SGS");
+        "Native solver cannot use these fluxes with Scalar LU-SGS");
 
     SteadyDirection implicit{transient.geometry(), bc, gas, SteadyMethod::Scalar, false};
     const ConservativeField zero{field.size(), {0, 0, 0, 0}};
@@ -451,10 +489,10 @@ void check_hlle_stationary_residual_and_steps()
     std::vector<std::array<double, 4>> increment(field.size(), {1, 1, 1, 1});
     implicit.compute(field, zero, steps, increment);
     require(std::ranges::all_of(increment, [](const auto &q) { return q == std::array<double, 4>{}; }),
-            "The frozen Rusanov approximation maps a zero HLLE residual to zero");
+            "The frozen Rusanov approximation maps a zero physical residual to zero");
 }
 
-void check_hlle_stationary_transaction()
+void check_stationary_flux_transaction(const EulerFluxOptions flux, const EulerLocalSteadyFailure failure)
 {
     auto tube{make_euler_tube(3, 1)};
     for (auto &point : tube.nodes)
@@ -464,7 +502,7 @@ void check_hlle_stationary_transaction()
     const auto bc{euler_tube_conditions()};
     const auto initial{gas.to_conservative({1e300, 0, 0, 1e300})};
     const ConservativeField rest{mesh.cell_count(), initial};
-    EulerLocalSteadyOptions options{.cfl = .5, .maximum_step_attempts = 1, .flux = {EulerNumericalFlux::Hlle}};
+    EulerLocalSteadyOptions options{.cfl = .5, .maximum_step_attempts = 1, .flux = flux};
     detail::AxisymmetricEulerSpatialOperator spatial{
         mesh, gas, bc, options.spatial_mode, EulerStencilExtent::Automatic, {}, EulerPositivity::None, options.flux};
     spatial.assemble(rest);
@@ -473,22 +511,77 @@ void check_hlle_stationary_transaction()
     // The small revolved face area keeps the assembled retest within range.
     const std::array source{EulerIntegralQuantities{}, EulerIntegralQuantities{0, scale * 6e302, 0, scale * 6e305},
                             EulerIntegralQuantities{}};
-    AxisymmetricEulerSteadySolver stopped{mesh, rest, gas, bc, options, {}, source};
+    SteadyExperiment trial{mesh, rest, gas, bc, options, source, SteadyMethod::ForwardEuler};
+    auto &stopped{trial.solver()};
+    const auto accepted_before{stopped.observe()};
     const auto &failed{stopped.iterate()};
-    require(failed.failure == EulerLocalSteadyFailure::HlleModel && failed.rejected_attempts == 1 &&
-                failed.iteration == 0,
-            "An unusable HLLE trial rejects the transaction and reports its own failure kind");
+    require(failed.failure == failure && failed.rejected_attempts == 1 && failed.iteration == 0 &&
+                failed.status == Status::NumericalFailure && trial.assemblies() == 2,
+            "An unusable trial reports the selected flux model failure: " + stopped.failure_message());
     require(std::ranges::equal(stopped.state().total_energy_density(), rest.total_energy_density()) &&
                 std::ranges::equal(stopped.state().momentum_x(), rest.momentum_x()) &&
                 std::ranges::all_of(stopped.local_steps(), [](const double dt) { return dt == 0; }),
-            "HLLE trial failure preserves accepted means and pseudo-steps");
-    AxisymmetricEulerSteadySolver terminal{mesh, stopped.restart_state(), gas, bc, options, {}, source};
-    require(terminal.iterate() == failed, "A restored HLLE model failure must stay terminal");
+            "Trial flux failure preserves accepted means and pseudo-steps");
+    require(failed.absolute_residual == accepted_before.absolute_residual &&
+                failed.integrals == accepted_before.integrals && failed.positivity == accepted_before.positivity,
+            "Trial flux failure preserves the accepted residual, ledger and positivity counters");
+    if (flux.method != EulerNumericalFlux::AusmPlusUp)
+    {
+        AxisymmetricEulerSteadySolver native{mesh, rest, gas, bc, options, {}, source};
+        require(native.iterate() == failed, "Native and pilot classify the same terminal failure");
+        AxisymmetricEulerSteadySolver terminal{mesh, native.restart_state(), gas, bc, options, {}, source};
+        require(terminal.iterate() == failed, "A restored interior flux model failure stays terminal");
+    }
+    else
+    {
+        auto unusable{rest};
+        unusable.set_state(1, {initial.density, 6e302, 0, initial.total_energy_density + 6e305});
+        SteadyExperiment invalid_operator{mesh, unusable, gas, bc, options, {}, SteadyMethod::ForwardEuler};
+        const auto &broken{invalid_operator.solver().iterate()};
+        require(broken.failure == failure && broken.status == Status::NumericalFailure &&
+                    broken.rejected_attempts == 0 && broken.iteration == 0,
+                "An unusable current-state flux is terminal without candidate retries");
+    }
     options.maximum_step_attempts = 8;
-    AxisymmetricEulerSteadySolver retried{mesh, rest, gas, bc, options, {}, source};
+    SteadyExperiment retry{mesh, rest, gas, bc, options, source, SteadyMethod::ForwardEuler};
+    auto &retried{retry.solver()};
     const auto &accepted{retried.iterate()};
     require(accepted.iteration == 1 && accepted.rejected_attempts > 0 && accepted.step_scale < 1,
-            "An HLLE trial that failed at the original step can succeed after halving: " + retried.failure_message());
+            "A failed trial can succeed after reducing the global step: " + retried.failure_message());
+}
+
+void check_stationary_ausm_context()
+{
+    const auto built{build_mesh(make_euler_tube(2, 1))};
+    const auto &mesh{built.mesh};
+    const auto bc{euler_tube_conditions()};
+    ConservativeField field{mesh.cell_count(), gas.to_conservative({1, .1, 0, 1})};
+    field.set_state(1, gas.to_conservative({1, .1, 0, 1.01}));
+    EulerLocalSteadyOptions options{
+        .cfl = .5, .flux = {EulerNumericalFlux::AusmPlusUp, EulerHllcFallback::Reject, EulerAusmPlusUpOptions{.1}}};
+    SteadyExperiment low{mesh, field, gas, bc, options, {}, SteadyMethod::ForwardEuler};
+    options.flux.ausm_plus_up->reference_mach = 1;
+    SteadyExperiment high{mesh, field, gas, bc, options, {}, SteadyMethod::ForwardEuler};
+    const auto high_result{high.solver().observe()};
+    const auto low_result{low.solver().observe()};
+    require(low_result.absolute_residual != high_result.absolute_residual,
+            "Each steady operator owns its Mach cutoff independently of the caller and other operators");
+    const auto difference{low.raw_residual().density()[0] - high.raw_residual().density()[0]};
+    require(std::abs(difference) > 1e-4, "The pressure jump produces a measurable difference in mass flux");
+    require_near(difference, high.raw_residual().density()[1] - low.raw_residual().density()[1], 1e-15,
+                 "Changing the interior mass flux gives opposite changes to the adjacent residuals");
+    options.method = EulerLocalSteadyMethod::ScalarLUSGS;
+    cfd::test::require_throws<std::invalid_argument>(
+        [&] { (void)AxisymmetricEulerSteadySolver{mesh, field, gas, bc, options}; },
+        "AUSM+-up with Scalar LU-SGS remains a verification-only combination");
+    options.method = EulerLocalSteadyMethod::ForwardEulerLocal;
+    cfd::test::require_throws<std::invalid_argument>(
+        [&] { (void)SteadyExperiment{mesh, field, gas, bc, options, {}, SteadyMethod::BlockCoupled}; },
+        "Block LU-SGS is outside the experiment");
+    options.residual_smoothing = {EulerResidualSmoothing::ImplicitJacobi, .1, 2};
+    cfd::test::require_throws<std::invalid_argument>(
+        [&] { (void)SteadyExperiment{mesh, field, gas, bc, options, {}, SteadyMethod::ForwardEuler}; },
+        "Residual smoothing is outside the experiment");
 }
 
 void check_hlle_stationary_fallback()
@@ -600,9 +693,27 @@ int main()
     failures +=
         cfd::test::run_test("HLLC steady and transient shared residual and zero direction", check_hllc_steady_residual);
     failures += cfd::test::run_test("HLLC steady transactions and fallback provenance", check_hllc_steady_transactions);
-    failures += cfd::test::run_test("Stationary HLLE shared residual, equilibrium and pseudo-steps",
-                                    check_hlle_stationary_residual_and_steps);
-    failures += cfd::test::run_test("Stationary HLLE candidate rejection and retry", check_hlle_stationary_transaction);
+    for (const auto flux : {EulerNumericalFlux::Hlle, EulerNumericalFlux::Slau2})
+    {
+        const bool slau2{flux == EulerNumericalFlux::Slau2};
+        failures += cfd::test::run_test(slau2 ? "Stationary SLAU2 shared residual and update"
+                                              : "Stationary HLLE shared residual and update",
+                                        [flux] { check_stationary_flux_residual_and_steps({flux}); });
+        failures += cfd::test::run_test(
+            slau2 ? "Stationary SLAU2 candidate rejection and retry" : "Stationary HLLE candidate rejection and retry",
+            [flux, slau2] {
+                check_stationary_flux_transaction({flux}, slau2 ? EulerLocalSteadyFailure::Slau2Model
+                                                                : EulerLocalSteadyFailure::HlleModel);
+            });
+    }
+    const EulerFluxOptions ausm{EulerNumericalFlux::AusmPlusUp, EulerHllcFallback::Reject, EulerAusmPlusUpOptions{.4}};
+    failures += cfd::test::run_test("Stationary AUSM+-up shared residual and update",
+                                    [&] { check_stationary_flux_residual_and_steps(ausm); });
+    failures += cfd::test::run_test("Stationary AUSM+-up candidate rejection and retry", [&] {
+        check_stationary_flux_transaction(ausm, EulerLocalSteadyFailure::AusmPlusUpModel);
+    });
+    failures +=
+        cfd::test::run_test("Stationary AUSM+-up independent contexts and restrictions", check_stationary_ausm_context);
     failures += cfd::test::run_test("Asymmetric stationary HLLC rescue policies", check_hlle_stationary_fallback);
     return failures == 0 ? 0 : 1;
 }

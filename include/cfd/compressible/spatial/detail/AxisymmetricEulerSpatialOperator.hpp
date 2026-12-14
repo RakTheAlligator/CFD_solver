@@ -264,7 +264,7 @@ class AxisymmetricEulerSpatialOperator
     std::vector<Index> characteristic_faces_;
     std::unique_ptr<LinearWorkspace> linear_;
     EulerPositivity positivity_;
-    EulerFluxKernel interior_flux_;
+    EulerBoundFlux interior_flux_;
     bool collect_hllc_fallback_points_;
 };
 } // namespace cfd::detail

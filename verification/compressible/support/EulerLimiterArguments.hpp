@@ -58,7 +58,8 @@ inline detail::EulerSpatialMode parse_euler_spatial_mode(const std::string_view 
 }
 
 inline bool parse_euler_flux_option(const std::string_view key, const std::string_view value, EulerFluxOptions &flux,
-                                    const bool experimental_hlle = false)
+                                    const bool experimental_hlle = false, const bool experimental_slau2 = false,
+                                    const bool experimental_ausm = false)
 {
     if (key == "--flux")
     {
@@ -68,6 +69,10 @@ inline bool parse_euler_flux_option(const std::string_view key, const std::strin
             flux.method = EulerNumericalFlux::Hllc;
         else if (experimental_hlle && value == "hlle")
             flux.method = EulerNumericalFlux::Hlle;
+        else if (experimental_slau2 && value == "slau2")
+            flux.method = EulerNumericalFlux::Slau2;
+        else if (experimental_ausm && value == "ausm-plus-up")
+            flux.method = EulerNumericalFlux::AusmPlusUp;
         else
             throw std::invalid_argument("Unknown Euler flux: " + std::string{value});
         return true;
@@ -84,12 +89,30 @@ inline bool parse_euler_flux_option(const std::string_view key, const std::strin
             throw std::invalid_argument("Unknown HLLC fallback: " + std::string{value});
         return true;
     }
+    if (experimental_ausm && (key == "--ausm-reference-mach" || key == "--ausm-kp" || key == "--ausm-ku"))
+    {
+        double x{};
+        const auto conversion{std::from_chars(value.begin(), value.end(), x)};
+        if (conversion.ec != std::errc{} || conversion.ptr != value.end())
+            throw std::invalid_argument("Invalid AUSM+-up parameter: " + std::string{key});
+        if (!flux.ausm_plus_up)
+            flux.ausm_plus_up.emplace();
+        if (key == "--ausm-reference-mach")
+            flux.ausm_plus_up->reference_mach = x;
+        else if (key == "--ausm-kp")
+            flux.ausm_plus_up->pressure_diffusion = x;
+        else
+            flux.ausm_plus_up->velocity_diffusion = x;
+        return true;
+    }
     return false;
 }
 
 template <typename Argument>
 EulerReconstructionArguments parse_euler_reconstruction(const std::span<Argument> arguments,
-                                                        const bool experimental_hlle = false)
+                                                        const bool experimental_hlle = false,
+                                                        const bool experimental_slau2 = false,
+                                                        const bool experimental_ausm = false)
 {
     EulerReconstructionArguments result;
     auto &limiter{result.limiter};
@@ -99,7 +122,7 @@ EulerReconstructionArguments parse_euler_reconstruction(const std::span<Argument
     for (std::size_t i = 0; i < arguments.size(); i += 2)
     {
         const std::string_view key{arguments[i]}, value{arguments[i + 1]};
-        if (parse_euler_flux_option(key, value, result.flux, experimental_hlle))
+        if (parse_euler_flux_option(key, value, result.flux, experimental_hlle, experimental_slau2, experimental_ausm))
             continue;
         if (key == "--positivity")
         {

@@ -16,7 +16,16 @@ constexpr double tolerance{1.0e-12};
 constexpr cfd::ConservativeState left{2.0, 6.0, 8.0, 35.0};  // ux=3, ur=4, p=10 at gamma=2.
 constexpr cfd::ConservativeState right{1.0, -1.0, 2.0, 6.5}; // ux=-1, ur=2, p=4.
 constexpr std::array interior_fluxes{cfd::EulerNumericalFlux::Rusanov, cfd::EulerNumericalFlux::Hllc,
-                                     cfd::EulerNumericalFlux::Hlle};
+                                     cfd::EulerNumericalFlux::Hlle, cfd::EulerNumericalFlux::Slau2,
+                                     cfd::EulerNumericalFlux::AusmPlusUp};
+
+cfd::EulerBoundFlux bind(const cfd::EulerNumericalFlux method)
+{
+    cfd::EulerFluxOptions options{method};
+    if (method == cfd::EulerNumericalFlux::AusmPlusUp)
+        options.ausm_plus_up = cfd::EulerAusmPlusUpOptions{.1};
+    return cfd::select_euler_flux(options);
+}
 
 void require_flux(const cfd::EulerFlux &actual, const cfd::EulerFlux &expected)
 {
@@ -83,7 +92,7 @@ void test_interior_flux_contract()
     constexpr Vector2 axial{1.0, 0.0};
     for (const auto method : interior_fluxes)
     {
-        const auto kernel{select_euler_flux({method})};
+        const auto kernel{bind(method)};
         const auto axial_flux{kernel(a, b, axial, gas)};
         for (const Vector2 normal : {axial, Vector2{0.0, 1.0}, Vector2{0.6, 0.8}, Vector2{-0.6, 0.8}})
         {
@@ -120,6 +129,115 @@ void test_stationary_contact_is_diffusive()
     require_near(result.maximum_wave_speed, 2.0, tolerance, "Incorrect stationary contact speed.");
 }
 
+void test_slau2_limits_and_arithmetic()
+{
+    using namespace cfd;
+    const CaloricallyPerfectGas gas{2, 1};
+    constexpr Vector2 n{1, 0};
+    const auto state = [&](double rho, double ux, double ur, double p) {
+        return gas.to_conservative({rho, ux, ur, p});
+    };
+    const auto still{state(1, 0, 0, .5)};
+    require_flux(compute_slau2_flux(still, state(4, 0, 0, .5), n, gas).flux, {0, .5, 0, 0});
+    require_flux(compute_slau2_flux(state(1, 0, 3, .5), state(2, 0, -4, .5), n, gas).flux, {0, .5, 0, 0});
+    // At rest chi=1 and both pressure weights equal one half. Wave speed is
+    // the larger input sound speed, distinct from the mean used by SLAU2.
+    const auto jump{compute_slau2_flux(still, state(1, 0, 0, 2), n, gas)};
+    require_flux(jump.flux, {-.5, 1.25, 0, -2});
+    require_near(jump.maximum_wave_speed, 2, tolerance, "SLAU2 uses the input acoustic envelope.");
+
+    // Opposing supersonic traces in expansion: g=1, chi=0, m=0.
+    // The pressure correction is negative. This is no intermediate gas state.
+    EulerSlau2Interface expansion;
+    require_flux(compute_slau2_flux(state(1, -3, 0, .5), state(1, 2, 0, .5), n, gas, &expansion).flux,
+                 {0, .5 - std::sqrt(6.5), 0, 0});
+    require(expansion.expansion == 1 && expansion.chi == 0 && expansion.pressure < 0,
+            "Strong expansion must retain the unmodified signed pressure flux.");
+    const double delta{std::ldexp(1.0, -32)};
+    const auto near_expansion{compute_slau2_flux(state(1, -1 + delta, 0, .5), state(1, 1 - 2 * delta, 0, .5), n, gas)};
+    const double tiny_mass{-.5 * delta * delta * (3 - 2 * delta)};
+    require(std::abs(near_expansion.flux.mass / tiny_mass - 1) < 1e-6,
+            "The nonzero mass rate near the fully outgoing sonic limit must survive cancellation.");
+    const auto fast{state(1, 2, .5, .5)};
+    // Both traces supersonic in the same direction. Pressure and transported
+    // state are upwind, but mass uses the density-weighted normal speed.
+    const auto coflow{compute_slau2_flux(fast, state(3, 4, -.5, .5), n, gas)};
+    require_flux(coflow.flux, {3.5, 7.5, 1.75, 3.5 * 3.125});
+    const auto huge_ratio{compute_slau2_flux(still, state(1e-80, 0, 0, 1e-80), n, gas)};
+    require(std::isfinite(huge_ratio.flux.energy), "Dilute but representable trace must be usable.");
+    const auto huge{state(1e306, 12, 0, 1e304)};
+    EulerSlau2Interface untouched;
+    untouched.pressure = 1234;
+    require_throws<EulerSlau2ModelError>([&] { (void)compute_slau2_flux(huge, huge, n, gas, &untouched); },
+                                         "Unrepresentable SLAU2 energy flux must be diagnosed.");
+    require(untouched.pressure == 1234, "A failed SLAU2 flux must not publish diagnostics.");
+    require_throws<std::invalid_argument>(
+        [] { (void)select_euler_flux({EulerNumericalFlux::Slau2, EulerHllcFallback::Hlle}); },
+        "SLAU2 does not accept a fallback.");
+}
+
+void test_ausm_plus_up_parameters_and_limits()
+{
+    using namespace cfd;
+    const CaloricallyPerfectGas gas{2, 1};
+    constexpr Vector2 n{1, 0};
+    const EulerAusmPlusUp kernel{{.25}};
+    const auto state = [&](double rho, double ux, double ur, double p) {
+        return gas.to_conservative({rho, ux, ur, p});
+    };
+    const auto still{state(1, 0, 0, .5)}, high{state(1, 0, 0, 2)};
+    require_flux(kernel(still, state(4, 0, 0, .5), n, gas).flux, {0, .5, 0, 0});
+    require_flux(kernel(state(1, 0, 3, .5), state(2, 0, -4, .5), n, gas).flux, {0, .5, 0, 0});
+    EulerAusmPlusUpInterface interface;
+    const double sound{std::sqrt(2. / 3)}, fa{7. / 16}, mass{-.25 * 1.5 / (fa * sound)};
+    const auto response{kernel(still, high, n, gas, &interface)};
+    require_flux(response.flux, {mass, 1.25, 0, 4 * mass});
+    require_near(static_cast<double>(interface.sound_speed), sound, tolerance, "Directional critical speed at rest.");
+    require_near(static_cast<double>(interface.speed_scale), fa, tolerance, "Scale at rest must use reference Mach.");
+    require_near(response.maximum_wave_speed, 2, tolerance, "CFL must use physical sound speed.");
+    require_flux(EulerAusmPlusUp{{.25, 0}}(still, high, n, gas).flux, {0, 1.25, 0, 0});
+
+    const auto moving{state(1, .2, 0, .5)};
+    (void)kernel(still, moving, n, gas, &interface);
+    require(interface.velocity_correction < 0 && interface.pressure_correction == 0,
+            "An expanding velocity jump at uniform pressure must reduce the pressure term.");
+    (void)EulerAusmPlusUp{{.25, .25, 0}}(still, moving, n, gas, &interface);
+    require(interface.velocity_correction == 0, "Ku=0 disables the velocity correction.");
+
+    const auto fast{state(1, 3, .5, .5)}, faster{state(2, 4, -.5, .5)};
+    require_flux(kernel(fast, faster, n, gas).flux, compute_physical_euler_flux(fast, n, gas));
+    require_flux(kernel(faster, fast, {-1, 0}, gas).flux, compute_physical_euler_flux(fast, {-1, 0}, gas));
+    const auto divergent{kernel(state(1, -.1, 2, .001), state(1, .1, 2, .001), n, gas, &interface)};
+    require(divergent.flux.mass == 0 && interface.pressure < 0,
+            "Numerical pressure is signed and cannot be tested as a thermodynamic state.");
+
+    const auto large{state(1e306, 12, 0, 1e304)};
+    interface.pressure = 1234;
+    require_throws<EulerAusmPlusUpModelError>([&] { (void)kernel(large, large, n, gas, &interface); },
+                                              "Unrepresentable energy flux must fail.");
+    require(interface.pressure == 1234, "Failed evaluation must leave optional diagnostics unchanged.");
+    const ConservativeState tiny{1e-250, 1e-300, 1e-300, 1e-250};
+    require_throws<EulerAusmPlusUpModelError>([&] { (void)kernel(tiny, tiny, n, gas); },
+                                              "A nonzero tangential momentum flux underflow must be diagnosed.");
+    for (const auto invalid : {EulerAusmPlusUpOptions{}, EulerAusmPlusUpOptions{-1},
+                               EulerAusmPlusUpOptions{std::numeric_limits<double>::infinity()},
+                               EulerAusmPlusUpOptions{1, -.1}, EulerAusmPlusUpOptions{1, .25, 1.01}})
+        require_throws<std::invalid_argument>([&] { (void)EulerAusmPlusUp{invalid}; }, "Invalid AUSM+-up context.");
+    require_throws<std::invalid_argument>([] { (void)select_euler_flux({EulerNumericalFlux::AusmPlusUp}); },
+                                          "AUSM+-up has no default reference Mach.");
+    require_throws<std::invalid_argument>(
+        [] {
+            (void)select_euler_flux(
+                {EulerNumericalFlux::AusmPlusUp, EulerHllcFallback::Hlle, EulerAusmPlusUpOptions{1}});
+        },
+        "AUSM+-up has no fallback.");
+    require_throws<std::invalid_argument>(
+        [] {
+            (void)select_euler_flux({EulerNumericalFlux::Slau2, EulerHllcFallback::Reject, EulerAusmPlusUpOptions{1}});
+        },
+        "Historical fluxes must reject irrelevant AUSM+-up parameters.");
+}
+
 void test_invalid_normals_and_states()
 {
     const cfd::CaloricallyPerfectGas gas{2.0, 3.0};
@@ -132,9 +250,8 @@ void test_invalid_normals_and_states()
             [&] { static_cast<void>(cfd::compute_physical_euler_flux(left, normal, gas)); },
             "Invalid physical-flux normal accepted.");
         for (const auto method : interior_fluxes)
-            require_throws<std::invalid_argument>(
-                [&] { (void)cfd::select_euler_flux({method})(left, right, normal, gas); },
-                "Invalid numerical flux normal accepted.");
+            require_throws<std::invalid_argument>([&] { (void)bind(method)(left, right, normal, gas); },
+                                                  "Invalid numerical flux normal accepted.");
     }
     for (const cfd::ConservativeState invalid :
          {cfd::ConservativeState{}, cfd::ConservativeState{-1.0, 0.0, 0.0, 2.0},
@@ -147,7 +264,7 @@ void test_invalid_normals_and_states()
             "Invalid physical state accepted.");
         for (const auto method : interior_fluxes)
         {
-            const auto kernel{cfd::select_euler_flux({method})};
+            const auto kernel{bind(method)};
             require_throws<cfd::EulerStateAdmissibilityError>([&] { (void)kernel(invalid, right, {1.0, 0.0}, gas); },
                                                               "Invalid left state accepted.");
             require_throws<cfd::EulerStateAdmissibilityError>([&] { (void)kernel(left, invalid, {1.0, 0.0}, gas); },
@@ -186,7 +303,7 @@ void test_inputs_unchanged()
     cfd::Vector2 normal{0.6, 0.8};
     static_cast<void>(cfd::compute_physical_euler_flux(l, normal, gas));
     for (const auto method : interior_fluxes)
-        (void)cfd::select_euler_flux({method})(l, r, normal, gas);
+        (void)bind(method)(l, r, normal, gas);
     require(l.density == left.density && l.momentum_x == left.momentum_x && l.momentum_r == left.momentum_r &&
                 l.total_energy_density == left.total_energy_density,
             "Left state changed.");
@@ -522,5 +639,7 @@ int main()
     failures +=
         cfd::test::run_test("HLLE rejects unrepresentable models and unsupported policies", test_hlle_invalid_data);
     failures += cfd::test::run_test("HLLC with HLLE model-star fallback", test_hllc_hlle_fallback);
+    failures += cfd::test::run_test("SLAU2 limits, pressure and arithmetic", test_slau2_limits_and_arithmetic);
+    failures += cfd::test::run_test("AUSM+-up parameters and limits", test_ausm_plus_up_parameters_and_limits);
     return cfd::test::finish_tests(failures, "Euler flux");
 }

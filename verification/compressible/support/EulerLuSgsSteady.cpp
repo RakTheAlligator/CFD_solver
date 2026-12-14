@@ -69,7 +69,7 @@ FluxExperimentOptions parse_flux_experiment(const std::span<char *const> switche
         const std::string_view key{switches[i]}, value{switches[i + 1]};
         if (key == "--profile-interior-flux" && (value == "on" || value == "off"))
             selected.profile_interior = value == "on";
-        else if (!parse_euler_flux_option(key, value, selected.flux, true))
+        else if (!parse_euler_flux_option(key, value, selected.flux, true, true, true))
             throw std::invalid_argument("Unknown steady flux switch: " + std::string{key});
     }
     selected.describe = !switches.empty();
@@ -79,13 +79,29 @@ FluxExperimentOptions parse_flux_experiment(const std::span<char *const> switche
 
 void report_flux_selection(std::ostream &out, const EulerFluxOptions &flux)
 {
-    const auto primary{flux.method == EulerNumericalFlux::Hlle   ? "hlle"
-                       : flux.method == EulerNumericalFlux::Hllc ? "hllc"
-                                                                 : "rusanov"};
+    const auto primary{[method = flux.method] {
+        switch (method)
+        {
+        case EulerNumericalFlux::Rusanov:
+            return "rusanov";
+        case EulerNumericalFlux::Hllc:
+            return "hllc";
+        case EulerNumericalFlux::Hlle:
+            return "hlle";
+        case EulerNumericalFlux::Slau2:
+            return "slau2";
+        case EulerNumericalFlux::AusmPlusUp:
+            return "ausm-plus-up";
+        }
+        throw std::invalid_argument("Unknown steady numerical flux.");
+    }()};
     const auto fallback{flux.fallback == EulerHllcFallback::Hlle      ? "hlle"
                         : flux.fallback == EulerHllcFallback::Rusanov ? "rusanov"
                                                                       : "reject"};
     out << "steady_flux," << primary << ',' << fallback << '\n';
+    if (const auto &ausm{flux.ausm_plus_up})
+        out << "steady_ausm_plus_up," << ausm->reference_mach << ',' << ausm->pressure_diffusion << ','
+            << ausm->velocity_diffusion << '\n';
 }
 
 SteadyDirection::SteadyDirection(const AxisymmetricGeometry &geometry, const EulerBoundaryConditions &boundaries,
@@ -281,6 +297,10 @@ SteadyExperiment::SteadyExperiment(const BorrowedMesh mesh, const ConservativeFi
           [&] {
               if (method == SteadyMethod::BlockCoupled && options.flux.method != EulerNumericalFlux::Rusanov)
                   throw std::invalid_argument("Block LU-SGS requires Rusanov in the steady flux experiments.");
+              if (const auto &ausm{options.flux.ausm_plus_up};
+                  ausm && (ausm->pressure_diffusion != EulerAusmPlusUpOptions{}.pressure_diffusion ||
+                           ausm->velocity_diffusion != EulerAusmPlusUpOptions{}.velocity_diffusion))
+                  throw std::invalid_argument("Stationary AUSM+-up uses Liou's reference diffusion coefficients.");
               auto configured{options};
               if (method == SteadyMethod::Scalar)
                   configured.method = EulerLocalSteadyMethod::ScalarLUSGS;

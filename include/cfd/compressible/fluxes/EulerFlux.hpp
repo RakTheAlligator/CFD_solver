@@ -21,9 +21,11 @@ struct EulerFlux
 
 enum class EulerNumericalFlux : std::uint8_t
 {
-    Rusanov,
-    Hllc,
-    Hlle
+    Rusanov = 0,
+    Hllc = 1,
+    Hlle = 2,
+    Slau2 = 3,
+    AusmPlusUp = 4
 };
 
 enum class EulerHllcFallback : std::uint8_t
@@ -33,10 +35,22 @@ enum class EulerHllcFallback : std::uint8_t
     Hlle
 };
 
+struct EulerAusmPlusUpOptions
+{
+    double reference_mach{}; ///< Required positive characteristic Mach of the problem.
+    double pressure_diffusion{0.25};
+    double velocity_diffusion{0.75};
+
+    [[nodiscard]] bool operator==(const EulerAusmPlusUpOptions &) const = default;
+};
+
 struct EulerFluxOptions
 {
     EulerNumericalFlux method{EulerNumericalFlux::Rusanov};
     EulerHllcFallback fallback{EulerHllcFallback::Reject};
+    std::optional<EulerAusmPlusUpOptions> ausm_plus_up{};
+
+    [[nodiscard]] bool operator==(const EulerFluxOptions &) const = default;
 
     [[nodiscard]] bool uses_hlle() const noexcept
     {
@@ -62,6 +76,20 @@ class EulerHllcModelError : public std::runtime_error
 
 /// Valid input traces for which the selected HLLE model could not supply a flux.
 class EulerHlleModelError : public std::runtime_error
+{
+  public:
+    using std::runtime_error::runtime_error;
+};
+
+/// Valid input traces for which SLAU2 could not represent a finite flux or CFL speed.
+class EulerSlau2ModelError : public std::runtime_error
+{
+  public:
+    using std::runtime_error::runtime_error;
+};
+
+/// Valid input traces for which AUSM+-up could not represent a finite flux or CFL speed.
+class EulerAusmPlusUpModelError : public std::runtime_error
 {
   public:
     using std::runtime_error::runtime_error;
@@ -123,8 +151,86 @@ struct EulerHlleFan
                                                          const Vector2 &unit_normal, const CaloricallyPerfectGas &gas,
                                                          EulerHlleFan *fan = nullptr);
 
+struct EulerSlau2Interface
+{
+    long double sound_speed{}, left_mach{}, right_mach{}, rms_speed{}, chi{}, expansion{};
+    long double left_pressure_split{}, right_pressure_split{}, mass_flux{}, pressure{};
+};
+
+/// SLAU2 with arithmetic interfacial sound speed and no fallback. The optional
+/// interface record is written on success. Its pressure is a numerical flux
+/// term. The CFL speed encloses the input acoustic spectra.
+/// Input validation follows compute_rusanov_flux(). Representation errors
+/// after input validation throw EulerSlau2ModelError.
+[[nodiscard]] EulerNumericalFluxResult compute_slau2_flux(const ConservativeState &left, const ConservativeState &right,
+                                                          const Vector2 &unit_normal, const CaloricallyPerfectGas &gas,
+                                                          EulerSlau2Interface *interface = nullptr);
+
 using EulerFluxKernel = EulerNumericalFluxResult (*)(const ConservativeState &, const ConservativeState &,
                                                      const Vector2 &, const CaloricallyPerfectGas &);
+
+struct EulerAusmPlusUpInterface
+{
+    long double sound_speed{}, left_mach{}, right_mach{}, mach_squared_mean{}, scaled_mach{}, speed_scale{};
+    long double left_mass_split{}, right_mass_split{}, left_pressure_split{}, right_pressure_split{};
+    long double pressure_correction{}, velocity_correction{}, face_mach{}, mass_flux{}, pressure{};
+    long double left_pressure_bias{}, right_pressure_bias{}; ///< Split weights minus one half, evaluated directly.
+};
+
+/// Liou (2006) with directional critical speeds. Context preparation validates
+/// M_ref > 0 and Kp, Ku in [0,1]. Sigma and beta are fixed at 1 and 1/8.
+/// The Rusanov input contract and acoustic CFL envelope apply. No fallback.
+/// The optional record is written on success. Its pressure is a numerical term.
+class EulerAusmPlusUp
+{
+  public:
+    explicit EulerAusmPlusUp(EulerAusmPlusUpOptions options);
+
+    [[nodiscard]] EulerNumericalFluxResult operator()(const ConservativeState &left, const ConservativeState &right,
+                                                      const Vector2 &normal, const CaloricallyPerfectGas &gas,
+                                                      EulerAusmPlusUpInterface *interface = nullptr) const;
+
+  private:
+    // The bound stateless kernels never inspect this context.
+    EulerAusmPlusUp() : options_{1}
+    {
+    }
+
+    EulerAusmPlusUpOptions options_;
+    friend class EulerBoundFlux;
+};
+
+/// Owns the prepared context and dispatches once per face point.
+class EulerBoundFlux
+{
+  public:
+    [[nodiscard]] EulerNumericalFluxResult operator()(const ConservativeState &left, const ConservativeState &right,
+                                                      const Vector2 &normal, const CaloricallyPerfectGas &gas) const
+    {
+        return evaluate_(ausm_plus_up_, left, right, normal, gas);
+    }
+
+  private:
+    using Evaluate = EulerNumericalFluxResult (*)(const EulerAusmPlusUp &, const ConservativeState &,
+                                                  const ConservativeState &, const Vector2 &,
+                                                  const CaloricallyPerfectGas &);
+
+    EulerBoundFlux(Evaluate evaluate, EulerAusmPlusUp context = {}) : evaluate_(evaluate), ausm_plus_up_(context)
+    {
+    }
+
+    template <EulerFluxKernel kernel> static EulerBoundFlux stateless()
+    {
+        return {[](const EulerAusmPlusUp &, const ConservativeState &left, const ConservativeState &right,
+                   const Vector2 &normal,
+                   const CaloricallyPerfectGas &gas) { return kernel(left, right, normal, gas); }};
+    }
+
+    Evaluate evaluate_;
+    EulerAusmPlusUp ausm_plus_up_;
+
+    friend EulerBoundFlux select_euler_flux(EulerFluxOptions);
+};
 
 /// Validate options and bind a local, allocation-free kernel for the normal path.
 /// States are admissible conservative point values and the normal is unit and
@@ -133,6 +239,6 @@ using EulerFluxKernel = EulerNumericalFluxResult (*)(const ConservativeState &, 
 /// inputs. The bound belongs to the actual flux, including a configured rescue.
 /// Bind outside quadrature. The caller integrates the flux once per face point
 /// and applies it with opposite signs in the two adjacent cells.
-[[nodiscard]] EulerFluxKernel select_euler_flux(EulerFluxOptions options);
+[[nodiscard]] EulerBoundFlux select_euler_flux(EulerFluxOptions options);
 
 } // namespace cfd
