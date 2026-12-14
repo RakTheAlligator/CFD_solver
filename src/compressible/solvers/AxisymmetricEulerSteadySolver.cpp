@@ -59,7 +59,12 @@ EulerLocalSteadyPseudoTimeIdentity pseudo_time_identity(const EulerLocalSteadyOp
 detail::EulerSpatialMode steady_spatial_mode(const EulerLocalSteadyOptions &options, const bool verification)
 {
     if (options.flux.method == EulerNumericalFlux::AusmPlusUp)
-        throw std::invalid_argument("AUSM+-up is available only in transient verification.");
+    {
+        if (!verification)
+            throw std::invalid_argument("Stationary AUSM+-up is available only in verification pilots.");
+        if (options.residual_smoothing.method != EulerResidualSmoothing::None)
+            throw std::invalid_argument("Stationary AUSM+-up requires residual smoothing None.");
+    }
     if (options.flux.method == EulerNumericalFlux::Slau2)
     {
         if (!verification && options.method != EulerLocalSteadyMethod::ForwardEulerLocal)
@@ -158,6 +163,8 @@ const char *to_string(const EulerLocalSteadyFailure failure) noexcept
         return "HLLE_MODEL";
     case EulerLocalSteadyFailure::Slau2Model:
         return "SLAU2_MODEL";
+    case EulerLocalSteadyFailure::AusmPlusUpModel:
+        return "AUSM_PLUS_UP_MODEL";
     case EulerLocalSteadyFailure::Arithmetic:
         return "ARITHMETIC";
     }
@@ -194,6 +201,7 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     const bool hllc{options_.flux.method == EulerNumericalFlux::Hllc};
     const bool hlle{options_.flux.method == EulerNumericalFlux::Hlle};
     const bool slau2{options_.flux.method == EulerNumericalFlux::Slau2};
+    const bool ausm{options_.flux.method == EulerNumericalFlux::AusmPlusUp};
     const bool scalar{options_.method == EulerLocalSteadyMethod::ScalarLUSGS};
     if (hllc)
     {
@@ -210,7 +218,7 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     if (scalar)
         scalar_lusgs_ = std::make_unique<detail::EulerScalarLuSgs>(geometry(), spatial_.boundaries(), gas,
                                                                    options_.collect_timings);
-    if (scalar || experimental_direction_ || hllc || hlle || slau2)
+    if (scalar || experimental_direction_ || hllc || hlle || slau2 || ausm)
     {
         if (scalar || (experimental_direction_ && *experimental_direction_))
             implicit_increment_.resize(mesh.cell_count());
@@ -219,7 +227,7 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
     if (smoothing.method == EulerResidualSmoothing::ImplicitJacobi && smoothing.coefficient != 0.0)
         smoothing_.emplace(mesh, geometry().cell_volumes(), smoothing);
     if (options_.spatial_mode == detail::EulerSpatialMode::Constant && !experimental_direction_ && !scalar_lusgs_ &&
-        !hllc && !hlle && !slau2)
+        !hllc && !hlle && !slau2 && !ausm)
     {
         for (Index face = 0; face < mesh.face_count(); ++face)
             if (mesh.face_adjacencies()[face].is_boundary() && spatial_.face_areas()[face] > 0.0)
@@ -288,6 +296,7 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
 EulerLocalSteadyRestartState AxisymmetricEulerSteadySolver::restart_state() const
 {
     if (experimental_direction_ || options_.flux.fallback == EulerHllcFallback::Hlle ||
+        options_.flux.method == EulerNumericalFlux::AusmPlusUp ||
         (scalar_lusgs_ && options_.flux.method != EulerNumericalFlux::Rusanov))
         throw std::logic_error("Experimental steady updates do not support exact continuation.");
     return {ConservativeField{state()},
@@ -463,6 +472,8 @@ void AxisymmetricEulerSteadySolver::fail(const std::runtime_error &error)
         result_.failure = EulerLocalSteadyFailure::HlleModel;
     else if (dynamic_cast<const EulerSlau2ModelError *>(&error) != nullptr)
         result_.failure = EulerLocalSteadyFailure::Slau2Model;
+    else if (dynamic_cast<const EulerAusmPlusUpModelError *>(&error) != nullptr)
+        result_.failure = EulerLocalSteadyFailure::AusmPlusUpModel;
     else if (result_.failure == EulerLocalSteadyFailure::None)
         result_.failure = EulerLocalSteadyFailure::Arithmetic;
     failure_ = error.what();
@@ -672,6 +683,10 @@ bool AxisymmetricEulerSteadySolver::candidate_assembly_compatible(const Conserva
     catch (const EulerSlau2ModelError &error)
     {
         return reject(error, EulerLocalSteadyFailure::Slau2Model);
+    }
+    catch (const EulerAusmPlusUpModelError &error)
+    {
+        return reject(error, EulerLocalSteadyFailure::AusmPlusUpModel);
     }
     catch (const EulerStateAdmissibilityError &error)
     {

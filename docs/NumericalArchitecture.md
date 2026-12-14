@@ -252,9 +252,12 @@ uses the SLAU2 residual only in its scientific comparisons.
 [SLAU2 integration and limits](AxisymmetricEulerSlau2Integration.md)
 
 The experimental AUSM+-up binding owns a validated numerical context.
-It is available in transient verification and frozen studies. The
-stationary solver, user registry and checkpoint identity exclude it.
-[AUSM+-up formulation and verification](EulerAusmPlusUp.md)
+Transient and stationary verification pilots use that binding with the
+common operator. Stationary pilots can select local Forward Euler or
+Scalar LU-SGS with its frozen Rusanov approximation. The public steady
+constructor, user registry and checkpoint identity exclude AUSM+-up.
+[AUSM+-up formulation and verification](EulerAusmPlusUp.md) ·
+[Stationary qualification](AxisymmetricEulerSteadyAusmPlusUp.md)
 
 With full revolution, $dV=2\pi r\,dx\,dr$ and
 $dS=2\pi r\,ds$ on a meridional edge. The raw cell residual is the

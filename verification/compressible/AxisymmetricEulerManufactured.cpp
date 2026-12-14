@@ -828,7 +828,8 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
             "[--residual-smoothing none|implicit-jacobi --irs-coefficient EPS --irs-sweeps 2|4] "
             "[--restart FILE | --initialize-from FILE] [--checkpoint NEW_FILE] [--stop-after N] [--timings on|off] "
             "[--steady-method forward-euler|scalar-lusgs|block-lusgs] "
-            "[--flux rusanov|hllc|hlle|slau2] [--hllc-fallback reject|rusanov|hlle]");
+            "[--flux rusanov|hllc|hlle|slau2|ausm-plus-up] [--ausm-reference-mach M] "
+            "[--hllc-fallback reject|rusanov|hlle]");
     std::optional<lusgs::SteadyMethod> method;
     std::vector<std::string_view> numerical;
     for (Index i = 0; i < checkpoint.numerical.size(); i += 2)
@@ -846,7 +847,7 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
             numerical.push_back(value);
         }
     }
-    const auto controls{parse_euler_steady_numerics(numerical, true, true)};
+    const auto controls{parse_euler_steady_numerics(numerical, true, true, true)};
     const bool experimental_flux{controls.spatial.flux.method != EulerNumericalFlux::Rusanov};
     if (experimental_flux && (checkpoint.restart || checkpoint.seed || checkpoint.output))
         throw std::invalid_argument("This steady flux experiment does not read or write checkpoints.");
