@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <iostream>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -373,12 +374,12 @@ struct Study
         }
     }
 
-    void evaluate() const
+    void evaluate(const std::optional<double> ausm_reference) const
     {
         const auto &mesh{mesh_ref.get()};
         constexpr std::array methods{EulerNumericalFlux::Rusanov, EulerNumericalFlux::Hllc, EulerNumericalFlux::Hlle,
-                                     EulerNumericalFlux::Slau2};
-        constexpr std::array names{"rusanov", "hllc", "hlle", "slau2"};
+                                     EulerNumericalFlux::Slau2, EulerNumericalFlux::AusmPlusUp};
+        constexpr std::array names{"rusanov", "hllc", "hlle", "slau2", "ausm-plus-up"};
         std::cout << "reference,";
         run.label();
         std::cout << ',' << ref.exact_balance << ',' << ref.projection_pressure << ',' << ref.projection_roundoff
@@ -392,6 +393,13 @@ struct Study
             {
                 if (limit && methods.at(i) != EulerNumericalFlux::Slau2)
                     continue;
+                EulerFluxOptions flux{methods.at(i)};
+                if (flux.method == EulerNumericalFlux::AusmPlusUp)
+                {
+                    if (!ausm_reference)
+                        continue;
+                    flux.ausm_plus_up = EulerAusmPlusUpOptions{*ausm_reference};
+                }
                 const EulerReconstructionLimiterOptions limiter{.method = limit ? ReconstructionLimiter::NishikawaR3
                                                                                 : ReconstructionLimiter::None};
                 AxisymmetricEulerSpatialOperator op{
@@ -402,7 +410,7 @@ struct Study
                     EulerStencilExtent::Automatic,
                     limiter,
                     limit ? EulerPositivity::ConservativeContraction : EulerPositivity::None,
-                    {methods.at(i)}};
+                    flux};
                 EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
                 op.assemble_traced(ref.means, trace, ref.sources);
                 Samples samples{op.geometry(), parity, limit};
@@ -446,16 +454,20 @@ int main(const int argc, char **argv)
     {
         const std::span args{argv, static_cast<cfd::Index>(argc)};
         if (args.size() != 5 && args.size() != 6)
-            throw std::invalid_argument("Usage: cfd_euler_low_mach_boundaries fixture M N quad|hybrid [points]");
-        const Case run{args[1], args[4], number<double>(args[2]), number<cfd::Index>(args[3]), args.size() == 6};
+            throw std::invalid_argument(
+                "Usage: cfd_euler_low_mach_boundaries fixture M N quad|hybrid [points|ausm_reference_mach]");
+        const bool points{args.size() == 6 && std::string_view{args[5]} == "points"};
+        const Case run{args[1], args[4], number<double>(args[2]), number<cfd::Index>(args[3]), points};
+        std::optional<double> ausm_reference;
+        if (args.size() == 6 && !points)
+            ausm_reference = number<double>(args[5]);
         if (!(run.mach >= 1e-4 && run.mach <= .3) || run.n < 4 || run.n > 32 ||
-            (run.topology != "quad" && run.topology != "hybrid") ||
-            (run.print_points && std::string_view{args[5]} != "points"))
+            (run.topology != "quad" && run.topology != "hybrid"))
             throw std::invalid_argument("Invalid Mach number, grid size, topology or points selector.");
         const auto shape{run.topology == "quad" ? EulerTubeCells::Quad : EulerTubeCells::AxialHybrid};
         const auto built{build_mesh(make_euler_tube(run.n, run.n, shape))};
         std::cout << std::scientific << std::setprecision(17);
-        Study{run, built.mesh}.evaluate();
+        Study{run, built.mesh}.evaluate(ausm_reference);
     }
     catch (const std::exception &error)
     {

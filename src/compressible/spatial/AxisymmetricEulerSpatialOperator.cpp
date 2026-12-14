@@ -52,6 +52,10 @@ template <typename Calculate, typename Context> auto with_point_context(Calculat
     {
         throw EulerSlau2ModelError(context() + ": " + error.what());
     }
+    catch (const EulerAusmPlusUpModelError &error)
+    {
+        throw EulerAusmPlusUpModelError(context() + ": " + error.what());
+    }
     catch (const std::runtime_error &error)
     {
         throw std::runtime_error(context() + ": " + error.what());
@@ -520,6 +524,10 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
             catch (const EulerSlau2ModelError &error)
             {
                 throw EulerSlau2ModelError("Euler flux on face " + std::to_string(face) + ": " + error.what());
+            }
+            catch (const EulerAusmPlusUpModelError &error)
+            {
+                throw EulerAusmPlusUpModelError("Euler flux on face " + std::to_string(face) + ": " + error.what());
             }
         }
 

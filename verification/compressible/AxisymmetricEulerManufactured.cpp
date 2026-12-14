@@ -1126,7 +1126,7 @@ int main(const int argc, char **argv)
         const auto args{positional_euler_arguments(arguments)};
         if (args.size() >= 2 && std::string_view{args[1]} == "steady")
             return steady_mms(args, parse_checkpoint_arguments(arguments.subspan(args.size())));
-        const auto controls{parse_euler_reconstruction(arguments.subspan(args.size()))};
+        const auto controls{parse_euler_reconstruction(arguments.subspan(args.size()), false, false, true)};
         const auto &limiter{controls.limiter};
         if (args.size() < 2 || args.size() > 7 ||
             (std::string_view{args[1]} != "axis" && std::string_view{args[1]} != "annulus"))
@@ -1136,7 +1136,8 @@ int main(const int argc, char **argv)
                                         "corner-parity|corner-corrected|corner-wide|corner-linear|corner-point|"
                                         "corner-fixed|limiter-frozen]]]]] [--limiter none|nishikawa-r3] "
                                         "[--limiter-bounds face|wls|vertex] [--positivity none|contraction] "
-                                        "[--flux rusanov|hllc] [--hllc-fallback reject|rusanov]");
+                                        "[--flux rusanov|hllc|ausm-plus-up] [--hllc-fallback reject|rusanov] "
+                                        "[--ausm-reference-mach M] [--ausm-kp Kp] [--ausm-ku Ku]");
         const bool axis{std::string_view{args[1]} == "axis"};
         const Index maximum{args.size() >= 3 ? parse_level(args[2]) : levels.back()};
         const std::string_view topology_name{args.size() >= 4 ? args[3] : "quad"};
@@ -1166,6 +1167,8 @@ int main(const int argc, char **argv)
         if (controls.flux.method == EulerNumericalFlux::Hllc && mode != "ssprk2" && mode != "ssprk2-axis" &&
             mode != "corner-history")
             throw std::invalid_argument("HLLC requires an evolving MMS mode; the frozen decomposition is for Rusanov.");
+        if (controls.flux.ausm_plus_up && mode != "ssprk2" && mode != "ssprk2-axis" && mode != "corner-history")
+            throw std::invalid_argument("AUSM+-up requires an evolving reconstructed MMS mode.");
         if (corner && (!axis || minimum < 16 || maximum > 32))
             throw std::invalid_argument("Corner probes require a tube at N=16 or N=32.");
         if (mode == "exact-boundary" && (axis || topology != EulerTubeCells::Quad))
@@ -1187,6 +1190,13 @@ int main(const int argc, char **argv)
         if (controls.flux.method == EulerNumericalFlux::Hllc)
             std::cout << "flux,hllc," << (controls.flux.fallback == EulerHllcFallback::Reject ? "reject" : "rusanov")
                       << '\n';
+        if (controls.flux.ausm_plus_up)
+        {
+            const auto &ausm{*controls.flux.ausm_plus_up};
+            std::cout << "flux,ausm-plus-up,reject\n"
+                      << "ausm-plus-up," << ausm.reference_mach << ',' << ausm.pressure_diffusion << ','
+                      << ausm.velocity_diffusion << '\n';
+        }
         RegionalNorms previous{};
         Index old_nx{};
         for (const Index nx : levels)

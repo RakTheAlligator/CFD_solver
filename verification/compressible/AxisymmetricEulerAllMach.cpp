@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <iostream>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -63,7 +64,8 @@ void print_norms(const Norms &norms, const std::string_view profile, const long 
     }
 }
 
-void probe(const std::string_view name, const Profile &profile, const Index n)
+void probe(const std::string_view name, const Profile &profile, const Index n,
+           const std::optional<double> ausm_reference)
 {
     const auto built{build_mesh(make_euler_tube(n, n))};
     const auto &mesh{built.mesh};
@@ -72,8 +74,8 @@ void probe(const std::string_view name, const Profile &profile, const Index n)
     std::cout << "reference," << name << ',' << profile.mach << ',' << n << ',' << ref.exact_balance << ','
               << ref.projection_pressure / (profile.mach * profile.mach) << ',' << ref.projection_roundoff << '\n';
     constexpr std::array methods{EulerNumericalFlux::Rusanov, EulerNumericalFlux::Hllc, EulerNumericalFlux::Hlle,
-                                 EulerNumericalFlux::Slau2};
-    constexpr std::array names{"rusanov", "hllc", "hlle", "slau2"};
+                                 EulerNumericalFlux::Slau2, EulerNumericalFlux::AusmPlusUp};
+    constexpr std::array names{"rusanov", "hllc", "hlle", "slau2", "ausm-plus-up"};
     using Boundary = EulerBoundaryConditionType;
     const auto bc{profile.shear ? euler_tube_conditions()
                                 : EulerBoundaryConditions{
@@ -82,8 +84,15 @@ void probe(const std::string_view name, const Profile &profile, const Index n)
     {
         for (Index i = 0; i < methods.size(); ++i)
         {
+            EulerFluxOptions flux{methods.at(i)};
+            if (flux.method == EulerNumericalFlux::AusmPlusUp)
+            {
+                if (!ausm_reference)
+                    continue;
+                flux.ausm_plus_up = EulerAusmPlusUpOptions{*ausm_reference};
+            }
             AxisymmetricEulerSpatialOperator op{
-                mesh, gas, bc, mode, EulerStencilExtent::Automatic, {}, EulerPositivity::None, {methods.at(i)}};
+                mesh, gas, bc, mode, EulerStencilExtent::Automatic, {}, EulerPositivity::None, flux};
             EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
             op.assemble_traced(ref.means, trace, ref.sources);
             CellRates interior(mesh.cell_count()), boundary(mesh.cell_count());
@@ -132,15 +141,19 @@ int main(const int argc, char **argv)
     try
     {
         const std::span args{argv, static_cast<cfd::Index>(argc)};
-        if (args.size() != 4)
-            throw std::invalid_argument("Usage: cfd_axisymmetric_euler_all_mach shear|mms Mach cells_per_direction");
+        if (args.size() != 4 && args.size() != 5)
+            throw std::invalid_argument(
+                "Usage: cfd_axisymmetric_euler_all_mach shear|mms Mach cells_per_direction [ausm_reference_mach]");
         const std::string_view name{args[1]};
         const auto mach{number<double>(args[2])};
         const auto n{number<cfd::Index>(args[3])};
         if ((name != "shear" && name != "mms") || !(mach >= 1e-4 && mach <= .3) || n < 4 || n > 64)
             throw std::invalid_argument("Expected shear or mms, 1e-4 <= Mach <= .3 and 4 to 64 cells per direction.");
         std::cout << std::scientific << std::setprecision(17);
-        probe(name, {name == "shear", mach}, n);
+        std::optional<double> ausm_reference;
+        if (args.size() == 5)
+            ausm_reference = number<double>(args[4]);
+        probe(name, {name == "shear", mach}, n, ausm_reference);
     }
     catch (const std::exception &error)
     {

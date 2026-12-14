@@ -153,36 +153,56 @@ EulerNumericalFluxResult hllc(const ConservativeState &left, const ConservativeS
         return fail(EulerHllcFailure::Representation);
     }
 }
+
+EulerNumericalFluxResult hlle(const ConservativeState &l, const ConservativeState &r, const Vector2 &n,
+                              const CaloricallyPerfectGas &gas)
+{
+    return compute_hlle_flux(l, r, n, gas);
+}
+
+EulerNumericalFluxResult slau2(const ConservativeState &l, const ConservativeState &r, const Vector2 &n,
+                               const CaloricallyPerfectGas &gas)
+{
+    return compute_slau2_flux(l, r, n, gas);
+}
 } // namespace
 
-EulerFluxKernel select_euler_flux(const EulerFluxOptions options)
+EulerBoundFlux select_euler_flux(const EulerFluxOptions options)
 {
+    if (options.method != EulerNumericalFlux::AusmPlusUp && options.ausm_plus_up)
+        throw std::invalid_argument("AUSM+-up parameters belong to AUSM+-up.");
     switch (options.method)
     {
     case EulerNumericalFlux::Rusanov:
         if (options.fallback == EulerHllcFallback::Reject)
-            return compute_rusanov_flux;
+            return EulerBoundFlux::stateless<compute_rusanov_flux>();
         break;
     case EulerNumericalFlux::Hllc:
         switch (options.fallback)
         {
         case EulerHllcFallback::Reject:
-            return hllc<EulerHllcFallback::Reject>;
+            return EulerBoundFlux::stateless<hllc<EulerHllcFallback::Reject>>();
         case EulerHllcFallback::Rusanov:
-            return hllc<EulerHllcFallback::Rusanov>;
+            return EulerBoundFlux::stateless<hllc<EulerHllcFallback::Rusanov>>();
         case EulerHllcFallback::Hlle:
-            return hllc<EulerHllcFallback::Hlle>;
+            return EulerBoundFlux::stateless<hllc<EulerHllcFallback::Hlle>>();
         }
         break;
     case EulerNumericalFlux::Hlle:
         if (options.fallback == EulerHllcFallback::Reject)
-            return [](const ConservativeState &l, const ConservativeState &r, const Vector2 &n,
-                      const CaloricallyPerfectGas &gas) { return compute_hlle_flux(l, r, n, gas); };
+            return EulerBoundFlux::stateless<hlle>();
         break;
     case EulerNumericalFlux::Slau2:
         if (options.fallback == EulerHllcFallback::Reject)
-            return [](const ConservativeState &l, const ConservativeState &r, const Vector2 &n,
-                      const CaloricallyPerfectGas &gas) { return compute_slau2_flux(l, r, n, gas); };
+            return EulerBoundFlux::stateless<slau2>();
+        break;
+    case EulerNumericalFlux::AusmPlusUp:
+        if (!options.ausm_plus_up)
+            throw std::invalid_argument("AUSM+-up requires an explicit reference Mach.");
+        if (options.fallback == EulerHllcFallback::Reject)
+            return {[](const EulerAusmPlusUp &context, const ConservativeState &l, const ConservativeState &r,
+                       const Vector2 &n, const CaloricallyPerfectGas &gas) { return context(l, r, n, gas); },
+                    EulerAusmPlusUp{options.ausm_plus_up.value()}};
         break;
     }
     throw std::invalid_argument("Unsupported Euler numerical flux and fallback combination.");

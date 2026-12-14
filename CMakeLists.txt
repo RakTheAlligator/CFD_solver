@@ -162,6 +162,7 @@ add_library(
     src/compressible/fluxes/EulerHllcFlux.cpp
     src/compressible/fluxes/EulerHlleFlux.cpp
     src/compressible/fluxes/EulerSlau2Flux.cpp
+    src/compressible/fluxes/EulerAusmPlusUpFlux.cpp
     src/compressible/reconstruction/AxisymmetricEulerQuadrature.cpp
     src/compressible/reconstruction/AxisymmetricEulerReconstruction.cpp
     src/compressible/limiters/AxisymmetricEulerLimiter.cpp
@@ -545,6 +546,11 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/verification/compressible/verify_euler_slau2.py"
                     $<TARGET_FILE:cfd_euler_all_mach_flux_probe>)
         set_tests_properties(euler_slau2_reference PROPERTIES LABELS "python;verification")
+        add_test(NAME euler_ausm_plus_up_reference
+            COMMAND "${Python3_EXECUTABLE}" -B
+                    "${PROJECT_SOURCE_DIR}/verification/compressible/verify_euler_ausm_plus_up.py"
+                    $<TARGET_FILE:cfd_euler_all_mach_flux_probe>)
+        set_tests_properties(euler_ausm_plus_up_reference PROPERTIES TIMEOUT 15 LABELS "python;verification")
         add_test(NAME axisymmetric_euler_all_mach_frozen COMMAND cfd_axisymmetric_euler_all_mach mms .03 4)
         set_tests_properties(axisymmetric_euler_all_mach_frozen PROPERTIES LABELS "verification")
         add_test(NAME euler_low_mach_boundary_budget COMMAND cfd_euler_low_mach_boundaries closed .01 4 quad)

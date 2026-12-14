@@ -58,6 +58,8 @@ EulerLocalSteadyPseudoTimeIdentity pseudo_time_identity(const EulerLocalSteadyOp
 
 detail::EulerSpatialMode steady_spatial_mode(const EulerLocalSteadyOptions &options, const bool verification)
 {
+    if (options.flux.method == EulerNumericalFlux::AusmPlusUp)
+        throw std::invalid_argument("AUSM+-up is available only in transient verification.");
     if (options.flux.method == EulerNumericalFlux::Slau2)
     {
         if (!verification && options.method != EulerLocalSteadyMethod::ForwardEulerLocal)

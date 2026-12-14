@@ -90,6 +90,8 @@ void report_flux_selection(std::ostream &out, const EulerFluxOptions &flux)
             return "hlle";
         case EulerNumericalFlux::Slau2:
             return "slau2";
+        case EulerNumericalFlux::AusmPlusUp:
+            break;
         }
         throw std::invalid_argument("Unknown steady numerical flux.");
     }()};
