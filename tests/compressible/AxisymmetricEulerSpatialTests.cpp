@@ -800,9 +800,12 @@ void test_ausm_plus_up_contexts()
                 "Residuals must be repeatable.");
 
     AxisymmetricEulerSolver solver{mesh, field, gas, conditions(true), {.flux = options}};
-    require_throws<std::invalid_argument>([&] { (void)solver.restart_state(); }, "AUSM+-up lacks checkpoint identity.");
+    const auto checkpoint{solver.restart_state()};
+    require(checkpoint.flux == options, "AUSM+-up snapshot retains the complete bound flux identity.");
+    AxisymmetricEulerSolver resumed{mesh, checkpoint, gas, conditions(true), {.flux = options}};
     const auto &done{solver.step(.001)};
     require(done.accepted_steps == 1, "The same parameterized flux must support Forward Euler.");
+    require(done == resumed.step(.001), "Resuming with the same AUSM+-up context reproduces the step.");
 }
 
 } // namespace

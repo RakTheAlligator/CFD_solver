@@ -60,8 +60,9 @@ detail::EulerSpatialMode steady_spatial_mode(const EulerLocalSteadyOptions &opti
 {
     if (options.flux.method == EulerNumericalFlux::AusmPlusUp)
     {
-        if (!verification)
-            throw std::invalid_argument("Stationary AUSM+-up is available only in verification pilots.");
+        if (!verification && options.method != EulerLocalSteadyMethod::ForwardEulerLocal)
+            throw std::invalid_argument(
+                "Local steady AUSM+-up requires ForwardEulerLocal; ScalarLUSGS requires Rusanov.");
         if (options.residual_smoothing.method != EulerResidualSmoothing::None)
             throw std::invalid_argument("Stationary AUSM+-up requires residual smoothing None.");
     }
@@ -296,7 +297,6 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
 EulerLocalSteadyRestartState AxisymmetricEulerSteadySolver::restart_state() const
 {
     if (experimental_direction_ || options_.flux.fallback == EulerHllcFallback::Hlle ||
-        options_.flux.method == EulerNumericalFlux::AusmPlusUp ||
         (scalar_lusgs_ && options_.flux.method != EulerNumericalFlux::Rusanov))
         throw std::logic_error("Experimental steady updates do not support exact continuation.");
     return {ConservativeField{state()},
@@ -322,8 +322,8 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
 {
     if (options_.method != restart.method || static_cast<bool>(scalar_lusgs_) != restart.scalar_lusgs.has_value())
         throw std::invalid_argument("Local Euler restart has an incompatible pseudo-time method.");
-    if (options_.flux.method != restart.flux.method || options_.flux.fallback != restart.flux.fallback)
-        throw std::invalid_argument("Local Euler restart has incompatible flux or fallback policy.");
+    if (options_.flux != restart.flux)
+        throw std::invalid_argument("Local Euler restart has incompatible flux or fallback policy or flux parameters.");
     const auto &smoothing{options_.residual_smoothing};
     if (smoothing.method != restart.residual_smoothing.method ||
         (smoothing.method != EulerResidualSmoothing::None && smoothing != restart.residual_smoothing))
@@ -336,7 +336,9 @@ AxisymmetricEulerSteadySolver::AxisymmetricEulerSteadySolver(
         d.failure <= EulerLocalSteadyFailure::Arithmetic ||
         (result_.hllc && d.failure == EulerLocalSteadyFailure::HllcModel) ||
         (options_.flux.method == EulerNumericalFlux::Hlle && d.failure == EulerLocalSteadyFailure::HlleModel) ||
-        (options_.flux.method == EulerNumericalFlux::Slau2 && d.failure == EulerLocalSteadyFailure::Slau2Model)};
+        (options_.flux.method == EulerNumericalFlux::Slau2 && d.failure == EulerLocalSteadyFailure::Slau2Model) ||
+        (options_.flux.method == EulerNumericalFlux::AusmPlusUp &&
+         d.failure == EulerLocalSteadyFailure::AusmPlusUpModel)};
     if (d.status > EulerLocalSteadyStatus::NumericalFailure || !valid_failure ||
         d.iteration > options_.maximum_iterations || d.observation_iteration > d.iteration ||
         d.rejected_attempts > options_.maximum_rejected_attempts || d.minimum_density != result_.minimum_density ||

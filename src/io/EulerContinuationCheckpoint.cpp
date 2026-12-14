@@ -32,11 +32,14 @@ void put_discretization(std::ostream &out, const detail::EulerSpatialMode mode,
                         const EulerReconstructionLimiterOptions &limiter, const EulerPositivity positivity,
                         const EulerFluxOptions &flux)
 {
-    if (flux.method == EulerNumericalFlux::AusmPlusUp || flux.ausm_plus_up)
-        throw std::invalid_argument("Euler checkpoint: AUSM+-up has no continuation identity.");
     put(out, static_cast<unsigned>(mode), static_cast<unsigned>(limiter.method), static_cast<unsigned>(limiter.bounds),
         limiter.regularization, limiter.reference_length, limiter.reference_density, limiter.reference_speed,
         static_cast<unsigned>(positivity), static_cast<unsigned>(flux.method), static_cast<unsigned>(flux.fallback));
+    if (flux.method == EulerNumericalFlux::AusmPlusUp || flux.ausm_plus_up)
+        (void)select_euler_flux(flux);
+    if (const auto &context{flux.ausm_plus_up})
+        put(out, std::string_view{"AUSMPlusUp-Liou-1"}, context->reference_mach, context->pressure_diffusion,
+            context->velocity_diffusion);
 }
 
 void put_forcing(std::ostream &out, const EulerCheckpointModel &model,
@@ -306,7 +309,7 @@ void get_local_result(std::istream &in, EulerLocalSteadyResult &d)
     get(in, d.mass_flow_relative_imbalance);
     get(in, d.flow_change);
     d.status = get_enum(in, EulerLocalSteadyStatus::NumericalFailure);
-    d.failure = get_enum(in, EulerLocalSteadyFailure::Slau2Model);
+    d.failure = get_enum(in, EulerLocalSteadyFailure::AusmPlusUpModel);
     get_positivity(in, d.positivity);
 }
 

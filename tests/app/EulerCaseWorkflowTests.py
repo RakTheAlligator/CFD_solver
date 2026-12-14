@@ -54,10 +54,15 @@ def check_config(case, directory):
     assert choices == [{'value': 'Rusanov', 'qualification': 'Reference'},
                        {'value': 'HLLC', 'qualification': 'Experimental'},
                        {'value': 'HLLE', 'qualification': 'Experimental'},
-                       {'value': 'SLAU2', 'qualification': 'Experimental'}]
+                       {'value': 'SLAU2', 'qualification': 'Experimental'},
+                       {'value': 'AUSMPlusUp', 'qualification': 'Experimental'}]
     fallback = catalogue['system/fvSchemes', 'convection/fallback']
     assert [choice['value'] for choice in fallback['choices']] == ['Reject', 'Rusanov', 'HLLE']
-    assert 'SLAU2' in run(EXE, '--list-options').stdout
+    mach = catalogue['system/fvSchemes', 'convection/referenceMach']
+    assert mach['required'] and mach['default'] is None and mach['qualification'] == 'Experimental'
+    assert 'AUSMPlusUp flux' in mach['activeWhen']
+    listing = run(EXE, '--list-options').stdout
+    assert all(token in listing for token in ('SLAU2', 'AUSMPlusUp', 'convection/referenceMach'))
     archive = directory / 'validated'
     data = json.loads(run(EXE, '--case', f'{case}/', '--dry-run', '--archive', archive, '--json').stdout)
     assert data == read_json(archive / 'configuration/resolvedConfig.json') and data['mesh'] is None
@@ -70,6 +75,7 @@ def check_config(case, directory):
     assert resolved['system/fvSolution', 'timeIntegration/maximumStepAttempts']['value'] == 20
     assert resolved['system/fvSolution', 'timeIntegration/maximumStepAttempts']['origin'] == 'default'
     assert not resolved['system/fvSolution', 'convergence/residualTolerance']['active']
+    assert not resolved['system/fvSchemes', 'convection/referenceMach']['active']
     text = run(EXE, '--case', case, '--print-config', '--modified').stdout
     assert 'timeIntegration/CFL' in text and '0.4' in text and 'maximumStepAttempts' not in text
     html = directory / 'report.html'
@@ -445,17 +451,18 @@ def check_flux_rejections(transient, steady):
     schemes = 'system/fvSchemes'
     solution = steady / 'system/fvSolution'
     original = solution.read_text(encoding='utf-8')
-    for flux in ('HLLE', 'SLAU2'):
+    for flux in ('HLLE', 'SLAU2', 'AUSMPlusUp'):
         for fallback in ('Rusanov', 'HLLE'):
             expect_error(transient, schemes, lambda s: s.replace('flux HLLC;', f'flux {flux};')
                          .replace('fallback Rusanov;', f'fallback {fallback};'), f'primary {flux} requires Reject')
-    for primary_flux, fallback in (('SLAU2', 'HLLC'), ('HLLC', 'SLAU2'), ('SLAU2', 'SLAU2')):
+    for primary_flux, fallback in (('SLAU2', 'HLLC'), ('HLLC', 'SLAU2'), ('SLAU2', 'SLAU2'),
+                                   ('HLLC', 'AUSMPlusUp'), ('AUSMPlusUp', 'AUSMPlusUp')):
         expect_error(transient, schemes, lambda s: s.replace('flux HLLC;', f'flux {primary_flux};')
                      .replace('fallback Rusanov;', f'fallback {fallback};'), 'convection/fallback', fallback)
     expect_error(steady, schemes, lambda s: s.replace('flux Rusanov;', 'flux HLLC; fallback HLLE;'),
                  'HLLE fallback requires the Transient regime')
     try:
-        for flux in ('HLLE', 'SLAU2'):
+        for flux in ('HLLE', 'SLAU2', 'AUSMPlusUp'):
             def primary(s):
                 return s.replace('flux Rusanov;', f'flux {flux}; fallback Reject;')
             solution.write_text(original.replace('CFL 0.5;', 'method ScalarLUSGS; CFL 0.5;'), encoding='utf-8')
@@ -465,6 +472,23 @@ def check_flux_rejections(transient, steady):
             expect_error(steady, schemes, primary, f'stationary {flux} requires residualSmoothing/type None')
     finally:
         solution.write_text(original, encoding='utf-8')
+    for value, expected in (('', 'missing'), ('0', 'strictly positive'), ('-0.1', 'strictly positive'),
+                            ('nan', 'finite'), ('inf', 'finite'), ('abc', 'finite number'),
+                            ('0.1; referenceMach 0.2', 'Duplicate'), ('1e309', 'Scalar values must be finite'),
+                            ('1e+', 'Malformed scalar exponent')):
+        entry = f' referenceMach {value};' if value else ''
+        location = () if value in ('1e309', '1e+') else ('convection/referenceMach',)
+        expect_error(transient, schemes, lambda s: s.replace('flux HLLC;', f'flux AUSMPlusUp;{entry}')
+                     .replace('fallback Rusanov;', 'fallback Reject;'), *location, expected)
+    for flux in ('Rusanov', 'HLLC', 'HLLE', 'SLAU2'):
+        expect_error(transient, schemes, lambda s: s.replace('flux HLLC;', f'flux {flux}; referenceMach .1;')
+                     .replace('fallback Rusanov;', ''), 'convection/referenceMach', 'inactive')
+    expect_error(transient, schemes, lambda s: s.replace('flux HLLC;', 'flux AUSMPlusUp; referenceMach .1; Kp .3;')
+                 .replace('fallback Rusanov;', 'fallback Reject;'), 'Kp', 'unknown')
+    for case, original_flux in ((transient, 'HLLC'), (steady, 'Rusanov')):
+        expect_error(case, schemes, lambda s: s.replace(f'flux {original_flux};', 'flux AUSMPlusUp; referenceMach .1;')
+                     .replace('fallback Rusanov;', 'fallback Reject;').replace('AxisParity', 'Linear'),
+                     'convection/reconstruction', 'requires Constant or AxisParity')
 
 
 def check_flux_workflow(source, directory, mode):
@@ -473,13 +497,17 @@ def check_flux_workflow(source, directory, mode):
     schemes = case / 'system/fvSchemes'
     selection = schemes.read_text(encoding='utf-8')
     primary = mode != 'hllc-hlle'
-    flux = 'SLAU2' if mode.startswith('slau2-') else 'HLLE'
-    shock = mode == 'slau2-shock'
+    ausm = mode.startswith('ausm-')
+    flux = 'AUSMPlusUp' if ausm else 'SLAU2' if mode.startswith('slau2-') else 'HLLE'
+    shock = mode.endswith('-shock')
+    reference_mach = 2 if shock else .4 if mode.endswith('-steady') else .1
     if primary:
         selection = selection.replace('flux HLLC;', f'flux {flux};').replace('fallback Rusanov;', 'fallback Reject;')
         selection = selection.replace('flux Rusanov;', f'flux {flux}; fallback Reject;')
     else:
         selection = selection.replace('fallback Rusanov;', 'fallback HLLE;')
+    if ausm:
+        selection = selection.replace('flux AUSMPlusUp;', f'flux AUSMPlusUp; referenceMach {reference_mach};')
     if shock:
         selection = selection.replace('reconstruction AxisParity;', 'reconstruction Constant;')
         selection = selection.replace('    limiter { type None; }\n', '')
@@ -489,7 +517,7 @@ def check_flux_workflow(source, directory, mode):
         solution.write_text(solution.read_text(encoding='utf-8').replace('SSP-RK2', 'ForwardEuler'), encoding='utf-8')
 
     seed = None
-    if mode.endswith('-sod') or mode in ('hllc-hlle', 'slau2-double', 'slau2-shock'):
+    if mode.endswith('-sod') or shock or mode in ('hllc-hlle', 'slau2-double'):
         boundaries = case / 'constant/boundaryConditions'
         original = boundaries.read_text(encoding='utf-8')
         if shock:
@@ -540,31 +568,46 @@ def check_flux_workflow(source, directory, mode):
         assert 0 < metadata['hllcFallbackStarPressure'] <= metadata['hllcFallbacks'] < metadata['hllcEvaluations']
         assert metadata['hllcSuccessful'] + metadata['hllcFallbacks'] == metadata['hllcEvaluations']
         assert metadata['hllcFallbackWaveFan'] == metadata['hllcFallbackRepresentation'] == 0
-    if flux == 'SLAU2':
+    if flux == 'SLAU2' or ausm:
         assert metadata['fluxFallbackPolicy'] == 'Reject'
         assert not any(key.startswith('hllc') for key in metadata)
         for action in ('--dry-run', '--prepare'):
             effective = read_options('--case', case, action)
-            assert effective['system/fvSchemes', 'convection/flux']['value'] == 'SLAU2'
+            assert effective['system/fvSchemes', 'convection/flux']['value'] == flux
             assert effective['system/fvSchemes', 'convection/fallback']['value'] == 'Reject'
-    if mode in ('hlle-steady', 'hllc-hlle', 'slau2-steady', 'slau2-sod'):
+            if ausm:
+                mach = effective['system/fvSchemes', 'convection/referenceMach']
+                assert mach['value'] == reference_mach and mach['origin'] == 'input' and mach['default'] is None
+        if ausm:
+            assert metadata['fluxReferenceMach'] == reference_mach
+    if mode in ('hlle-steady', 'hllc-hlle', 'slau2-steady', 'slau2-sod', 'ausm-sod'):
         html = directory / f'{mode}.html'
         run(sys.executable, ROOT / 'tools/reporting/euler_case.py', 'report', full, html)
         warning = f'{flux} is experimental' if primary else 'HLLC with HLLE fallback is experimental'
+        if ausm:
+            warning = 'AUSM+-up is experimental'
+            for document in (terminal, html.read_text(encoding='utf-8')):
+                assert 'convection/referenceMach' in document and str(reference_mach) in document
         for document in (terminal, html.read_text(encoding='utf-8'), ' '.join(data['warnings'])):
             assert warning in document
     initialize(seed, 'InitializeFrom' if seed else 'Uniform', pause=True)
     partial, _ = launch('partial')
-    assert read_json(partial / 'metadata.json')['status'] == 'PAUSED'
+    partial_metadata = read_json(partial / 'metadata.json')
+    assert partial_metadata['status'] == 'PAUSED'
     split = partial / 'checkpoints/final.chk'
     if not primary:
-        assert read_json(partial / 'metadata.json')['hllcFallbacks'] > 0
+        assert partial_metadata['hllcFallbacks'] > 0
+    if mode == 'ausm-sod':
+        assert 0 < partial_metadata['rejected'] < metadata['rejected']
+    if ausm:
+        equivalent = selection.replace(f'referenceMach {reference_mach};', f'referenceMach {reference_mach:.8e};')
+        schemes.write_text(equivalent, encoding='utf-8')
     initialize(split, 'Restart')
     resumed, _ = launch('resumed', expected=2 if shock else 0)
     for relative in ('checkpoints/final.chk', 'fields/final.vtu', 'convergence/balances.csv'):
         assert (full / relative).read_bytes() == (resumed / relative).read_bytes(), (mode, relative)
     assert metadata == read_json(resumed / 'metadata.json')
-    if flux == 'SLAU2':
+    if flux == 'SLAU2' or ausm:
         residual = Path('convergence/residuals.csv')
         whole = (full / residual).read_bytes().splitlines()
         start = (partial / residual).read_bytes().splitlines()
@@ -573,6 +616,23 @@ def check_flux_workflow(source, directory, mode):
             assert whole == start + end[1:], 'Steady resume must not introduce an observation'
         else:
             assert start[-1] == end[1] and whole == start + end[2:]
+
+    if mode == 'ausm-sod':
+        changed = selection.replace('referenceMach 0.1;', 'referenceMach 0.7;')
+        schemes.write_text(changed, encoding='utf-8')
+        initialize(split, 'Restart')
+        assert 'incompatible numerical' in run(EXE, '--case', case, '--prepare', expected=1).stderr
+        initialize(split, 'InitializeFrom', pause=True)
+        switched, _ = launch('changed-mach')
+        switched_info = read_json(switched / 'metadata.json')
+        assert switched_info['accepted'] == 1 and switched_info['fluxReferenceMach'] == .7
+        high = directory / 'ausm-sod-high'
+        shutil.copytree(case, high)
+        schemes.write_text(selection, encoding='utf-8')
+        run(REFERENCE, 'ausm-context', case, high)
+        initialize(split, 'Restart')
+        solution.write_text(solution.read_text(encoding='utf-8').replace('CFL 0.4;', 'CFL 0.3;'), encoding='utf-8')
+        assert 'incompatible numerical' in run(EXE, '--case', case, '--prepare', expected=1).stderr
 
     if mode in ('hlle-steady', 'hllc-hlle'):
         alternatives = (('flux Rusanov;', 'flux HLLC;') if primary else ('flux HLLC; fallback Rusanov;',))
@@ -618,8 +678,9 @@ def main():
         check_steady_hllc(steady, directory, steady_completed)
         check_flux_rejections(transient, steady)
         for mode in ('hlle-forward', 'hlle-sod', 'hllc-hlle', 'hlle-steady',
-                     'slau2-forward', 'slau2-sod', 'slau2-double', 'slau2-steady', 'slau2-shock'):
-            check_flux_workflow(steady if mode.endswith('-steady') or mode == 'slau2-shock' else transient,
+                     'slau2-forward', 'slau2-sod', 'slau2-double', 'slau2-steady', 'slau2-shock',
+                     'ausm-forward', 'ausm-sod', 'ausm-steady', 'ausm-shock'):
+            check_flux_workflow(steady if mode.endswith(('-steady', '-shock')) else transient,
                                 directory, mode)
         reporter = ROOT / 'tools/reporting/euler_case.py'
         diff = run(sys.executable, reporter, 'compare', completed, steady_completed, '--all').stdout

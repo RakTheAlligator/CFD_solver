@@ -31,7 +31,7 @@ void equal_fields(const ConservativeField &a, const ConservativeField &b)
 }
 
 void check_steady(const std::filesystem::path &path, const EulerCheckpointModel &model,
-                  const ConservativeField &initial, const EulerNumericalFlux flux, const bool shock = false)
+                  const ConservativeField &initial, const EulerFluxOptions flux, const bool shock = false)
 {
     const EulerLocalSteadyOptions options{.cfl = shock ? .25 : .5,
                                           .maximum_iterations = 20,
@@ -42,7 +42,7 @@ void check_steady(const std::filesystem::path &path, const EulerCheckpointModel 
                                           .reference_velocity = 300,
                                           .spatial_mode = shock ? EulerSpatialDiscretization::Constant
                                                                 : EulerSpatialDiscretization::PolynomialParity,
-                                          .flux = {flux}};
+                                          .flux = flux};
     const EulerLocalCheckpointConfiguration configuration{model, options, {}, {}, "Euler file case; steady"};
     const auto saved{read_euler_checkpoint(path, configuration)};
     AxisymmetricEulerSteadySolver direct{model.mesh, initial, model.gas, model.boundaries, options};
@@ -62,7 +62,7 @@ void check_steady(const std::filesystem::path &path, const EulerCheckpointModel 
 void check_transient(const std::filesystem::path &path, const EulerCheckpointModel &model,
                      const ConservativeField &initial, const std::string_view mode)
 {
-    const bool seed_case{mode == "hlle-sod" || mode == "slau2-sod" || mode == "hllc-hlle"};
+    const bool seed_case{mode == "hlle-sod" || mode == "slau2-sod" || mode == "hllc-hlle" || mode == "ausm-sod"};
     const bool double_rarefaction{mode == "slau2-double"};
     const double target{double_rarefaction ? .05 : seed_case ? .02 : .0002};
     AxisymmetricEulerOptions options{.cfl = .4,
@@ -75,7 +75,9 @@ void check_transient(const std::filesystem::path &path, const EulerCheckpointMod
         options.flux = {EulerNumericalFlux::Hlle};
     if (mode.starts_with("slau2-"))
         options.flux = {EulerNumericalFlux::Slau2};
-    if (mode == "hlle-forward" || mode == "slau2-forward")
+    if (mode.starts_with("ausm-"))
+        options.flux = {EulerNumericalFlux::AusmPlusUp, EulerHllcFallback::Reject, EulerAusmPlusUpOptions{.1}};
+    if (mode.ends_with("-forward"))
         options.time_integrator = EulerTimeIntegrator::ForwardEuler;
     if (mode == "hllc-hlle")
     {
@@ -145,10 +147,48 @@ void check_transient(const std::filesystem::path &path, const EulerCheckpointMod
         check_sensitivity(changed, "The fixture must distinguish WLS bounds from the default vertex bounds");
     }
 }
+
+void check_application_flux_contexts(const std::filesystem::path &low, const std::filesystem::path &high)
+{
+    const auto a{read_euler_case(low)}, b{read_euler_case(high)};
+    const auto &settings{a.settings()};
+    const auto built{build_euler_case_mesh(settings.mesh)};
+    const auto &mesh{built.mesh};
+    const auto bc{resolve_euler_boundaries(mesh, settings.boundaries)};
+    ConservativeField field{mesh.cell_count(), settings.gas.to_conservative({1, .1, 0, 1})};
+    for (Index cell = 0; cell < field.size(); ++cell)
+        if (mesh.cell_centers()[cell].x > .5)
+            field.set_state(cell, settings.gas.to_conservative({1, .1, 0, 1.01}));
+
+    const auto from_low{std::get<TransientCaseOptions>(settings.solver).solver};
+    const auto from_high{std::get<TransientCaseOptions>(b.settings().solver).solver};
+    auto expected_options{from_low};
+    expected_options.flux = {EulerNumericalFlux::AusmPlusUp, EulerHllcFallback::Reject, EulerAusmPlusUpOptions{.1}};
+    AxisymmetricEulerSolver expected_low{mesh, field, settings.gas, bc, expected_options};
+    expected_options.flux = {EulerNumericalFlux::AusmPlusUp, EulerHllcFallback::Reject, EulerAusmPlusUpOptions{.7}};
+    AxisymmetricEulerSolver expected_high{mesh, field, settings.gas, bc, expected_options};
+    AxisymmetricEulerSolver actual_low{mesh, field, settings.gas, bc, from_low};
+    AxisymmetricEulerSolver actual_high{mesh, field, settings.gas, bc, from_high};
+    for (const double target : {.0001, .0002})
+    {
+        require(actual_low.step(target) == expected_low.step(target),
+                "The low reference Mach changes only its operator");
+        require(actual_high.step(target) == expected_high.step(target),
+                "The high reference Mach changes only its operator");
+        equal_fields(actual_low.state(), expected_low.state());
+        equal_fields(actual_high.state(), expected_high.state());
+    }
+    require(!std::ranges::equal(actual_low.state().density(), actual_high.state().density()),
+            "The application fixture distinguishes the two configured Mach cutoffs");
+}
 } // namespace
 
 int main(const int argc, char **argv)
 {
+    if (argc == 4 && std::string_view{argv[1]} == "ausm-context")
+        return cfd::test::finish_tests(cfd::test::run_test("Coexisting AUSM+-up operators with dictionary contexts",
+                                                           [&] { check_application_flux_contexts(argv[2], argv[3]); }),
+                                       "Euler file configuration");
     if (argc != 3)
         return 2;
     const std::span args{argv, static_cast<std::size_t>(argc)};
@@ -164,10 +204,10 @@ int main(const int argc, char **argv)
     if (mode == "transient-nondefault-r3")
         inlet.pressure = 103500;
     using BC = EulerBoundaryConditionType;
-    const bool sod{mode == "sod-seed" || mode == "hlle-sod" || mode == "slau2-sod"};
+    const bool sod{mode == "sod-seed" || mode == "hlle-sod" || mode == "slau2-sod" || mode == "ausm-sod"};
     const bool asymmetric{mode == "asymmetric-seed" || mode == "hllc-hlle"};
     const bool rarefaction{mode == "double-seed" || mode == "slau2-double"};
-    const bool shock{mode == "shock-seed" || mode == "slau2-shock"};
+    const bool shock{mode == "shock-seed" || mode == "slau2-shock" || mode == "ausm-shock"};
     constexpr double compression{8.0 / 3.0};
     const PrimitiveState shock_left{1, 1, 0, 5.0 / 28.0}, shock_right{compression, 1 / compression, 0, 45.0 / 56.0};
     const auto inlet_bc{sod || asymmetric || rarefaction ? EulerBoundaryCondition{BC::Transmissive}
@@ -202,11 +242,16 @@ int main(const int argc, char **argv)
                                     const AxisymmetricEulerSolver seed{model.mesh, initial, gas, bc};
                                     write_euler_checkpoint(args[2], config, {seed.restart_state()});
                                 }
+                                else if (mode == "ausm-steady" || mode == "ausm-shock")
+                                    check_steady(args[2], model, initial,
+                                                 {EulerNumericalFlux::AusmPlusUp, EulerHllcFallback::Reject,
+                                                  EulerAusmPlusUpOptions{shock ? 2. : .4}},
+                                                 shock);
                                 else if (mode == "steady" || mode == "hlle-steady" || mode == "slau2-steady" || shock)
                                     check_steady(args[2], model, initial,
-                                                 mode == "steady"        ? EulerNumericalFlux::Rusanov
-                                                 : mode == "hlle-steady" ? EulerNumericalFlux::Hlle
-                                                                         : EulerNumericalFlux::Slau2,
+                                                 {mode == "steady"        ? EulerNumericalFlux::Rusanov
+                                                  : mode == "hlle-steady" ? EulerNumericalFlux::Hlle
+                                                                          : EulerNumericalFlux::Slau2},
                                                  shock);
                                 else
                                     check_transient(args[2], model, initial, mode);

@@ -311,16 +311,22 @@ SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *stead
         r.choice<Flux>("convection/flux", Flux::Rusanov,
                        {"Internal numerical flux",
                         {},
-                        "Steady HLLC, HLLE and SLAU2 require ForwardEulerLocal and residualSmoothing/type None"},
+                        "AUSMPlusUp requires Constant or AxisParity. Steady HLLC, HLLE, SLAU2 and AUSMPlusUp require "
+                        "ForwardEulerLocal and residualSmoothing/type None"},
                        {{"Rusanov", Flux::Rusanov},
                         {"HLLC", Flux::Hllc, Experimental},
                         {"HLLE", Flux::Hlle, Experimental},
-                        {"SLAU2", Flux::Slau2, Experimental}})};
+                        {"SLAU2", Flux::Slau2, Experimental},
+                        {"AUSMPlusUp", Flux::AusmPlusUp, Experimental}})};
+    const bool uses_ausm{flux == Flux::AusmPlusUp};
+    if (uses_ausm && reconstruction == Space::Linear)
+        r.reject("convection/reconstruction", "AUSMPlusUp requires Constant or AxisParity in file-based cases");
     if (steady != nullptr && flux != Flux::Rusanov)
     {
-        const std::string label{flux == Flux::Hllc   ? "stationary HLLC"
-                                : flux == Flux::Hlle ? "stationary HLLE"
-                                                     : "stationary SLAU2"};
+        const std::string label{flux == Flux::Hllc    ? "stationary HLLC"
+                                : flux == Flux::Hlle  ? "stationary HLLE"
+                                : flux == Flux::Slau2 ? "stationary SLAU2"
+                                                      : "stationary AUSMPlusUp"};
         if (steady->method != EulerLocalSteadyMethod::ForwardEulerLocal)
             r.reject("convection/flux", label + " requires ForwardEulerLocal; ScalarLUSGS requires Rusanov");
         if (steady->residual_smoothing.method != EulerResidualSmoothing::None)
@@ -330,8 +336,8 @@ SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *stead
         "convection/fallback", Fallback::Reject,
         {"Policy for interior flux model failures",
          {},
-         "Primary HLLE and SLAU2 accept only Reject; HLLC with HLLE fallback requires the Transient regime",
-         "HLLC, HLLE or SLAU2 flux",
+         "Primary HLLE, SLAU2 and AUSMPlusUp accept only Reject; HLLC with HLLE fallback requires the Transient regime",
+         "HLLC, HLLE, SLAU2 or AUSMPlusUp flux",
          Experimental,
          flux != Flux::Rusanov},
         {{"Reject", Fallback::Reject, Experimental},
@@ -341,8 +347,16 @@ SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *stead
         r.reject("convection/fallback", "primary HLLE requires Reject");
     if (flux == Flux::Slau2 && fallback != Fallback::Reject)
         r.reject("convection/fallback", "primary SLAU2 requires Reject");
+    if (uses_ausm && fallback != Fallback::Reject)
+        r.reject("convection/fallback", "primary AUSMPlusUp requires Reject");
     if (steady != nullptr && fallback == Fallback::Hlle)
         r.reject("convection/fallback", "HLLC with HLLE fallback requires the Transient regime");
+    const double reference_mach{
+        r.number("convection/referenceMach", 0,
+                 {"AUSM+-up reference Mach", {}, positive, "AUSMPlusUp flux", Experimental, uses_ausm, true}, 0)};
+    EulerFluxOptions flux_options{flux, fallback};
+    if (uses_ausm)
+        flux_options.ausm_plus_up.emplace(EulerAusmPlusUpOptions{reference_mach});
     EulerReconstructionLimiterOptions limiter;
     limiter.method = r.choice<Limiter>("convection/limiter/type", limiter.method,
                                        {"Slope limiter", {}, {}, "Linear or AxisParity", Reference, reconstructed},
@@ -372,7 +386,7 @@ SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *stead
         {{"None", Positivity::None}, {"Contraction", Positivity::ConservativeContraction, Experimental}})};
     r.derived("convection/gradientMethod", "Gradient method used by reconstruction",
               std::string{"WeightedLeastSquares"}, reconstructed);
-    return {reconstruction, limiter, positivity, {flux, fallback}};
+    return {reconstruction, limiter, positivity, flux_options};
 }
 
 void steady_options(Registry &r, EulerLocalSteadyOptions &s, const bool active)

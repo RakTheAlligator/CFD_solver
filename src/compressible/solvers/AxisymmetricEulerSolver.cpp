@@ -183,8 +183,6 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Co
 
 AxisymmetricEulerRestartState AxisymmetricEulerSolver::restart_state() const
 {
-    if (options_.flux.method == EulerNumericalFlux::AusmPlusUp)
-        throw std::invalid_argument("Euler continuation does not yet support AUSM+-up parameters.");
     return {ConservativeField{state()},      result_,      fallback_points_, first_stage_fallback_count_,
             additional_cell_sources_.size(), options_.flux};
 }
@@ -196,10 +194,8 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Ax
     : AxisymmetricEulerSolver(mesh_ref, restart.conservative, gas, std::move(conditions), options,
                               additional_cell_sources)
 {
-    if (options.flux.method == EulerNumericalFlux::AusmPlusUp || restart.flux.ausm_plus_up)
-        throw std::invalid_argument("Euler continuation does not yet support AUSM+-up parameters.");
-    if (restart.flux.method != options.flux.method || restart.flux.fallback != options.flux.fallback)
-        throw std::invalid_argument("Euler restart has incompatible flux or fallback policy.");
+    if (restart.flux != options.flux)
+        throw std::invalid_argument("Euler restart has incompatible flux or fallback policy or flux parameters.");
     const auto &d{restart.diagnostics};
     for (const double value :
          {d.time, d.time_step, d.cfl, d.radial_pressure_source_rate, d.boundary_outflow_rate.mass,

@@ -118,6 +118,10 @@ constexpr std::string_view steady_hllc_qualification{
 
 std::string_view flux_qualification(const std::span<const Parameter> parameters)
 {
+    if (selected(parameters, "convection/flux", "AUSMPlusUp"))
+        return "AUSM+-up is experimental with policy Reject and an explicit reference Mach. Steady runs require "
+               "ForwardEulerLocal and no IRS. See docs/AxisymmetricEulerAusmPlusUpIntegration.md for the tested "
+               "configurations and scientific limits.";
     if (selected(parameters, "convection/flux", "SLAU2"))
         return "SLAU2 is experimental with policy Reject. Steady runs require ForwardEulerLocal and no IRS. "
                "See docs/AxisymmetricEulerSlau2Integration.md for the qualified cases.";

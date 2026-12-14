@@ -392,8 +392,7 @@ void compare_local(const cfd::AxisymmetricEulerSteadySolver &a, const cfd::Axisy
     require(left.diagnostics == right.diagnostics && left.monitor == right.monitor &&
                 left.local_steps == right.local_steps && left.regions == right.regions &&
                 left.failure_message == right.failure_message && left.residual_smoothing == right.residual_smoothing &&
-                left.method == right.method && left.scalar_lusgs == right.scalar_lusgs &&
-                left.flux.method == right.flux.method && left.flux.fallback == right.flux.fallback,
+                left.method == right.method && left.scalar_lusgs == right.scalar_lusgs && left.flux == right.flux,
             "The complete accepted and observed local histories must match.");
 }
 
@@ -416,7 +415,9 @@ void test_local_resume()
           std::pair{EulerSpatialDiscretization::Constant, EulerNumericalFlux::Hlle},
           std::pair{EulerSpatialDiscretization::PolynomialParity, EulerNumericalFlux::Hlle},
           std::pair{EulerSpatialDiscretization::Constant, EulerNumericalFlux::Slau2},
-          std::pair{EulerSpatialDiscretization::PolynomialParity, EulerNumericalFlux::Slau2}})
+          std::pair{EulerSpatialDiscretization::PolynomialParity, EulerNumericalFlux::Slau2},
+          std::pair{EulerSpatialDiscretization::Constant, EulerNumericalFlux::AusmPlusUp},
+          std::pair{EulerSpatialDiscretization::PolynomialParity, EulerNumericalFlux::AusmPlusUp}})
     {
         EulerLocalSteadyOptions options{.maximum_iterations = 30,
                                         .check_interval = 3,
@@ -424,6 +425,9 @@ void test_local_resume()
                                         .consecutive_checks = 4,
                                         .spatial_mode = mode,
                                         .flux = {flux}};
+        const bool ausm{flux == EulerNumericalFlux::AusmPlusUp};
+        if (ausm)
+            options.flux.ausm_plus_up.emplace(EulerAusmPlusUpOptions{.4});
         if (mode == EulerSpatialDiscretization::PolynomialParity)
         {
             options.limiter.method = ReconstructionLimiter::NishikawaR3;
@@ -475,34 +479,36 @@ void test_local_resume()
             require(seeded.diagnostics().iteration == 0 && !seeded.restart_state().monitor.observed,
                     "An explicit seed starts a new convergence history.");
         }
-        if (flux == EulerNumericalFlux::Slau2 && mode == EulerSpatialDiscretization::PolynomialParity)
+        if ((flux == EulerNumericalFlux::Slau2 || ausm) && mode == EulerSpatialDiscretization::PolynomialParity)
         {
-            for (const auto historical :
-                 {EulerNumericalFlux::Rusanov, EulerNumericalFlux::Hllc, EulerNumericalFlux::Hlle})
+            const auto check_seed = [&](const auto &from, const ConservativeField &means,
+                                        const EulerLocalSteadyOptions &next) {
+                AxisymmetricEulerSteadySolver initialized{
+                    built.mesh, read_euler_initial_field(from, model), gas, bc, next, regions};
+                AxisymmetricEulerSteadySolver fresh{built.mesh, means, gas, bc, next, regions};
+                compare_local(initialized, fresh);
+                (void)initialized.iterate();
+                (void)fresh.iterate();
+                compare_local(initialized, fresh);
+            };
+            for (const auto historical : {EulerNumericalFlux::Rusanov, EulerNumericalFlux::Hllc,
+                                          EulerNumericalFlux::Hlle, EulerNumericalFlux::Slau2})
             {
+                if (historical == flux)
+                    continue;
                 auto other{configuration};
-                other.solver.flux.method = historical;
-                const auto historical_path{directory.path /
-                                           (std::to_string(static_cast<unsigned>(historical)) + "-seed.chk")};
+                other.solver.flux = {historical};
+                const auto historical_path{
+                    directory.path / (label + "-" + std::to_string(static_cast<unsigned>(historical)) + "-seed.chk")};
                 AxisymmetricEulerSteadySolver origin{built.mesh, uniform, gas, bc, other.solver, regions};
                 (void)origin.iterate();
                 write_euler_checkpoint(historical_path, other, origin.restart_state());
                 require_throws_with_message<std::runtime_error>([&] { (void)read_euler_checkpoint(path, other); },
                                                                 "incompatible numerical",
-                                                                "SLAU2 uses its own identity");
+                                                                "The alternative flux has a different identity");
                 require_throws_with_message<std::runtime_error>(
                     [&] { (void)read_euler_checkpoint(historical_path, configuration); }, "incompatible numerical",
-                    "Resume from a historical flux to SLAU2 must fail");
-                const auto check_seed = [&](const auto &from, const ConservativeField &means,
-                                            const EulerLocalSteadyOptions &next) {
-                    AxisymmetricEulerSteadySolver initialized{
-                        built.mesh, read_euler_initial_field(from, model), gas, bc, next, regions};
-                    AxisymmetricEulerSteadySolver fresh{built.mesh, means, gas, bc, next, regions};
-                    compare_local(initialized, fresh);
-                    (void)initialized.iterate();
-                    (void)fresh.iterate();
-                    compare_local(initialized, fresh);
-                };
+                    "Resume between different fluxes must fail");
                 check_seed(path, resumed.state(), other.solver);
                 check_seed(historical_path, origin.state(), options);
             }
@@ -510,7 +516,7 @@ void test_local_resume()
                 const EulerLocalCheckpointConfiguration incompatible{model, changed, regions};
                 require_throws_with_message<std::runtime_error>(
                     [&] { (void)read_euler_checkpoint(path, incompatible); }, "incompatible numerical",
-                    "The local SLAU2 restart requires the same discretization and pseudo-time identity");
+                    "Local restart requires the same discretization and pseudo-time identity");
             };
             auto changed{options};
             changed.positivity = EulerPositivity::None;
@@ -524,6 +530,16 @@ void test_local_resume()
             changed = options;
             changed.cfl *= .5;
             reject(changed);
+            if (ausm)
+            {
+                changed = options;
+                changed.flux.ausm_plus_up->reference_mach *= .5;
+                reject(changed);
+                require_throws<std::invalid_argument>(
+                    [&] { (void)AxisymmetricEulerSteadySolver{built.mesh, snapshot, gas, bc, changed, regions}; },
+                    "In-memory local restart also fixes the reference Mach");
+                check_seed(path, resumed.state(), changed);
+            }
         }
     }
 
@@ -825,12 +841,15 @@ void test_transient_experimental_resume()
     using Flux = EulerNumericalFlux;
     using Fallback = EulerHllcFallback;
     using Time = EulerTimeIntegrator;
+    const EulerFluxOptions ausm{Flux::AusmPlusUp, Fallback::Reject, EulerAusmPlusUpOptions{.4}};
     const std::array cases{std::pair{EulerFluxOptions{Flux::Rusanov}, Time::SspRk2},
                            std::pair{EulerFluxOptions{Flux::Hllc, Fallback::Rusanov}, Time::SspRk2},
                            std::pair{EulerFluxOptions{Flux::Hlle}, Time::ForwardEuler},
                            std::pair{EulerFluxOptions{Flux::Hlle}, Time::SspRk2},
                            std::pair{EulerFluxOptions{Flux::Slau2}, Time::ForwardEuler},
                            std::pair{EulerFluxOptions{Flux::Slau2}, Time::SspRk2},
+                           std::pair{ausm, Time::ForwardEuler},
+                           std::pair{ausm, Time::SspRk2},
                            std::pair{EulerFluxOptions{Flux::Hllc, Fallback::Hlle}, Time::SspRk2}};
     for (const auto &[flux, time] : cases)
     {
@@ -944,14 +963,25 @@ void test_transient_experimental_resume()
                                {restarted.restart_state(), resumed.restart_state(), resumed_history});
         require(read_bytes(full_path) == read_bytes(resumed_path),
                 "Transient split and uninterrupted checkpoint bytes must match.");
-        if (flux.method == Flux::Slau2)
+        if (flux.method == Flux::Slau2 || flux.method == Flux::AusmPlusUp)
         {
             const auto reject = [&](const AxisymmetricEulerOptions &changed) {
                 auto incompatible{config};
                 incompatible.solver = changed;
                 require_throws_with_message<std::runtime_error>(
                     [&] { (void)read_euler_checkpoint(path, incompatible); }, "incompatible numerical",
-                    "The SLAU2 checkpoint fixes the transient numerical identity");
+                    "The checkpoint fixes the transient numerical identity");
+            };
+            const auto check_seed = [&](const auto &from, const ConservativeField &means,
+                                        const AxisymmetricEulerOptions &next) {
+                AxisymmetricEulerSolver initialized{mesh,   read_euler_initial_field(from, model), gas, bc, next,
+                                                    forcing};
+                AxisymmetricEulerSolver fresh{mesh, means, gas, bc, next, forcing};
+                equal_fields(initialized.state(), fresh.state());
+                require(initialized.diagnostics().accepted_steps == 0 && initialized.diagnostics().time == 0 &&
+                            initialized.evaluate_steady_residual().absolute_residual ==
+                                fresh.evaluate_steady_residual().absolute_residual,
+                        "Initialization from another flux only transfers the means");
             };
             auto changed{options};
             changed.positivity = EulerPositivity::None;
@@ -968,10 +998,30 @@ void test_transient_experimental_resume()
             changed = options;
             changed.cfl *= .5;
             reject(changed);
-            for (const auto historical : {Flux::Rusanov, Flux::Hllc, Flux::Hlle})
+            if (flux.method == Flux::AusmPlusUp)
             {
                 changed = options;
-                changed.flux.method = historical;
+                changed.flux.ausm_plus_up->reference_mach *= .5;
+                reject(changed);
+                require_throws<std::invalid_argument>(
+                    [&] { (void)AxisymmetricEulerSolver{mesh, snapshot.solver, gas, bc, changed, forcing}; },
+                    "In-memory transient restart also fixes the reference Mach");
+                check_seed(path, snapshot.solver.conservative, changed);
+                changed = options;
+                changed.flux.ausm_plus_up->pressure_diffusion *= .5;
+                reject(changed);
+                changed = options;
+                changed.flux.ausm_plus_up->velocity_diffusion *= .5;
+                reject(changed);
+                require(read_bytes(path).find("AUSMPlusUp-Liou-1") != std::string::npos,
+                        "The checkpoint carries the AUSM+-up formulation tag");
+            }
+            for (const auto historical : {Flux::Rusanov, Flux::Hllc, Flux::Hlle, Flux::Slau2})
+            {
+                if (historical == flux.method)
+                    continue;
+                changed = options;
+                changed.flux = {historical};
                 reject(changed);
                 auto other{config};
                 other.solver = changed;
@@ -983,18 +1033,7 @@ void test_transient_experimental_resume()
                 write_euler_checkpoint(historical_path, other, {origin.restart_state()});
                 require_throws_with_message<std::runtime_error>(
                     [&] { (void)read_euler_checkpoint(historical_path, config); }, "incompatible numerical",
-                    "Resume from a historical flux to SLAU2 must fail");
-                const auto check_seed = [&](const auto &from, const ConservativeField &means,
-                                            const AxisymmetricEulerOptions &next) {
-                    AxisymmetricEulerSolver initialized{mesh,   read_euler_initial_field(from, model), gas, bc, next,
-                                                        forcing};
-                    AxisymmetricEulerSolver fresh{mesh, means, gas, bc, next, forcing};
-                    equal_fields(initialized.state(), fresh.state());
-                    require(initialized.diagnostics().accepted_steps == 0 && initialized.diagnostics().time == 0 &&
-                                initialized.evaluate_steady_residual().absolute_residual ==
-                                    fresh.evaluate_steady_residual().absolute_residual,
-                            "Initialization from another flux only transfers the means");
-                };
+                    "Resume between different fluxes must fail");
                 check_seed(path, snapshot.solver.conservative, changed);
                 check_seed(historical_path, origin.state(), options);
             }
@@ -1089,7 +1128,7 @@ void test_transient_restart_and_initialization()
     equal_fields(resumed.state(), continuous.state());
 }
 
-void test_slau2_terminal_checkpoint()
+void test_flux_failure_checkpoint(const cfd::EulerFluxOptions flux, const cfd::EulerLocalSteadyFailure failure)
 {
     using namespace cfd;
     Directory directory;
@@ -1102,7 +1141,7 @@ void test_slau2_terminal_checkpoint()
     const CaloricallyPerfectGas gas{1.4, 287};
     const EulerCheckpointModel model{mesh, gas, bc};
     const ConservativeField rest{mesh.cell_count(), gas.to_conservative({1e300, 0, 0, 1e300})};
-    const EulerLocalSteadyOptions options{.cfl = .5, .maximum_step_attempts = 1, .flux = {EulerNumericalFlux::Slau2}};
+    EulerLocalSteadyOptions options{.cfl = .5, .maximum_step_attempts = 1, .flux = flux};
     AxisymmetricEulerSolver spectrum{mesh, rest, gas, bc, {.flux = options.flux}};
     const double scale{spectrum.evaluate_cfl().cell_wave_sums[1] / options.cfl};
     const std::array sources{EulerIntegralQuantities{}, EulerIntegralQuantities{0, scale * 6e302, 0, scale * 6e305},
@@ -1111,15 +1150,37 @@ void test_slau2_terminal_checkpoint()
     AxisymmetricEulerSteadySolver original{mesh, rest, gas, bc, options, {}, sources};
     const auto failed{original.iterate()};
     require(failed.status == EulerLocalSteadyStatus::NumericalFailure && failed.iteration == 0 &&
-                failed.rejected_attempts == 1 && failed.failure == EulerLocalSteadyFailure::Slau2Model,
-            "An actual SLAU2 model failure must leave the accepted state and a terminal diagnostic");
-    const auto path{directory.path / "slau2-failed.chk"};
+                failed.rejected_attempts == 1 && failed.failure == failure,
+            "An actual flux model failure must leave the accepted state and a terminal diagnostic");
+    const auto path{directory.path / "failed.chk"};
     write_euler_checkpoint(path, configuration, original.restart_state());
     AxisymmetricEulerSteadySolver restored{mesh,   read_euler_checkpoint(path, configuration), gas, bc, options, {},
                                            sources};
-    require(restored.iterate() == failed, "A restored SLAU2 failure stays terminal");
+    require(restored.iterate() == failed, "A restored model failure stays terminal");
     equal_fields(restored.state(), rest);
     compare_local(original, restored);
+
+    if (flux.method == EulerNumericalFlux::AusmPlusUp)
+    {
+        options.maximum_step_attempts = 8;
+        const EulerLocalCheckpointConfiguration retry_config{model, options, {}, sources};
+        AxisymmetricEulerSteadySolver continuous{mesh, rest, gas, bc, options, {}, sources};
+        const auto accepted{continuous.iterate()};
+        require(accepted.iteration == 1 && accepted.rejected_attempts > 0 && accepted.step_scale < 1,
+                "The resumed run must have a rejected candidate in its history");
+        const auto split{directory.path / "split.chk"};
+        write_euler_checkpoint(split, retry_config, continuous.restart_state());
+        AxisymmetricEulerSteadySolver resumed{mesh,   read_euler_checkpoint(split, retry_config), gas, bc, options, {},
+                                              sources};
+        compare_local(continuous, resumed);
+        (void)continuous.iterate();
+        (void)resumed.iterate();
+        compare_local(continuous, resumed);
+        const auto full{directory.path / "full.chk"}, replay{directory.path / "replay.chk"};
+        write_euler_checkpoint(full, retry_config, continuous.restart_state());
+        write_euler_checkpoint(replay, retry_config, resumed.restart_state());
+        require(read_bytes(full) == read_bytes(replay), "Recovered and resumed AUSM+-up checkpoint bytes must match.");
+    }
 }
 
 std::size_t next_line(const std::string &text, const std::size_t start)
@@ -1244,12 +1305,18 @@ int main()
     failures +=
         cfd::test::run_test("version 2 stationary HLLC continuation and initialization", test_local_hllc_resume);
     failures += cfd::test::run_test("version 2 IRS continuation and initialization", test_local_irs_resume);
-    failures += cfd::test::run_test("version 2 reconstructed SSP-RK2 and HLLC continuation",
-                                    test_transient_experimental_resume);
+    failures +=
+        cfd::test::run_test("version 2 reconstructed transient flux continuation", test_transient_experimental_resume);
     failures += cfd::test::run_test("version 2 Forward Euler continuation and explicit initialization",
                                     test_transient_restart_and_initialization);
-    failures += cfd::test::run_test("version 2 SLAU2 terminal failure retains the accepted state",
-                                    test_slau2_terminal_checkpoint);
+    failures += cfd::test::run_test("version 2 SLAU2 terminal failure retains the accepted state", [] {
+        test_flux_failure_checkpoint({cfd::EulerNumericalFlux::Slau2}, cfd::EulerLocalSteadyFailure::Slau2Model);
+    });
+    failures += cfd::test::run_test("version 2 AUSM+-up terminal failures and recoverable rejects", [] {
+        test_flux_failure_checkpoint(
+            {cfd::EulerNumericalFlux::AusmPlusUp, cfd::EulerHllcFallback::Reject, cfd::EulerAusmPlusUpOptions{.4}},
+            cfd::EulerLocalSteadyFailure::AusmPlusUpModel);
+    });
     failures +=
         cfd::test::run_test("version 2 malformed inputs and transactional output", test_continuation_io_failures);
     return cfd::test::finish_tests(failures, "Euler checkpoint");

@@ -143,7 +143,7 @@ each interface. File-based case and checkpoint interfaces are unchanged.
 | Directory under `cfd/compressible/` | Ownership and responsibility | Dependencies and scope |
 |---|---|---|
 | `state` | `ConservativeField` owns the four arrays. `CaloricallyPerfectGas` evaluates one state and owns only gas parameters. The internal-energy calculation stays next to the EOS implementation. | Field storage and scalar arithmetic. Euler, with no axisymmetric dependency. |
-| `fluxes` | Local physical flux, Rusanov, HLLC, HLLE, SLAU2, experimental AUSM+-up, selected policy and result. Kernel-local side and Roe computations are shared in `src/compressible/fluxes/detail`. | States, EOS and a normal. Euler, with no mesh dependency. |
+| `fluxes` | Local physical flux, Rusanov, HLLC, HLLE, SLAU2, AUSM+-up, selected policy and result. Kernel-local side and Roe computations are shared in `src/compressible/fluxes/detail`. | States, EOS and a normal. Euler, with no mesh dependency. |
 | `boundary` | Typed prescribed data and independent wall, characteristic and Farfield closures. Boundary data are owned by the spatial operator. | State, physical-flux infrastructure, boundary IDs and normal. The spatial operator enforces axis geometry. |
 | `reconstruction` | WLS reconstruction owns geometry-derived coefficients and stencils. Caller owns the field-dependent coefficients. Geometry-only flux/source points live here because the fit, limiter, contraction and assembly use the same locations. | Axisymmetric metrics, moment geometry, connectivity and conservative means. |
 | `limiters` | The compressible limiter owns compact bound stencils and regularization scales, and selects a scalar coefficient function. | Axisymmetric fit, quadrature and field. Generic scalar rule lives in `cfd/numerics/limiters`. |
@@ -252,11 +252,14 @@ uses the SLAU2 residual only in its scientific comparisons.
 [SLAU2 integration and limits](AxisymmetricEulerSlau2Integration.md)
 
 The experimental AUSM+-up binding owns a validated numerical context.
-Transient and stationary verification pilots use that binding with the
-common operator. Stationary pilots can select local Forward Euler or
-Scalar LU-SGS with its frozen Rusanov approximation. The public steady
-constructor, user registry and checkpoint identity exclude AUSM+-up.
-[AUSM+-up formulation and verification](EulerAusmPlusUp.md) ·
+The registry requires a reference Mach for transient ForwardEuler,
+SSP-RK2 and steady ForwardEulerLocal with smoothing `None`, using
+Constant or AxisParity. The two
+diffusion coefficients use Liou's reference values in file-based cases.
+The version 2 continuation identity records the formulation tag and
+the entire flux context. Scalar LU-SGS with the AUSM+-up residual
+remains available to stationary verification pilots.
+[AUSM+-up integration](AxisymmetricEulerAusmPlusUpIntegration.md) ·
 [Stationary qualification](AxisymmetricEulerSteadyAusmPlusUp.md)
 
 With full revolution, $dV=2\pi r\,dx\,dr$ and

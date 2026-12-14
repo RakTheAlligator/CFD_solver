@@ -40,6 +40,8 @@ struct EulerAusmPlusUpOptions
     double reference_mach{}; ///< Required positive characteristic Mach of the problem.
     double pressure_diffusion{0.25};
     double velocity_diffusion{0.75};
+
+    [[nodiscard]] bool operator==(const EulerAusmPlusUpOptions &) const = default;
 };
 
 struct EulerFluxOptions
@@ -47,6 +49,8 @@ struct EulerFluxOptions
     EulerNumericalFlux method{EulerNumericalFlux::Rusanov};
     EulerHllcFallback fallback{EulerHllcFallback::Reject};
     std::optional<EulerAusmPlusUpOptions> ausm_plus_up{};
+
+    [[nodiscard]] bool operator==(const EulerFluxOptions &) const = default;
 
     [[nodiscard]] bool uses_hlle() const noexcept
     {

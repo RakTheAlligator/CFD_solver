@@ -212,10 +212,12 @@ void metadata(const fs::path &run, const EulerCase &c, const Outcome &result,
         write_json_string(out, resolved_choice("convection/flux"));
         out << ",\"fluxQualification\":";
         write_json_string(out, flux.method == EulerNumericalFlux::Rusanov ? "Reference" : "Experimental");
-        if (flux.method == EulerNumericalFlux::Slau2)
+        if (flux.method == EulerNumericalFlux::Slau2 || flux.method == EulerNumericalFlux::AusmPlusUp)
         {
             out << ",\"fluxFallbackPolicy\":";
             write_json_string(out, resolved_choice("convection/fallback"));
+            if (const auto &context{flux.ausm_plus_up})
+                out << ",\"fluxReferenceMach\":" << context->reference_mach;
             if (steady != nullptr && steady->diagnostics().failure != EulerLocalSteadyFailure::None)
             {
                 out << ",\"failureKind\":";

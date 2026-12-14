@@ -429,7 +429,7 @@ void check_stationary_flux_residual_and_steps(const EulerFluxOptions flux)
                                    scale * rate.total_energy_density};
             }
         }
-        const auto &advanced{solver.iterate()};
+        const auto advanced{solver.iterate()};
         require(advanced.step_scale == 1 && advanced.rejected_attempts == 0 && advanced.iteration == 1 &&
                     steady.assemblies() == 2,
                 "The full candidate assembly is accepted and reused");
@@ -452,7 +452,7 @@ void check_stationary_flux_residual_and_steps(const EulerFluxOptions flux)
                         steady.assemblies() == 2,
                     "The accepted observation uses the raw candidate assembly without re-evaluating the flux");
         }
-        if (!ausm && method == SteadyMethod::ForwardEuler)
+        if (method == SteadyMethod::ForwardEuler)
         {
             AxisymmetricEulerSteadySolver native{mesh, field, gas, bc, options};
             require(native.observe() == initial && native.iterate() == advanced &&
@@ -570,9 +570,11 @@ void check_stationary_ausm_context()
     require(std::abs(difference) > 1e-4, "The pressure jump produces a measurable difference in mass flux");
     require_near(difference, high.raw_residual().density()[1] - low.raw_residual().density()[1], 1e-15,
                  "Changing the interior mass flux gives opposite changes to the adjacent residuals");
+    options.method = EulerLocalSteadyMethod::ScalarLUSGS;
     cfd::test::require_throws<std::invalid_argument>(
         [&] { (void)AxisymmetricEulerSteadySolver{mesh, field, gas, bc, options}; },
-        "AUSM+-up remains unavailable in the public steady solver");
+        "AUSM+-up with Scalar LU-SGS remains a verification-only combination");
+    options.method = EulerLocalSteadyMethod::ForwardEulerLocal;
     cfd::test::require_throws<std::invalid_argument>(
         [&] { (void)SteadyExperiment{mesh, field, gas, bc, options, {}, SteadyMethod::BlockCoupled}; },
         "Block LU-SGS is outside the experiment");

@@ -129,6 +129,17 @@ The catalogue, resolved reports and run metadata identify this scope.
 SLAU2 with Scalar LU-SGS and the alternative low-Mach wall treatments
 remain scientific pilot combinations. See the [SLAU2 examples, continuation and scientific limits](AxisymmetricEulerSlau2Integration.md).
 
+`AUSMPlusUp` is an experimental primary flux with transient
+`ForwardEuler` and `SSP-RK2`, and steady `ForwardEulerLocal` with
+residual smoothing `None`. File-based cases use `Constant` or
+`AxisParity` reconstruction with this flux. Set `convection/referenceMach` to an
+explicit finite positive number in `system/fvSchemes`. The parameter
+is active only for `AUSMPlusUp` and has no default. The fallback policy
+is `Reject`, by default or explicitly. Liou's other coefficients
+are fixed for file-based runs. Exact restart requires the same resolved
+Mach. To change it, use `InitializeFrom` with the same physical identity.
+See the [AUSM+-up examples, continuation and scientific limits](AxisymmetricEulerAusmPlusUpIntegration.md).
+
 Constant reconstruction disables
 limiting and contraction controls. The `None` limiter disables R3-only
 parameters, including `Face`, `WLS` and `Vertex` bounds. The C++ defaults
