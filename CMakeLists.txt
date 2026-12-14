@@ -485,10 +485,12 @@ if(BUILD_TESTING)
     add_executable(cfd_euler_case_reference tests/app/EulerCaseReference.cpp)
     target_link_libraries(cfd_euler_case_reference PRIVATE cfd_euler_configuration)
     cfd_enable_warnings(cfd_euler_case_reference)
-    add_test(NAME euler_case_workflow COMMAND "${Python3_EXECUTABLE}" -B
-        "${PROJECT_SOURCE_DIR}/tests/app/EulerCaseWorkflowTests.py"
-        $<TARGET_FILE:cfd_euler_case> $<TARGET_FILE:cfd_euler_case_reference> "${PROJECT_SOURCE_DIR}")
-    set_tests_properties(euler_case_workflow PROPERTIES TIMEOUT 25 LABELS "io;integration")
+    foreach(suite IN ITEMS core hlle slau2 ausm_plus_up)
+        add_test(NAME euler_case_workflow_${suite} COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/app/EulerCaseWorkflowTests.py"
+            $<TARGET_FILE:cfd_euler_case> $<TARGET_FILE:cfd_euler_case_reference> "${PROJECT_SOURCE_DIR}" "${suite}")
+        set_tests_properties(euler_case_workflow_${suite} PROPERTIES TIMEOUT 25 LABELS "io;integration")
+    endforeach()
 
     cfd_add_test(
         cfd_incompressible_case_initialization_tests

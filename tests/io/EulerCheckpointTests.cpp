@@ -408,7 +408,7 @@ void test_local_resume()
     std::vector<Index> regions(uniform.size());
     for (Index cell = 0; cell < regions.size(); ++cell)
         regions.at(cell) = cell % 2 == 0 ? 11 : 29;
-    for (const auto [mode, flux] :
+    for (const auto &[mode, flux] :
          {std::pair{EulerSpatialDiscretization::Constant, EulerNumericalFlux::Rusanov},
           std::pair{EulerSpatialDiscretization::Linear, EulerNumericalFlux::Rusanov},
           std::pair{EulerSpatialDiscretization::PolynomialParity, EulerNumericalFlux::Rusanov},

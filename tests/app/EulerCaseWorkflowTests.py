@@ -8,8 +8,13 @@ import sys
 import tempfile
 
 
-EXE, REFERENCE, ROOT = sys.argv[1:]
+EXE, REFERENCE, ROOT, SUITE = sys.argv[1:]
 ROOT = Path(ROOT)
+FLUX_CASES = {
+    'hlle': ('hlle-forward', 'hlle-sod', 'hllc-hlle', 'hlle-steady'),
+    'slau2': ('slau2-forward', 'slau2-sod', 'slau2-double', 'slau2-steady', 'slau2-shock'),
+    'ausm_plus_up': ('ausm-forward', 'ausm-sod', 'ausm-steady', 'ausm-shock'),
+}
 
 
 def run(*args, expected=0):
@@ -654,39 +659,43 @@ def check_flux_workflow(source, directory, mode):
             run(EXE, '--case', case, '--prepare')
 
 
+def check_core(transient, steady, directory):
+    archive = check_config(transient, directory)
+    check_errors(transient, steady)
+    mesh = transient / 'system/meshDict'
+    original_mesh = mesh.read_text(encoding='utf-8')
+    try:
+        mesh.write_text(original_mesh.replace('type rectangle;', 'type backwardFacingStep;')
+                        .replace('length 1.0;', 'upstreamLength 0.6; downstreamLength 0.8;')
+                        .replace('height 0.5;', 'channelHeight 0.5; stepHeight 0.12;'), encoding='utf-8')
+        stepped = json.loads(run(EXE, '--case', transient, '--prepare', '--json').stdout)
+        assert stepped['mesh']['cells'] > 0
+    finally:
+        mesh.write_text(original_mesh, encoding='utf-8')
+    completed = workflow(transient, directory, 'transient')
+    steady_completed = workflow(steady, directory, 'steady')
+    check_nondefault_limiter(transient, directory)
+    check_irs(steady, directory)
+    check_scalar_lusgs(steady, directory)
+    check_steady_hllc(steady, directory, steady_completed)
+    check_flux_rejections(transient, steady)
+    reporter = ROOT / 'tools/reporting/euler_case.py'
+    diff = run(sys.executable, reporter, 'compare', completed, steady_completed, '--all').stdout
+    assert 'HLLC\tRusanov\tChanged' in diff
+    assert '\tAdded' in diff and '\tRemoved' in diff and '\tIdentical' in diff
+    assert 'mesh:cells\t—\t' in run(sys.executable, reporter, 'compare', archive, completed).stdout
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='cfd-euler-case-') as name:
         directory = Path(name)
         transient, steady = setup(directory)
-        archive = check_config(transient, directory)
-        check_errors(transient, steady)
-        mesh = transient / 'system/meshDict'
-        original_mesh = mesh.read_text(encoding='utf-8')
-        try:
-            mesh.write_text(original_mesh.replace('type rectangle;', 'type backwardFacingStep;')
-                            .replace('length 1.0;', 'upstreamLength 0.6; downstreamLength 0.8;')
-                            .replace('height 0.5;', 'channelHeight 0.5; stepHeight 0.12;'), encoding='utf-8')
-            stepped = json.loads(run(EXE, '--case', transient, '--prepare', '--json').stdout)
-            assert stepped['mesh']['cells'] > 0
-        finally:
-            mesh.write_text(original_mesh, encoding='utf-8')
-        completed = workflow(transient, directory, 'transient')
-        steady_completed = workflow(steady, directory, 'steady')
-        check_nondefault_limiter(transient, directory)
-        check_irs(steady, directory)
-        check_scalar_lusgs(steady, directory)
-        check_steady_hllc(steady, directory, steady_completed)
-        check_flux_rejections(transient, steady)
-        for mode in ('hlle-forward', 'hlle-sod', 'hllc-hlle', 'hlle-steady',
-                     'slau2-forward', 'slau2-sod', 'slau2-double', 'slau2-steady', 'slau2-shock',
-                     'ausm-forward', 'ausm-sod', 'ausm-steady', 'ausm-shock'):
+        if SUITE == 'core':
+            check_core(transient, steady, directory)
+            return
+        for mode in FLUX_CASES[SUITE]:
             check_flux_workflow(steady if mode.endswith(('-steady', '-shock')) else transient,
                                 directory, mode)
-        reporter = ROOT / 'tools/reporting/euler_case.py'
-        diff = run(sys.executable, reporter, 'compare', completed, steady_completed, '--all').stdout
-        assert 'HLLC\tRusanov\tChanged' in diff
-        assert '\tAdded' in diff and '\tRemoved' in diff and '\tIdentical' in diff
-        assert 'mesh:cells\t—\t' in run(sys.executable, reporter, 'compare', archive, completed).stdout
 
 
 if __name__ == '__main__':

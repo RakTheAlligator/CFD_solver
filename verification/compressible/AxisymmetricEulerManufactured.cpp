@@ -615,7 +615,7 @@ RegionalNorms study_level(const Index nx, const bool axis, const EulerTubeCells 
         {
             const auto &e{(*error_norms)[n]}, &d{(*difference_norms)[n]};
             std::cout << "time_ratio," << nx << ',' << regions[i] << ',' << equations[n];
-            for (const auto [delta, error] :
+            for (const auto &[delta, error] :
                  {std::pair{d.l1, e.l1}, std::pair{d.rms, e.rms}, std::pair{d.linf, e.linf}})
             {
                 std::cout << ',';
