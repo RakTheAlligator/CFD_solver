@@ -13,10 +13,14 @@ enum class AxialFit : std::uint8_t
     Historical,
     Reflected,
     Soft,
-    Exact
+    Exact,
+    SurfaceMean,
+    MeanVariance
 };
 
 inline constexpr std::array axial_fits{AxialFit::Historical, AxialFit::Reflected, AxialFit::Soft, AxialFit::Exact};
+inline constexpr std::array qualification_fits{AxialFit::Historical, AxialFit::Soft, AxialFit::SurfaceMean,
+                                               AxialFit::MeanVariance};
 
 inline std::string_view fit_name(const AxialFit fit)
 {
@@ -30,6 +34,10 @@ inline std::string_view fit_name(const AxialFit fit)
         return "soft";
     case AxialFit::Exact:
         return "exact";
+    case AxialFit::SurfaceMean:
+        return "surface-mean";
+    case AxialFit::MeanVariance:
+        return "mean-variance";
     }
     throw std::invalid_argument("Unknown axial wall fit.");
 }
@@ -114,6 +122,27 @@ class PreparedAxialWallFit
             };
             if (mode == AxialFit::Reflected)
                 add_row({2 * dx, 0}, 2, 1);
+            else if (mode == AxialFit::SurfaceMean || mode == AxialFit::MeanVariance)
+            {
+                const auto [first, second]{mesh.faces()[face].node_ids};
+                const double a{mesh.nodes()[first].y}, b{mesh.nodes()[second].y};
+                // Under the surface measure, r^2 is uniform between the squared radii.
+                const double mean{(.5 * (a * a + b * b) - fit_geometry.center.y) / fit_geometry.radial_scale};
+                if (mode == AxialFit::SurfaceMean)
+                    add_row({dx, mean}, 1, 1);
+                else
+                {
+                    constexpr double inverse_sqrt_twelve{.28867513459481288225};
+                    const double width{std::abs(b - a)};
+                    // Common length from the axial separation and the planar tangent RMS.
+                    const double length{std::hypot(dx, width * inverse_sqrt_twelve)};
+                    const Vector2 row{dx / length, mean / length};
+                    const double deviation{width * (a + b) * inverse_sqrt_twelve / fit_geometry.radial_scale};
+                    wall.add(row, 1);
+                    wall.add({0, deviation / length}, 1);
+                    mean_rhs = {-row.x / length, -row.y / length};
+                }
+            }
             else
                 for (const auto [point, weight] : points)
                     add_row({dx, (point.y * point.y - fit_geometry.center.y) / fit_geometry.radial_scale}, 1,

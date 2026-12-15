@@ -15,6 +15,7 @@
 #include <span>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 
 namespace
 {
@@ -379,10 +380,11 @@ struct PulseMoment
 };
 
 void pulse_reflection(const Mesh &mesh, const EulerBoundaryConditions &bc, const std::string_view label,
-                      const Method method, const Wall wall, const AxialFit choice)
+                      const Method method, const Wall wall, const AxialFit choice, const Index nx = 32,
+                      const bool qualification = false)
 {
-    constexpr double dt{1. / 1024};
-    constexpr Index steps{576}, probe{4};
+    const double dt{1. / (32 * static_cast<double>(nx))};
+    const Index steps{18 * nx}, probe{nx / 8};
     const auto initial{incident_pulse(mesh)};
     ConservativeField current{initial};
     Evolution run{mesh, bc, method, wall, {}, true, choice};
@@ -403,14 +405,19 @@ void pulse_reflection(const Mesh &mesh, const EulerBoundaryConditions &bc, const
     if (!(incident.energy > 0) || !(reflected.energy > 0))
         throw std::runtime_error("The pulse did not cross the interior probe in both directions.");
     const auto delay{reflected.weighted_time / reflected.energy - incident.weighted_time / incident.energy - 2 * x};
-    std::cout << "reflection," << label << ',' << std::sqrt(reflected.energy / incident.energy) << ','
-              << reflected.peak / incident.peak << ',' << delay;
+    std::cout << "reflection,";
+    if (qualification)
+        std::cout << nx << ',';
+    std::cout << label << ',' << std::sqrt(reflected.energy / incident.energy) << ',' << reflected.peak / incident.peak
+              << ',' << delay;
     run.print(initial, current);
 }
 
-void compatible_acoustics()
+void compatible_acoustics(const Index nx = 32, const std::span<const AxialFit> fits = axial_fits,
+                          const bool qualification = false)
 {
-    constexpr Index nx{32}, nr{2}, steps{512};
+    constexpr Index nr{2};
+    const Index steps{16 * nx};
     constexpr double end{.5};
     const auto built{build_mesh(make_euler_tube(nx, nr))};
     const auto &mesh{built.mesh};
@@ -426,18 +433,22 @@ void compatible_acoustics()
             ConservativeField current{initial};
             Evolution run{mesh, bc, method, wall, {}, true, choice};
             run.advance(current, end, steps);
-            std::cout << "compatible-" << (alternating ? "alternating" : "standing") << ',' << label;
+            std::cout << "compatible-" << (alternating ? "alternating" : "standing") << ',';
+            if (qualification)
+                std::cout << nx << ',';
+            std::cout << label;
             field_errors(mesh, run.op.geometry(), current, exact, gas, acoustic_amplitude, acoustic_amplitude);
             run.print(initial, current);
         }
-        pulse_reflection(mesh, bc, label, method, wall, choice);
+        pulse_reflection(mesh, bc, label, method, wall, choice, nx, qualification);
     };
-    for (const auto fit : axial_fits)
+    for (const auto fit : fits)
         evaluate(fit, Wall::Historical);
-    evaluate(AxialFit::Historical, Wall::TracePressure);
+    if (!qualification)
+        evaluate(AxialFit::Historical, Wall::TracePressure);
 }
 
-void compatible_corners()
+void compatible_corners(const std::span<const AxialFit> fits = axial_fits)
 {
     constexpr Index n{8}, steps{128};
     constexpr double amplitude{1e-7}, end{.125};
@@ -457,7 +468,7 @@ void compatible_corners()
             if (p.y < h && (p.x < h || p.x > 1 - h))
                 seed.set_state(c, gas.to_conservative({rest.density, 0, amplitude * p.y / h, rest.pressure}));
         }
-        for (const auto fit : axial_fits)
+        for (const auto fit : fits)
         {
             ConservativeField current{seed};
             Evolution run{mesh, bc, methods.back(), Wall::Historical, {}, true, fit};
@@ -466,6 +477,29 @@ void compatible_corners()
                       << fit_name(fit);
             field_errors(mesh, run.op.geometry(), current, equilibrium, gas, amplitude, amplitude);
             run.print(seed, current);
+        }
+    }
+}
+
+void qualification_mms()
+{
+    constexpr double end{.125};
+    const CaloricallyPerfectGas eos{all_mach::gamma, 1};
+    for (const auto &[n, mach, steps] :
+         {std::tuple<Index, double, Index>{16, .001, 256}, {16, .001, 512}, {32, .001, 512}, {16, .01, 256}})
+    {
+        const auto built{build_mesh(make_euler_tube(n, n))};
+        const Profile profile{false, mach};
+        const auto bc{boundaries(Fixture::Closed, profile, eos)};
+        const Reference ref{built.mesh, profile, eos};
+        for (const auto fit : {AxialFit::Historical, AxialFit::Soft, AxialFit::MeanVariance})
+        {
+            ConservativeField current{ref.means};
+            Evolution run{built.mesh, bc, methods.back(), Wall::Historical, ref.sources, true, fit};
+            run.advance(current, end, steps);
+            std::cout << "qualification-mms," << n << ',' << mach << ',' << steps << ',' << fit_name(fit);
+            field_errors(built.mesh, run.op.geometry(), current, ref.means, eos, mach, mach * mach);
+            run.print(ref.means, current);
         }
     }
 }
@@ -525,8 +559,7 @@ int main(const int argc, char **argv)
     {
         const std::span args{argv, static_cast<cfd::Index>(argc)};
         if (args.size() != 2)
-            throw std::invalid_argument(
-                "Usage: cfd_euler_low_mach_wall_dynamics local|smoke|evolve|compatible|corners|mms");
+            throw std::invalid_argument("Expected a wall dynamics experiment selector.");
         const std::string_view task{args[1]};
         std::cout << std::scientific << std::setprecision(17);
         if (task == "local")
@@ -552,8 +585,16 @@ int main(const int argc, char **argv)
             compatible_corners();
         else if (task == "mms")
             compatible_mms();
+        else if (task == "qualify-acoustics")
+            for (const Index nx : {32, 64})
+                compatible_acoustics(nx, qualification_fits, true);
+        else if (task == "qualify-corners")
+            compatible_corners(qualification_fits);
+        else if (task == "qualify-mms")
+            qualification_mms();
         else
-            throw std::invalid_argument("Expected local, smoke, evolve, compatible, corners or mms.");
+            throw std::invalid_argument("Expected local, smoke, evolve, compatible, corners, mms, qualify-acoustics, "
+                                        "qualify-corners or qualify-mms.");
     }
     catch (const std::exception &error)
     {

@@ -104,6 +104,14 @@ class SteadyExperiment
         return solver_;
     }
 
+    [[nodiscard]] const detail::AxisymmetricEulerSpatialOperator &spatial_operator() const noexcept
+    {
+        return solver_.spatial_;
+    }
+
+    /// Attach an experimental fit before starting a ForwardEulerLocal study.
+    void set_reconstruction_adjustment(detail::EulerGradientAdjustment adjustment);
+
     [[nodiscard]] DirectionStatistics statistics() const noexcept;
 
     [[nodiscard]] Index assemblies() const noexcept

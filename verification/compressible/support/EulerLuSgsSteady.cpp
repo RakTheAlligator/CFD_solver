@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <ostream>
+#include <utility>
 
 namespace cfd::verification::lusgs
 {
@@ -323,6 +324,14 @@ SteadyExperiment::SteadyExperiment(const BorrowedMesh mesh, const ConservativeFi
 {
     if (method == SteadyMethod::BlockCoupled)
         direction_.emplace(solver_.geometry(), boundaries, gas, method, options.collect_timings);
+}
+
+void SteadyExperiment::set_reconstruction_adjustment(detail::EulerGradientAdjustment adjustment)
+{
+    if (!solver_.experimental_direction_ || *solver_.experimental_direction_ || solver_.start_ ||
+        solver_.spatial_residual_ready_ || solver_.diagnostics().status != EulerLocalSteadyStatus::Running)
+        throw std::logic_error("A steady reconstruction adjustment requires an unstarted ForwardEuler experiment.");
+    solver_.spatial_.set_verification_gradient_adjustment(std::move(adjustment));
 }
 
 DirectionStatistics SteadyExperiment::statistics() const noexcept

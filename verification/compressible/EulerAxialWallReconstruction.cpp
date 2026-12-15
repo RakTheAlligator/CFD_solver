@@ -5,6 +5,7 @@
 #include <iomanip>
 #include <iostream>
 #include <numeric>
+#include <utility>
 
 namespace
 {
@@ -231,7 +232,7 @@ void check_polynomial(const Mesh &mesh, const AxialFit choice, const bool unifor
               << maximum << '\n';
 }
 
-void contraction_check()
+void contraction_check(const AxialFit choice = AxialFit::Exact)
 {
     const auto built{build_mesh(make_euler_tube(4, 4))};
     const auto &mesh{built.mesh};
@@ -245,15 +246,167 @@ void contraction_check()
                                         EulerStencilExtent::Automatic,
                                         {},
                                         EulerPositivity::ConservativeContraction};
-    const PreparedAxialWallFit fit{op, AxialFit::Exact};
+    const PreparedAxialWallFit fit{op, choice};
     EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
     op.assemble_traced(field, trace, {}, [&fit](const auto &means, const auto slopes) { fit.apply(means, slopes); });
     const auto report{op.assembly().positivity()};
     const AxisymmetricEulerQuadrature rule{op.geometry(), EulerFaceRule::GaussTwoPoint};
     const auto defects{wall_trace(op, field, rule, {})};
     if (report.corrected_cells == 0 || defects.maximum < .01)
-        throw std::runtime_error("Expected active positivity contraction to alter the exact wall trace.");
+        throw std::runtime_error("Expected active positivity contraction at the closed wall.");
+    if (choice == AxialFit::MeanVariance)
+    {
+        double radial_rate{};
+        for (Index c = 0; c < field.size(); ++c)
+            radial_rate =
+                std::max(radial_rate, std::abs(op.residual().state(c).momentum_r / op.geometry().cell_volumes()[c]));
+        if (radial_rate > 2e-12)
+            throw std::runtime_error("Active contraction lost axial invariance on equal rings.");
+        std::cout << "mean-variance-contraction," << report.corrected_cells << ',' << defects.maximum << ','
+                  << radial_rate << '\n';
+        return;
+    }
     std::cout << "active-contraction," << report.corrected_cells << ',' << defects.maximum << '\n';
+}
+
+void qualification_frozen()
+{
+    for (const auto &[n, mach] : {std::pair<Index, double>{16, .001}, {32, .001}, {16, .01}})
+    {
+        const auto built{build_mesh(make_euler_tube(n, n))};
+        const Profile profile{false, mach};
+        const Reference ref{built.mesh, profile, gas};
+        for (const auto choice : qualification_fits)
+            for (const auto flux :
+                 {EulerFluxOptions{EulerNumericalFlux::Rusanov}, EulerFluxOptions{EulerNumericalFlux::Slau2},
+                  EulerFluxOptions{EulerNumericalFlux::AusmPlusUp, EulerHllcFallback::Reject,
+                                   EulerAusmPlusUpOptions{mach}}})
+                frozen_case(built.mesh, n, mach, "quad", profile, ref, flux, choice);
+    }
+}
+
+void invariance(const Index nx, const double amplitude, const bool limit, const bool graded = false)
+{
+    constexpr Index nr{4};
+    auto raw{make_euler_tube(nx, nr)};
+    if (graded)
+        for (auto &point : raw.nodes)
+            point.y *= point.y;
+    const auto built{build_mesh(std::move(raw))};
+    const auto &mesh{built.mesh};
+    const auto bc{boundaries(Fixture::Closed, {}, gas)};
+    const EulerReconstructionLimiterOptions limiter{.method = limit ? ReconstructionLimiter::NishikawaR3
+                                                                    : ReconstructionLimiter::None};
+    AxisymmetricEulerSpatialOperator op{mesh,
+                                        gas,
+                                        bc,
+                                        EulerSpatialMode::PolynomialParity,
+                                        EulerStencilExtent::Automatic,
+                                        limiter,
+                                        limit ? EulerPositivity::ConservativeContraction : EulerPositivity::None,
+                                        {EulerNumericalFlux::Slau2}};
+    ConservativeField field{mesh.cell_count()};
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        const double x{(static_cast<double>(cell % nx) + .5) / static_cast<double>(nx)};
+        const double u{amplitude * (cell % 2 == 0 ? 1 : -1)};
+        field.set_state(cell,
+                        gas.to_conservative({1, u, 0, static_cast<double>(thermal_pressure) + amplitude * (.5 - x)}));
+    }
+    EulerSpatialAssemblyTrace trace{mesh.face_count(), mesh.cell_count()};
+    const AxisymmetricEulerQuadrature rule{op.geometry(), EulerFaceRule::GaussTwoPoint};
+    const auto volumes{op.geometry().cell_volumes()};
+    std::vector<EulerIntegralQuantities> historical;
+    std::vector<double> historical_source;
+    for (const auto choice : qualification_fits)
+    {
+        const PreparedAxialWallFit fit{op, choice};
+        op.assemble_traced(field, trace, {},
+                           [&fit](const auto &means, const auto slopes) { fit.apply(means, slopes); });
+        if (choice == AxialFit::Historical)
+        {
+            historical.assign(trace.face_fluxes().begin(), trace.face_fluxes().end());
+            historical_source.assign(trace.cell_radial_sources().begin(), trace.cell_radial_sources().end());
+        }
+        CellRates interior(mesh.cell_count()), boundary(mesh.cell_count());
+        for (Index face = 0; face < mesh.face_count(); ++face)
+        {
+            const auto adjacency{mesh.face_adjacencies()[face]};
+            const auto delta{subtract(values(trace.face_fluxes()[face]), values(historical.at(face)))};
+            accumulate_face(adjacency.is_boundary() ? boundary : interior, adjacency, delta);
+        }
+        double radial_slope{}, ring_delta{}, mass_spread{}, radial_rate{};
+        long double interior_radial{}, source_radial{}, boundary_radial{};
+        const auto slopes{op.reconstructed_gradients()};
+        for (Index cell = 0; cell < field.size(); ++cell)
+        {
+            const auto first{cell % nx};
+            const auto axial{slopes[cell].dx.momentum_x};
+            radial_slope = std::max(radial_slope, std::abs(slopes[cell].dr.momentum_x));
+            ring_delta = std::max(ring_delta, std::abs(axial - slopes[first].dx.momentum_x));
+            const auto rate{op.residual().state(cell)};
+            mass_spread = std::max(mass_spread, std::abs(rate.density / volumes[cell] -
+                                                         op.residual().state(first).density / volumes[first]));
+            radial_rate = std::max(radial_rate, std::abs(rate.momentum_r / volumes[cell]));
+            interior_radial = std::max(interior_radial, std::abs(interior.at(cell)[2] / volumes[cell]));
+            boundary_radial = std::max(boundary_radial, std::abs(boundary.at(cell)[2] / volumes[cell]));
+            source_radial = std::max(
+                source_radial,
+                std::abs((static_cast<long double>(trace.cell_radial_sources()[cell]) - historical_source.at(cell)) /
+                         volumes[cell]));
+        }
+        if (!graded && (choice == AxialFit::SurfaceMean || choice == AxialFit::MeanVariance) &&
+            (radial_slope > 2e-13 || ring_delta > 2e-13 || radial_rate > 2e-12 || mass_spread > 2e-12))
+            throw std::runtime_error("The aligned tensor-product axial subspace was lost.");
+        std::cout << "invariant," << nx << ',' << amplitude << ',' << limit << ',' << graded << ',' << fit_name(choice)
+                  << ',' << radial_slope << ',' << ring_delta << ',' << mass_spread << ',' << radial_rate << ','
+                  << interior_radial << ',' << boundary_radial << ',' << source_radial << ','
+                  << op.assembly().positivity().corrected_cells << ',' << fit.minimum_rcond() << '\n';
+        for (Index ring = 0; !limit && ring < nr; ++ring)
+        {
+            const Index cell{ring * nx};
+            const auto geom{op.reconstruction()->even_parity_fit(cell)};
+            const auto face_ids{mesh.cell_faces().subspan(
+                mesh.cell_node_offsets()[cell], mesh.cell_node_offsets()[cell + 1] - mesh.cell_node_offsets()[cell])};
+            const auto found{std::ranges::find_if(face_ids, [&](const Index f) { return axial_wall(op, f); })};
+            if (found == face_ids.end())
+                throw std::logic_error("The controlled tensor mesh has no left axial wall.");
+            const Index face{*found};
+            FitNormal normal{};
+            for (const auto [point, weight] : rule.face_points(face))
+            {
+                const double dx{point.x - geom.center.x};
+                const double dr{(point.y * point.y - geom.center.y) / geom.radial_scale};
+                const double length{std::hypot(dx, dr)};
+                normal.add({dx / length, dr / length}, weight / op.face_areas()[face]);
+            }
+            std::cout << "ring," << nx << ',' << amplitude << ',' << graded << ',' << fit_name(choice) << ',' << ring
+                      << ',' << geom.center.y << ',' << geom.radial_scale << ',' << geom.xx << ',' << geom.xr << ','
+                      << geom.rr << ',' << normal.xx << ',' << normal.xr << ',' << normal.rr << ','
+                      << slopes[cell].dx.momentum_x << ',' << slopes[cell].dr.momentum_x << '\n';
+        }
+    }
+}
+
+void qualification_local()
+{
+    for (const auto shape : {EulerTubeCells::Quad, EulerTubeCells::Triangle, EulerTubeCells::AxialHybrid})
+    {
+        const auto built{build_mesh(make_euler_tube(6, 6, shape))};
+        for (const auto choice : {AxialFit::SurfaceMean, AxialFit::MeanVariance})
+        {
+            check_polynomial(built.mesh, choice, true);
+            for (const double wall : {0., 1.})
+                check_polynomial(built.mesh, choice, false, wall);
+        }
+    }
+    for (const double amplitude : {1e-4, 1e-6})
+        invariance(32, amplitude, false);
+    // At active scales the same statements must survive the existing R3 and contraction.
+    invariance(32, .01, false);
+    invariance(32, .01, true);
+    invariance(32, 1e-4, false, true);
+    contraction_check(AxialFit::MeanVariance);
 }
 } // namespace
 
@@ -279,8 +432,12 @@ try
     }
     else if (mode == "frozen" || mode == "interaction")
         frozen(mode == "interaction");
+    else if (mode == "qualify-local")
+        qualification_local();
+    else if (mode == "qualify-frozen")
+        qualification_frozen();
     else
-        throw std::invalid_argument("Expected local, frozen or interaction.");
+        throw std::invalid_argument("Expected local, frozen, interaction, qualify-local or qualify-frozen.");
 }
 catch (const std::exception &error)
 {

@@ -221,6 +221,7 @@ struct AxisymmetricEulerSpatialOperator::LinearWorkspace
     AxisymmetricEulerQuadrature quadrature;
     std::vector<ConservativeGradient> gradients;
     std::optional<AxisymmetricEulerLimiter> limiter;
+    EulerGradientAdjustment verification_adjustment;
 };
 
 AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(
@@ -397,6 +398,13 @@ std::span<const ConservativeGradient> AxisymmetricEulerSpatialOperator::reconstr
                    : std::span<const ConservativeGradient>{};
 }
 
+void AxisymmetricEulerSpatialOperator::set_verification_gradient_adjustment(EulerGradientAdjustment adjustment)
+{
+    if (!linear_ || !adjustment || linear_->verification_adjustment)
+        throw std::invalid_argument("A verification gradient adjustment requires an unadjusted linear reconstruction.");
+    linear_->verification_adjustment = std::move(adjustment);
+}
+
 template <bool Linear, bool Traced>
 void AxisymmetricEulerSpatialOperator::assemble_impl(
     const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds,
@@ -420,9 +428,12 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
     {
         const auto start{reconstruction_seconds != nullptr ? Clock::now() : Clock::time_point{}};
         linear_->reconstruction.compute_gradients(field, linear_->gradients);
+        const auto *selected{&linear_->verification_adjustment};
         if constexpr (Traced)
             if (adjustment != nullptr && *adjustment)
-                (*adjustment)(field, linear_->gradients);
+                selected = adjustment;
+        if (*selected)
+            (*selected)(field, linear_->gradients);
         if (reconstruction_seconds != nullptr)
             *reconstruction_seconds += std::chrono::duration<double>(Clock::now() - start).count();
         if (linear_->limiter.has_value())

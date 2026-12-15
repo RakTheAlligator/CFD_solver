@@ -15,6 +15,11 @@
 #include <span>
 #include <vector>
 
+namespace cfd::verification::lusgs
+{
+class SteadyExperiment;
+}
+
 namespace cfd::detail
 {
 using EulerGradientAdjustment = std::function<void(const ConservativeField &, std::span<ConservativeGradient>)>;
@@ -257,7 +262,11 @@ class AxisymmetricEulerSpatialOperator
     }
 
   private:
+    friend class verification::lusgs::SteadyExperiment;
     struct LinearWorkspace;
+
+    /// Attach an owned verification functor during preparation of a local steady experiment.
+    void set_verification_gradient_adjustment(EulerGradientAdjustment adjustment);
 
     template <bool Linear, bool Traced>
     void assemble_impl(const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds,
