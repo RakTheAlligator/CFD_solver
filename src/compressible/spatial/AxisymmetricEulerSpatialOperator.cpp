@@ -368,7 +368,7 @@ void AxisymmetricEulerSpatialOperator::assemble_into(
 
 void AxisymmetricEulerSpatialOperator::assemble_traced(
     const ConservativeField &field, EulerSpatialAssemblyTrace &trace,
-    const std::span<const EulerIntegralQuantities> additional_cell_sources)
+    const std::span<const EulerIntegralQuantities> additional_cell_sources, const EulerGradientAdjustment &adjustment)
 {
     if (trace.face_fluxes_.size() != face_areas_.size() || trace.cell_radial_sources_.size() != residual().size())
         throw std::invalid_argument("Euler assembly trace cardinality must match Mesh faces and cells.");
@@ -376,17 +376,33 @@ void AxisymmetricEulerSpatialOperator::assemble_traced(
         throw std::invalid_argument("Euler assembly trace cannot overlap the additional cell sources.");
     if (linear_ != nullptr)
         assemble_impl<true, true>(field, assembly_, nullptr, additional_cell_sources, &trace, nullptr, nullptr, nullptr,
-                                  nullptr);
+                                  nullptr, &adjustment);
     else
+    {
+        if (adjustment)
+            throw std::invalid_argument("Constant Euler assembly has no reconstruction coefficients to adjust.");
         assemble_impl<false, true>(field, assembly_, nullptr, additional_cell_sources, &trace, nullptr, nullptr,
                                    nullptr, nullptr);
+    }
+}
+
+const AxisymmetricEulerReconstruction *AxisymmetricEulerSpatialOperator::reconstruction() const noexcept
+{
+    return linear_ ? &linear_->reconstruction : nullptr;
+}
+
+std::span<const ConservativeGradient> AxisymmetricEulerSpatialOperator::reconstructed_gradients() const noexcept
+{
+    return linear_ ? std::span<const ConservativeGradient>{linear_->gradients}
+                   : std::span<const ConservativeGradient>{};
 }
 
 template <bool Linear, bool Traced>
 void AxisymmetricEulerSpatialOperator::assemble_impl(
     const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds,
     const std::span<const EulerIntegralQuantities> additional_cell_sources, EulerSpatialAssemblyTrace *trace,
-    double *reconstruction_seconds, double *limiting_seconds, double *positivity_seconds, double *interior_seconds)
+    double *reconstruction_seconds, double *limiting_seconds, double *positivity_seconds, double *interior_seconds,
+    const EulerGradientAdjustment *adjustment)
 {
     const Mesh &mesh{mesh_.get()};
     if (field.size() != mesh.cell_count() || output.residual_.size() != mesh.cell_count())
@@ -404,6 +420,9 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
     {
         const auto start{reconstruction_seconds != nullptr ? Clock::now() : Clock::time_point{}};
         linear_->reconstruction.compute_gradients(field, linear_->gradients);
+        if constexpr (Traced)
+            if (adjustment != nullptr && *adjustment)
+                (*adjustment)(field, linear_->gradients);
         if (reconstruction_seconds != nullptr)
             *reconstruction_seconds += std::chrono::duration<double>(Clock::now() - start).count();
         if (linear_->limiter.has_value())

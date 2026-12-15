@@ -72,6 +72,13 @@ struct EulerReconstructionMetrics
     EulerStencilMetrics even{}, odd{}; ///< Odd metrics are populated only in polynomial parity mode.
 };
 
+struct EulerEvenParityFit
+{
+    Point2 center{}; ///< (volume mean x, volume mean r^2).
+    double radial_scale{};
+    double xx{}, xr{}, rr{}; ///< Normal matrix of the historical weighted fit.
+};
+
 /// Unlimited reconstruction from axisymmetric volume means on a fixed mesh.
 ///
 /// The operator owns its geometry and stencils. All inputs and outputs are in
@@ -119,6 +126,10 @@ class AxisymmetricEulerReconstruction
     /// Physical x and r derivatives of the reconstructed polynomial at point.
     [[nodiscard]] ConservativeGradient point_gradient(Index cell, const ConservativeState &mean,
                                                       const ConservativeGradient &coefficients, Point2 point) const;
+
+    /// Geometry of the real-cell fit for even parity components. For setup of
+    /// verification constraints. Requires a valid parity cell.
+    [[nodiscard]] EulerEvenParityFit even_parity_fit(Index cell) const;
 
   private:
     friend class detail::AxisymmetricEulerLimiter;

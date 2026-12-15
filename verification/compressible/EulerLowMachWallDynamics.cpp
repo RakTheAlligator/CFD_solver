@@ -1,7 +1,7 @@
 #include "../common/VolumeErrorNorms.hpp"
 #include "cfd/compressible/spatial/detail/AxisymmetricEulerSpatialOperator.hpp"
 #include "cfd/mesh/MeshBuilder.hpp"
-#include "support/EulerLowMachBoundarySamples.hpp"
+#include "support/EulerAxialWallFit.hpp"
 
 #include <algorithm>
 #include <array>
@@ -82,24 +82,36 @@ void local_wall_check()
 struct Evolution
 {
     Evolution(const Mesh &domain, const EulerBoundaryConditions &boundaries, const Method method, const Wall mode,
-              const std::span<const EulerIntegralQuantities> additional = {}, const bool parity = true)
+              const std::span<const EulerIntegralQuantities> additional = {}, const bool parity = true,
+              const AxialFit fit = AxialFit::Historical)
         : wall(mode), sources(additional),
           op(domain, gas, boundaries, parity ? EulerSpatialMode::PolynomialParity : EulerSpatialMode::Constant,
              EulerStencilExtent::Automatic, {},
              parity ? EulerPositivity::ConservativeContraction : EulerPositivity::None, {method.type}),
-          trace(domain.face_count(), domain.cell_count()), samples(op.geometry(), parity, false, parity),
-          first(domain.cell_count()), second(domain.cell_count()), stage(domain.cell_count())
+          prepared(op, fit), trace(domain.face_count(), domain.cell_count()),
+          samples(op.geometry(), parity, false, parity), first(domain.cell_count()), second(domain.cell_count()),
+          stage(domain.cell_count())
     {
+        if (fit != AxialFit::Historical)
+            adjustment = [this](const ConservativeField &field, const std::span<ConservativeGradient> slopes) {
+                prepared.apply(field, slopes);
+            };
         for (Index face = 0; face < domain.face_count(); ++face)
             if (domain.face_adjacencies()[face].is_boundary() &&
                 boundaries[domain.face_boundary_ids()[face]] == Boundary::SlipWall)
                 wall_faces.push_back(face);
     }
 
+    Evolution(const Evolution &) = delete;
+    Evolution &operator=(const Evolution &) = delete;
+    Evolution(Evolution &&) = delete;
+    Evolution &operator=(Evolution &&) = delete;
+    ~Evolution() = default;
+
     Values assemble(const ConservativeField &current, CellRates &rhs, const double dt)
     {
         auto start{Clock::now()};
-        op.assemble_traced(current, trace, sources);
+        op.assemble_traced(current, trace, sources, adjustment);
         production_time += seconds(start);
         ++assemblies;
         const auto volumes{op.geometry().cell_volumes()};
@@ -119,7 +131,7 @@ struct Evolution
         add_weighted(physical, values(assembly.boundary_outflow()), -1);
 
         start = Clock::now();
-        if (samples.prepare(current) != assembly.positivity())
+        if (!adjustment && samples.prepare(current) != assembly.positivity())
             throw std::runtime_error("Dynamical wall trace replay disagrees with production contraction.");
         replay_time += seconds(start);
         start = Clock::now();
@@ -132,7 +144,9 @@ struct Evolution
             Values alternative{};
             for (const auto [point, weight] : samples.face(f, op.face_areas()[f], mid))
             {
-                const auto inside{samples.evaluate(current, cell, point)};
+                const auto inside{adjustment ? op.reconstruction()->evaluate(cell, current.state(cell),
+                                                                             op.reconstructed_gradients()[cell], point)
+                                             : samples.evaluate(current, cell, point)};
                 wall_defect = std::max(wall_defect, std::abs(normal_speed(gas.evaluate(inside).primitive, n)));
                 if (wall == Wall::Historical)
                     continue;
@@ -187,7 +201,7 @@ struct Evolution
             add_weighted(ledger, rate0, .5L * dt);
             add_weighted(ledger, rate1, .5L * dt);
         }
-        elapsed = seconds(start);
+        elapsed += seconds(start);
     }
 
     void inspect(const ConservativeState &u)
@@ -225,6 +239,8 @@ struct Evolution
     std::span<const EulerIntegralQuantities> sources;
     CaloricallyPerfectGas gas{all_mach::gamma, 1};
     AxisymmetricEulerSpatialOperator op;
+    PreparedAxialWallFit prepared;
+    EulerGradientAdjustment adjustment;
     EulerSpatialAssemblyTrace trace;
     Samples samples;
     CellRates first, second;
@@ -330,6 +346,157 @@ void acoustic_study(const bool alternating)
     }
 }
 
+constexpr double acoustic_amplitude{1e-6};
+constexpr long double pulse_center{.31L}, pulse_radius{.07L};
+
+ConservativeField incident_pulse(const Mesh &mesh)
+{
+    ConservativeField field{mesh.cell_count()};
+    for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+    {
+        const auto integral{integrate_axisymmetric_cell<4>(mesh, cell, [](const long double x, const long double) {
+            const auto s{(x - pulse_center) / pulse_radius};
+            const auto p{
+                std::abs(s) < 1 ? .5L * acoustic_amplitude * (1 + std::cos(std::numbers::pi_v<long double> * s)) : 0.L};
+            return Values{1 + p, -(1 + p) * p, 0,
+                          (thermal_pressure + p) / (all_mach::gamma - 1) + .5L * (1 + p) * p * p};
+        })};
+        field.set_state(cell, state(integral.volume_average()));
+    }
+    return field;
+}
+
+struct PulseMoment
+{
+    long double energy{}, weighted_time{}, peak{};
+
+    void add(const double t, const long double value)
+    {
+        energy += value * value;
+        weighted_time += value * value * t;
+        peak = std::max(peak, std::abs(value));
+    }
+};
+
+void pulse_reflection(const Mesh &mesh, const EulerBoundaryConditions &bc, const std::string_view label,
+                      const Method method, const Wall wall, const AxialFit choice)
+{
+    constexpr double dt{1. / 1024};
+    constexpr Index steps{576}, probe{4};
+    const auto initial{incident_pulse(mesh)};
+    ConservativeField current{initial};
+    Evolution run{mesh, bc, method, wall, {}, true, choice};
+    PulseMoment incident, reflected;
+    const auto x{run.op.reconstruction()->geometry().volume_centers()[probe].x};
+    for (Index i = 1; i <= steps; ++i)
+    {
+        run.advance(current, dt, 1);
+        const double t{dt * static_cast<double>(i)};
+        const auto primitive{run.gas.evaluate(current.state(probe)).primitive};
+        const long double p{primitive.pressure - thermal_pressure};
+        constexpr long double window{.105L};
+        if (std::abs(t - (pulse_center - x)) < window)
+            incident.add(t, p - primitive.velocity_x);
+        if (std::abs(t - (pulse_center + x)) < window)
+            reflected.add(t, p + primitive.velocity_x);
+    }
+    if (!(incident.energy > 0) || !(reflected.energy > 0))
+        throw std::runtime_error("The pulse did not cross the interior probe in both directions.");
+    const auto delay{reflected.weighted_time / reflected.energy - incident.weighted_time / incident.energy - 2 * x};
+    std::cout << "reflection," << label << ',' << std::sqrt(reflected.energy / incident.energy) << ','
+              << reflected.peak / incident.peak << ',' << delay;
+    run.print(initial, current);
+}
+
+void compatible_acoustics()
+{
+    constexpr Index nx{32}, nr{2}, steps{512};
+    constexpr double end{.5};
+    const auto built{build_mesh(make_euler_tube(nx, nr))};
+    const auto &mesh{built.mesh};
+    const CaloricallyPerfectGas gas{all_mach::gamma, 1};
+    const auto bc{boundaries(Fixture::Closed, {}, gas)};
+    const auto method{methods.back()};
+    const auto evaluate = [&](const AxialFit choice, const Wall wall) {
+        const auto label{wall == Wall::Historical ? fit_name(choice) : name(wall)};
+        for (const bool alternating : {false, true})
+        {
+            const auto initial{acoustic_field(mesh, gas, acoustic_amplitude, 0, alternating)};
+            const auto exact{acoustic_field(mesh, gas, alternating ? 0 : acoustic_amplitude, end, false)};
+            ConservativeField current{initial};
+            Evolution run{mesh, bc, method, wall, {}, true, choice};
+            run.advance(current, end, steps);
+            std::cout << "compatible-" << (alternating ? "alternating" : "standing") << ',' << label;
+            field_errors(mesh, run.op.geometry(), current, exact, gas, acoustic_amplitude, acoustic_amplitude);
+            run.print(initial, current);
+        }
+        pulse_reflection(mesh, bc, label, method, wall, choice);
+    };
+    for (const auto fit : axial_fits)
+        evaluate(fit, Wall::Historical);
+    evaluate(AxialFit::Historical, Wall::TracePressure);
+}
+
+void compatible_corners()
+{
+    constexpr Index n{8}, steps{128};
+    constexpr double amplitude{1e-7}, end{.125};
+    const CaloricallyPerfectGas gas{all_mach::gamma, 1};
+    const PrimitiveState rest{1, 0, 0, static_cast<double>(thermal_pressure)};
+    const auto bc{boundaries(Fixture::Closed, {}, gas)};
+    for (const auto type : {EulerTubeCells::Triangle, EulerTubeCells::AxialHybrid})
+    {
+        const auto built{build_mesh(make_euler_tube(n, n, type))};
+        const auto &mesh{built.mesh};
+        const ConservativeField equilibrium{mesh.cell_count(), gas.to_conservative(rest)};
+        ConservativeField seed{equilibrium};
+        for (Index c = 0; c < seed.size(); ++c)
+        {
+            const auto p{mesh.cell_centers()[c]};
+            constexpr double h{1. / static_cast<double>(n)};
+            if (p.y < h && (p.x < h || p.x > 1 - h))
+                seed.set_state(c, gas.to_conservative({rest.density, 0, amplitude * p.y / h, rest.pressure}));
+        }
+        for (const auto fit : axial_fits)
+        {
+            ConservativeField current{seed};
+            Evolution run{mesh, bc, methods.back(), Wall::Historical, {}, true, fit};
+            run.advance(current, end, steps);
+            std::cout << "compatible-corner," << (type == EulerTubeCells::Triangle ? "tri" : "hybrid") << ','
+                      << fit_name(fit);
+            field_errors(mesh, run.op.geometry(), current, equilibrium, gas, amplitude, amplitude);
+            run.print(seed, current);
+        }
+    }
+}
+
+void compatible_mms()
+{
+    constexpr double end{.125};
+    constexpr Index steps{256};
+    const CaloricallyPerfectGas gas{all_mach::gamma, 1};
+    for (const Index n : {8, 16})
+    {
+        const auto built{build_mesh(make_euler_tube(n, n))};
+        const auto &mesh{built.mesh};
+        for (const double mach : {.01, .001})
+        {
+            const Profile profile{false, mach};
+            const auto bc{boundaries(Fixture::Closed, profile, gas)};
+            const Reference ref{mesh, profile, gas};
+            for (const auto fit : {AxialFit::Historical, AxialFit::Soft})
+            {
+                ConservativeField current{ref.means};
+                Evolution run{mesh, bc, methods.back(), Wall::Historical, ref.sources, true, fit};
+                run.advance(current, end, steps);
+                std::cout << "compatible-mms," << n << ',' << mach << ',' << fit_name(fit);
+                field_errors(mesh, run.op.geometry(), current, ref.means, gas, mach, mach * mach);
+                run.print(ref.means, current);
+            }
+        }
+    }
+}
+
 void uniform_check()
 {
     const auto built{build_mesh(make_euler_tube(4, 4))};
@@ -358,7 +525,8 @@ int main(const int argc, char **argv)
     {
         const std::span args{argv, static_cast<cfd::Index>(argc)};
         if (args.size() != 2)
-            throw std::invalid_argument("Usage: cfd_euler_low_mach_wall_dynamics local|smoke|evolve");
+            throw std::invalid_argument(
+                "Usage: cfd_euler_low_mach_wall_dynamics local|smoke|evolve|compatible|corners|mms");
         const std::string_view task{args[1]};
         std::cout << std::scientific << std::setprecision(17);
         if (task == "local")
@@ -378,8 +546,14 @@ int main(const int argc, char **argv)
             acoustic_study(false);
             acoustic_study(true);
         }
+        else if (task == "compatible")
+            compatible_acoustics();
+        else if (task == "corners")
+            compatible_corners();
+        else if (task == "mms")
+            compatible_mms();
         else
-            throw std::invalid_argument("Expected local, smoke or evolve.");
+            throw std::invalid_argument("Expected local, smoke, evolve, compatible, corners or mms.");
     }
     catch (const std::exception &error)
     {

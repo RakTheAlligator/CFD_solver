@@ -10,12 +10,15 @@
 #include "cfd/geometry/AxisymmetricGeometry.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <vector>
 
 namespace cfd::detail
 {
+using EulerGradientAdjustment = std::function<void(const ConservativeField &, std::span<ConservativeGradient>)>;
+
 struct EulerFieldSummary
 {
     double minimum_density{}, maximum_density{}, minimum_pressure{}, maximum_pressure{};
@@ -177,8 +180,16 @@ class AxisymmetricEulerSpatialOperator
 
     /// Also records per-face and per-cell integrals. The trace must match this
     /// mesh and its storage must not overlap the additional source span.
+    /// Verification can adjust the fitted coefficients before limiting and
+    /// positivity. The callable is invoked synchronously and never retained.
     void assemble_traced(const ConservativeField &field, EulerSpatialAssemblyTrace &trace,
-                         std::span<const EulerIntegralQuantities> additional_cell_sources = {});
+                         std::span<const EulerIntegralQuantities> additional_cell_sources = {},
+                         const EulerGradientAdjustment &adjustment = {});
+
+    /// Verification views. Constant mode has no reconstruction. Read the
+    /// coefficients only after a successful assembly and before the next one.
+    [[nodiscard]] const AxisymmetricEulerReconstruction *reconstruction() const noexcept;
+    [[nodiscard]] std::span<const ConservativeGradient> reconstructed_gradients() const noexcept;
     [[nodiscard]] EulerFieldSummary summarize(const ConservativeField &field) const;
 
     [[nodiscard]] EulerResidualEvaluation summarize_residual() const
@@ -252,7 +263,8 @@ class AxisymmetricEulerSpatialOperator
     void assemble_impl(const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds,
                        std::span<const EulerIntegralQuantities> additional_cell_sources,
                        EulerSpatialAssemblyTrace *trace, double *reconstruction_seconds, double *limiting_seconds,
-                       double *positivity_seconds, double *interior_seconds);
+                       double *positivity_seconds, double *interior_seconds,
+                       const EulerGradientAdjustment *adjustment = nullptr);
 
     BorrowedMesh mesh_;
     AxisymmetricGeometry geometry_;
