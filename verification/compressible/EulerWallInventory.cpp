@@ -55,7 +55,7 @@ void local(const Mesh &mesh, const EulerBoundaryConditions &bc, const Reference 
             });
     if (fit == WallFit::Geometric)
         experiment.set_reconstruction_adjustment(
-            [p = PreparedGeometricWallFit{experiment.spatial_operator()}](const auto &f, auto s) { p.apply(f, s); });
+            [p = prepare_geometric_wall_fit(experiment.spatial_operator())](const auto &f, auto s) { p.apply(f, s); });
     auto &solver{experiment.solver()};
     solver.observe();
     const auto volume{solver.geometry().cell_volumes()};

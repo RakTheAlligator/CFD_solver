@@ -10,6 +10,7 @@
 #include "cfd/compressible/positivity/detail/AxisymmetricEulerPositivity.hpp"
 #include "cfd/compressible/reconstruction/AxisymmetricEulerReconstruction.hpp"
 #include "cfd/compressible/reconstruction/detail/AxisymmetricEulerQuadrature.hpp"
+#include "cfd/compressible/reconstruction/detail/AxisymmetricEulerWallReconstruction.hpp"
 #include "cfd/mesh/Mesh.hpp"
 
 #include <algorithm>
@@ -222,12 +223,14 @@ struct AxisymmetricEulerSpatialOperator::LinearWorkspace
     std::vector<ConservativeGradient> gradients;
     std::optional<AxisymmetricEulerLimiter> limiter;
     EulerGradientAdjustment verification_adjustment;
+    std::unique_ptr<PreparedGeometricWallFit> wall_fit;
 };
 
 AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(
     BorrowedMesh mesh_ref, CaloricallyPerfectGas gas, EulerBoundaryConditions conditions, const EulerSpatialMode mode,
     const EulerStencilExtent extent, const EulerReconstructionLimiterOptions limiter, const EulerPositivity positivity,
-    const EulerFluxOptions flux, const bool collect_hllc_fallback_points)
+    const EulerFluxOptions flux, const bool collect_hllc_fallback_points,
+    const EulerBoundaryReconstructionOptions &boundary_reconstruction)
     : mesh_(mesh_ref), geometry_(mesh_ref), gas_(gas), boundary_conditions_(std::move(conditions)),
       assembly_(mesh_ref.get().cell_count()), face_areas_(mesh_ref.get().face_count()),
       boundary_group_areas_(mesh_ref.get().boundary_groups().size()), positivity_(positivity),
@@ -244,6 +247,22 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(
         throw std::invalid_argument(
             "Euler positivity requires unrestricted linear or polynomial parity reconstruction.");
     validate_boundary_geometry(mesh, boundary_conditions_);
+    std::vector<Index> wall_faces;
+    switch (boundary_reconstruction.type)
+    {
+    case EulerBoundaryReconstruction::None:
+        if (!boundary_reconstruction.patches.empty())
+            throw std::invalid_argument("Boundary reconstruction patches require MeanVariance.");
+        break;
+    case EulerBoundaryReconstruction::MeanVariance:
+        if (mode != EulerSpatialMode::PolynomialParity || extent != EulerStencilExtent::Automatic)
+            throw std::invalid_argument("MeanVariance requires AxisParity and its automatic stencil.");
+        wall_faces = qualified_wall_faces(mesh, boundary_conditions_, boundary_reconstruction,
+                                          limiter.method != ReconstructionLimiter::None);
+        break;
+    default:
+        throw std::invalid_argument("Unknown Euler boundary reconstruction.");
+    }
     for (Index face = 0; face < mesh.face_count(); ++face)
     {
         const auto area{geometry_.face_area_vectors()[face]};
@@ -276,6 +295,8 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(
     case EulerSpatialMode::LinearSurfaceCenter:
     case EulerSpatialMode::PolynomialParity:
         linear_ = std::make_unique<LinearWorkspace>(geometry_, mode, extent, limiter);
+        if (!wall_faces.empty())
+            linear_->wall_fit = std::make_unique<PreparedGeometricWallFit>(mesh, linear_->reconstruction, wall_faces);
         break;
     default:
         throw std::invalid_argument("Unknown Euler spatial reconstruction mode.");
@@ -375,6 +396,8 @@ void AxisymmetricEulerSpatialOperator::assemble_traced(
         throw std::invalid_argument("Euler assembly trace cardinality must match Mesh faces and cells.");
     if (storage_overlaps(additional_cell_sources, trace.face_fluxes()))
         throw std::invalid_argument("Euler assembly trace cannot overlap the additional cell sources.");
+    if (linear_ != nullptr && linear_->wall_fit && adjustment)
+        throw std::invalid_argument("MeanVariance cannot be combined with a verification gradient adjustment.");
     if (linear_ != nullptr)
         assemble_impl<true, true>(field, assembly_, nullptr, additional_cell_sources, &trace, nullptr, nullptr, nullptr,
                                   nullptr, &adjustment);
@@ -400,7 +423,7 @@ std::span<const ConservativeGradient> AxisymmetricEulerSpatialOperator::reconstr
 
 void AxisymmetricEulerSpatialOperator::set_verification_gradient_adjustment(EulerGradientAdjustment adjustment)
 {
-    if (!linear_ || !adjustment || linear_->verification_adjustment)
+    if (!linear_ || !adjustment || linear_->verification_adjustment || linear_->wall_fit)
         throw std::invalid_argument("A verification gradient adjustment requires an unadjusted linear reconstruction.");
     linear_->verification_adjustment = std::move(adjustment);
 }
@@ -432,7 +455,9 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
         if constexpr (Traced)
             if (adjustment != nullptr && *adjustment)
                 selected = adjustment;
-        if (*selected)
+        if (linear_->wall_fit)
+            linear_->wall_fit->apply(field, linear_->gradients);
+        else if (*selected)
             (*selected)(field, linear_->gradients);
         if (reconstruction_seconds != nullptr)
             *reconstruction_seconds += std::chrono::duration<double>(Clock::now() - start).count();

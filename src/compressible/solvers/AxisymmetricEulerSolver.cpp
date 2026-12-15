@@ -29,6 +29,8 @@ void validate_options(const AxisymmetricEulerOptions &options)
     if (options.time_integrator != EulerTimeIntegrator::ForwardEuler &&
         options.time_integrator != EulerTimeIntegrator::SspRk2)
         throw std::invalid_argument("Unknown Euler time integrator.");
+    if (const auto error{euler_boundary_reconstruction_error(options)}; !error.empty())
+        throw std::invalid_argument(std::string{error});
 }
 
 double cfl_step(const std::span<const double> volumes, const std::span<const double> wave_sums, const double cfl)
@@ -152,12 +154,41 @@ bool candidate_boundaries_compatible(const detail::AxisymmetricEulerSpatialOpera
 
 } // namespace
 
+std::string_view euler_boundary_reconstruction_error(const AxisymmetricEulerOptions &options) noexcept
+{
+    const auto &wall{options.boundary_reconstruction};
+    switch (wall.type)
+    {
+    case EulerBoundaryReconstruction::None:
+        return wall.patches.empty() ? "" : "Boundary reconstruction patches require MeanVariance.";
+    case EulerBoundaryReconstruction::MeanVariance:
+        if (wall.patches.empty())
+            return "MeanVariance requires a nonempty explicit SlipWall patch selection.";
+        if (options.spatial_mode != EulerSpatialDiscretization::PolynomialParity ||
+            options.time_integrator != EulerTimeIntegrator::SspRk2 ||
+            options.positivity != EulerPositivity::ConservativeContraction)
+            return "MeanVariance requires AxisParity, SSP-RK2 and positivity Contraction.";
+        if ((options.flux.method != EulerNumericalFlux::Rusanov && options.flux.method != EulerNumericalFlux::Slau2) ||
+            options.flux.fallback != EulerHllcFallback::Reject)
+            return "MeanVariance requires Rusanov or SLAU2 with Reject fallback.";
+        if (options.limiter.method != ReconstructionLimiter::None &&
+            (options.limiter.method != ReconstructionLimiter::NishikawaR3 ||
+             options.limiter.bounds != EulerLimiterBounds::VertexNeighbors ||
+             options.flux.method != EulerNumericalFlux::Rusanov || wall.patches.size() != 1))
+            return "MeanVariance with a slope limiter requires Rusanov, NishikawaR3, Vertex bounds and one cylindrical "
+                   "patch.";
+        return {};
+    }
+    return "Unknown Euler boundary reconstruction.";
+}
+
 AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const ConservativeField &initial_state,
                                                  CaloricallyPerfectGas gas, EulerBoundaryConditions boundary_conditions,
                                                  AxisymmetricEulerOptions options,
                                                  const std::span<const EulerIntegralQuantities> additional_cell_sources)
     : spatial_(mesh_ref, gas, std::move(boundary_conditions), options.spatial_mode, EulerStencilExtent::Automatic,
-               options.limiter, options.positivity, options.flux, options.collect_hllc_fallback_points),
+               options.limiter, options.positivity, options.flux, options.collect_hllc_fallback_points,
+               options.boundary_reconstruction),
       options_(options), states_{ConservativeField{initial_state}, ConservativeField{mesh_ref.get().cell_count()}}
 {
     validate_options(options_);
@@ -183,8 +214,13 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Co
 
 AxisymmetricEulerRestartState AxisymmetricEulerSolver::restart_state() const
 {
-    return {ConservativeField{state()},      result_,      fallback_points_, first_stage_fallback_count_,
-            additional_cell_sources_.size(), options_.flux};
+    return {ConservativeField{state()},
+            result_,
+            fallback_points_,
+            first_stage_fallback_count_,
+            additional_cell_sources_.size(),
+            options_.flux,
+            options_.boundary_reconstruction};
 }
 
 AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const AxisymmetricEulerRestartState &restart,
@@ -196,6 +232,8 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Ax
 {
     if (restart.flux != options.flux)
         throw std::invalid_argument("Euler restart has incompatible flux or fallback policy or flux parameters.");
+    if (restart.boundary_reconstruction != options.boundary_reconstruction)
+        throw std::invalid_argument("Euler restart has incompatible boundary reconstruction or selected patches.");
     const auto &d{restart.diagnostics};
     for (const double value :
          {d.time, d.time_step, d.cfl, d.radial_pressure_source_rate, d.boundary_outflow_rate.mass,

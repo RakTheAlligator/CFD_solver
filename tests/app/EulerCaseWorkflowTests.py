@@ -27,13 +27,13 @@ def options(data):
     return {(r['file'], r['key']): r for r in data['parameters']}
 
 
-def expect_error(case, filename, transform, *messages):
+def expect_error(case, filename, transform, *messages, diagnostic_file=None):
     path = case / filename
     old = path.read_text(encoding='utf-8')
     try:
         path.write_text(transform(old), encoding='utf-8')
         error = run(EXE, '--case', case, '--dry-run', expected=1).stderr
-        assert filename in error and all(message in error for message in messages), error
+        assert (diagnostic_file or filename) in error and all(message in error for message in messages), error
     finally:
         path.write_text(old, encoding='utf-8')
 
@@ -686,10 +686,138 @@ def check_core(transient, steady, directory):
     assert 'mesh:cells\t—\t' in run(sys.executable, reporter, 'compare', archive, completed).stdout
 
 
+def check_wall_reconstruction(case, steady, directory):
+    schemes = case / 'system/fvSchemes'
+    solution = case / 'system/fvSolution'
+    mesh = case / 'system/meshDict'
+    control = case / 'system/controlDict'
+    boundaries = case / 'constant/boundaryConditions'
+    wall = 'boundaryReconstruction/type'
+    patch_key = 'boundaryReconstruction/patches'
+    dictionary = 'system/fvSchemes'
+    catalogue = read_options('--list-options')
+    assert catalogue[dictionary, wall]['choices'] == [
+        {'value': 'None', 'qualification': 'Reference'},
+        {'value': 'MeanVariance', 'qualification': 'Experimental'},
+    ]
+    listing = run(EXE, '--list-options').stdout
+    assert 'boundaryReconstruction/patches' in listing and 'Inclined walls' in listing
+    listed = json.loads(run(EXE, '--list-options', '--json').stdout)
+    assert any('Weak-Mach amplification persists' in warning for warning in listed['warnings'])
+    absent = read_options('--case', case, '--dry-run')
+    assert absent[dictionary, wall]['value'] == 'None' and absent[dictionary, wall]['origin'] == 'default'
+    assert not absent[dictionary, patch_key]['active']
+
+    smooth = ('convection { flux Rusanov; reconstruction AxisParity; limiter { type None; } '
+              'positivity Contraction; }\n')
+    header = schemes.read_text(encoding='utf-8').split('convection')[0]
+    selected = 'boundaryReconstruction { type MeanVariance; patches "inlet outlet wall"; }\n'
+    schemes.write_text(header + smooth + selected, encoding='utf-8')
+    original_mesh = mesh.read_text(encoding='utf-8')
+    assert options(json.loads(run(EXE, '--case', case, '--dry-run', '--json').stdout))[dictionary, wall]['value'] == 'MeanVariance'
+    expect_error(case, dictionary, lambda s: s.replace('patches "inlet outlet wall";', ''), patch_key, 'missing')
+    expect_error(case, dictionary, lambda s: s.replace('outlet wall', 'inlet wall'), patch_key, 'duplicate')
+    expect_error(case, dictionary, lambda s: s.replace('patches', 'patch wall; patches'), 'unknown', 'patch')
+    expect_error(case, dictionary, lambda s: s.replace('type MeanVariance;', 'type MeanVariance; type None;'),
+                 'Duplicate', wall)
+    expect_error(case, dictionary, lambda s: s.replace('type MeanVariance;', 'type None;'), 'inactive', patch_key)
+    expect_error(case, dictionary, lambda s: s.replace('AxisParity', 'Linear'), 'AxisParity', 'SSP-RK2')
+    expect_error(case, dictionary, lambda s: s.replace('positivity Contraction', 'positivity None'), 'Contraction')
+    expect_error(case, dictionary, lambda s: s.replace('flux Rusanov;', 'flux HLLE;'), 'Rusanov or SLAU2')
+    expect_error(case, 'system/fvSolution', lambda s: s.replace('SSP-RK2', 'ForwardEuler'), 'SSP-RK2',
+                 diagnostic_file=dictionary)
+    expect_error(case, dictionary, lambda s: s.replace('type None;', 'type NishikawaR3; bounds WLS;'), 'Vertex')
+    expect_error(steady, dictionary, lambda s: header + smooth + selected, 'Transient regime')
+    boundaries.write_text(boundaries.read_text(encoding='utf-8').split('boundaries')[0] +
+                          'boundaries { axis { type Axis; } wall { type SlipWall; } '
+                          'inlet { type SlipWall; } outlet { type SlipWall; } }\n', encoding='utf-8')
+    assert 'uniform tensor-product' in run(EXE, '--case', case, '--prepare', expected=1).stderr
+    mesh.write_text(original_mesh.replace('size 0.12;', 'size 0.12; uniformTensor true;'), encoding='utf-8')
+    for patch in ('axis', 'unknown'):
+        schemes.write_text(header + smooth + selected.replace('inlet outlet wall', patch), encoding='utf-8')
+        error = run(EXE, '--case', case, '--prepare', expected=1).stderr
+        assert f"patch '{patch}'" in error and 'SlipWall' in error
+    schemes.write_text(header + smooth + selected, encoding='utf-8')
+    archive = directory / 'wall-prepared'
+    data = json.loads(run(EXE, '--case', case, '--prepare', '--archive', archive, '--json').stdout)
+    resolved = options(data)
+    assert data['mesh']['quadrilaterals'] == 45 and data['mesh']['triangles'] == 0
+    assert resolved[dictionary, wall]['qualification'] == 'Experimental'
+    assert resolved[dictionary, patch_key]['value'] == 'inlet outlet wall'
+    assert resolved[dictionary, 'boundaryReconstruction/formulation']['value'] == 'WallMeanVariance-1'
+    assert any('Inclined walls' in warning for warning in data['warnings'])
+    html = directory / 'wall.html'
+    run(sys.executable, ROOT / 'tools/reporting/euler_case.py', 'report', archive, html)
+    assert all(x in html.read_text(encoding='utf-8') for x in ('MeanVariance', 'inlet outlet wall', 'Inclined walls'))
+    solution.write_text(solution.read_text(encoding='utf-8').replace('0.0002', '0.0012'), encoding='utf-8')
+    seed = directory / 'wall-seed.chk'
+    run(REFERENCE, 'wall-seed', seed)
+    control_text = control.read_text(encoding='utf-8')
+
+    def start(method, path, pause=False):
+        control.write_text(control_text.replace('type Uniform;', f'type {method}; file "{path}";')
+                           .replace('finalCheckpoint true;', f'finalCheckpoint true; stopAfter {int(pause)};'),
+                           encoding='utf-8')
+
+    def execute(label):
+        dest = directory / label
+        run(EXE, '--case', case, '--output', dest)
+        return run_directory(dest)
+
+    for flux in ('Rusanov', 'SLAU2'):
+        convection = smooth if flux == 'Rusanov' else smooth.replace('flux Rusanov;', 'flux SLAU2; fallback Reject;')
+        schemes.write_text(header + convection + selected, encoding='utf-8')
+        start('InitializeFrom', seed)
+        full = execute(f'wall-full-{flux}')
+        assert read_json(full / 'metadata.json')['boundaryReconstruction'] == {
+            'type': 'MeanVariance', 'formulation': 'WallMeanVariance-1', 'qualification': 'Experimental',
+            'patches': ['inlet', 'outlet', 'wall'],
+        }
+        start('InitializeFrom', seed, pause=True)
+        paused = execute(f'wall-paused-{flux}')
+        assert read_json(paused / 'metadata.json')['status'] == 'PAUSED'
+        checkpoint = paused / 'checkpoints/final.chk'
+        start('Restart', checkpoint)
+        # Reordering the same set keeps the exact continuation identity.
+        schemes.write_text(header + convection + selected.replace('inlet outlet wall', 'wall inlet outlet'),
+                           encoding='utf-8')
+        resumed = execute(f'wall-resumed-{flux}')
+        for path in ('checkpoints/final.chk', 'fields/final.vtu', 'convergence/balances.csv', 'metadata.json'):
+            assert (full / path).read_bytes() == (resumed / path).read_bytes(), path
+        full_samples = (full / 'convergence/residuals.csv').read_bytes().splitlines()
+        continued_samples = (resumed / 'convergence/residuals.csv').read_bytes().splitlines()[1:]
+        assert len(continued_samples) > 1 and full_samples[-len(continued_samples):] == continued_samples
+        for incompatible in ('', selected.replace('inlet outlet wall', 'wall')):
+            schemes.write_text(header + convection + incompatible, encoding='utf-8')
+            assert 'incompatible numerical' in run(EXE, '--case', case, '--prepare', expected=1).stderr
+        start('InitializeFrom', checkpoint)
+        assert json.loads(run(EXE, '--case', case, '--prepare', '--json').stdout)['mesh']['cells'] == 45
+        schemes.write_text(header + convection, encoding='utf-8')
+        start('InitializeFrom', seed)
+        old = execute(f'wall-historical-{flux}')
+        assert 'boundaryReconstruction' not in read_json(old / 'metadata.json')
+        assert (old / 'fields/final.vtu').read_bytes() != (full / 'fields/final.vtu').read_bytes()
+        assert b'WallMeanVariance-1' not in (old / 'checkpoints/final.chk').read_bytes()
+
+    r3 = smooth.replace('type None;', 'type NishikawaR3; bounds Vertex;')
+    schemes.write_text(header + r3 + selected.replace('inlet outlet wall', 'wall'), encoding='utf-8')
+    control.write_text(control_text, encoding='utf-8')
+    assert 'Transmissive axial ends' in run(EXE, '--case', case, '--prepare', expected=1).stderr
+    boundaries.write_text(boundaries.read_text(encoding='utf-8')
+                          .replace('inlet { type SlipWall; }', 'inlet { type Transmissive; }')
+                          .replace('outlet { type SlipWall; }', 'outlet { type Transmissive; }'), encoding='utf-8')
+    r3_settings = read_options('--case', case, '--prepare')
+    assert r3_settings[dictionary, 'convection/limiter/bounds']['value'] == 'Vertex'
+    assert r3_settings[dictionary, patch_key]['value'] == 'wall'
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='cfd-euler-case-') as name:
         directory = Path(name)
         transient, steady = setup(directory)
+        if SUITE == 'wall_reconstruction':
+            check_wall_reconstruction(transient, steady, directory)
+            return
         if SUITE == 'core':
             check_core(transient, steady, directory)
             return

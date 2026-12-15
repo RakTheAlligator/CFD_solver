@@ -18,7 +18,7 @@ void test_uniform(const WallShape shape, const EulerTubeCells element)
     GeometricWallExperiment run{mesh, wall_boundaries(), WallFit::Geometric};
     const ConservativeField rest{mesh.cell_count(), wall_gas.to_conservative({1, 0, 0, .7})};
     run.assemble(rest);
-    const PreparedGeometricWallFit fit{run.op};
+    const auto fit{prepare_geometric_wall_fit(run.op)};
     const auto &op{run.op};
     long double maximum{};
     for (Index cell = 0; cell < rest.size(); ++cell)
@@ -230,6 +230,44 @@ void test_aligned(const WallShape shape, const bool limited)
               << ',' << residual << ',' << run.op.assembly().positivity().corrected_cells << '\n';
 }
 
+void test_integrated_scope()
+{
+    const EulerBoundaryReconstructionOptions selected{EulerBoundaryReconstruction::MeanVariance,
+                                                      {"left", "right", "wall"}};
+    for (const double scale : {1e-3, 1., 1e3})
+    {
+        auto raw{make_euler_tube(6, 6)};
+        for (auto &point : raw.nodes)
+        {
+            point.x *= scale;
+            point.y *= scale;
+        }
+        const auto built{build_mesh(std::move(raw))};
+        const auto faces{qualified_wall_faces(built.mesh, wall_boundaries(), selected, false)};
+        require_wall(faces.size() == 18,
+                     "The three qualified wall patches must cover each selected face exactly once.");
+    }
+    const auto rejected = [&](const Mesh &mesh) {
+        try
+        {
+            static_cast<void>(qualified_wall_faces(mesh, wall_boundaries(), selected, false));
+        }
+        catch (const std::invalid_argument &error)
+        {
+            return std::string_view{error.what()}.find("uniform tensor-product QUAD") != std::string_view::npos;
+        }
+        return false;
+    };
+    for (const auto shape : {WallShape::Cone, WallShape::Skew, WallShape::Graded})
+        require_wall(rejected(wall_mesh(6, 6, shape).mesh), "An unqualified wall mesh passed preparation.");
+    require_wall(rejected(wall_mesh(6, 6, WallShape::Tube, EulerTubeCells::Triangle).mesh),
+                 "Triangle wall geometry is outside the integrated scope.");
+    const auto open{wall_mesh(6, 6)};
+    const EulerBoundaryReconstructionOptions cylinder{EulerBoundaryReconstruction::MeanVariance, {"wall"}};
+    require_wall(qualified_wall_faces(open.mesh, euler_tube_conditions(), cylinder, true).size() == 6,
+                 "The R3 cylindrical patch must cover all its faces.");
+}
+
 void test_active_contraction()
 {
     const auto built{wall_mesh(8, 8)};
@@ -294,6 +332,7 @@ try
     test_aligned(WallShape::Tube, false);
     test_aligned(WallShape::Graded, false);
     test_aligned(WallShape::Tube, true);
+    test_integrated_scope();
     test_active_contraction();
 }
 catch (const std::exception &error)

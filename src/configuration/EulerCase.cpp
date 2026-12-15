@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <limits>
 #include <set>
+#include <sstream>
 #include <utility>
 
 namespace cfd::configuration
@@ -86,6 +88,11 @@ class Registry
         if (has_document())
             inputs.push_back({document_.name, std::move(document_.syntax.source)});
         document_ = {};
+    }
+
+    [[nodiscard]] bool has(const std::string_view key) const
+    {
+        return document_.syntax.entries.contains(key);
     }
 
     [[nodiscard]] const std::string &source() const noexcept
@@ -292,7 +299,7 @@ struct SpatialOptions
     EulerFluxOptions flux;
 };
 
-SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *steady)
+SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *steady, AxisymmetricEulerOptions &transient)
 {
     r.open("system/fvSchemes");
     using Space = EulerSpatialDiscretization;
@@ -384,6 +391,40 @@ SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *stead
         "convection/positivity", Positivity::None,
         {"Reconstruction positivity", {}, {}, "Linear or AxisParity", Reference, reconstructed},
         {{"None", Positivity::None}, {"Contraction", Positivity::ConservativeContraction, Experimental}})};
+    using Wall = EulerBoundaryReconstruction;
+    auto &wall{transient.boundary_reconstruction};
+    wall.type =
+        r.choice<Wall>("boundaryReconstruction/type", Wall::None,
+                       {"Momentum reconstruction on selected SlipWall patches",
+                        {},
+                        "MeanVariance requires Transient SSP-RK2, AxisParity, Contraction and a uniform QUAD tube"},
+                       {{"None", Wall::None}, {"MeanVariance", Wall::MeanVariance, Experimental}});
+    const bool mean_variance{wall.type == Wall::MeanVariance};
+    const auto patch_names{r.text("boundaryReconstruction/patches", {"Space-separated SlipWall patch names",
+                                                                     {},
+                                                                     "nonempty and unique",
+                                                                     "MeanVariance",
+                                                                     Experimental,
+                                                                     mean_variance,
+                                                                     true})};
+    if (mean_variance && !r.catalogue())
+    {
+        std::istringstream names{patch_names};
+        for (std::string patch; names >> patch;)
+            if (!wall.patches.insert(patch).second)
+                r.reject("boundaryReconstruction/patches", "duplicate patch name '" + patch + "'");
+        if (steady)
+            r.reject("boundaryReconstruction/type",
+                     "MeanVariance requires the Transient regime; stationary use is pilot-only");
+        transient.spatial_mode = reconstruction;
+        transient.positivity = positivity;
+        transient.limiter = limiter;
+        transient.flux = flux_options;
+        if (const auto error{euler_boundary_reconstruction_error(transient)}; !error.empty())
+            r.reject("boundaryReconstruction/type", error);
+        r.derived("boundaryReconstruction/formulation", "Checkpoint formulation identity",
+                  std::string{euler_mean_variance_identity});
+    }
     r.derived("convection/gradientMethod", "Gradient method used by reconstruction",
               std::string{"WeightedLeastSquares"}, reconstructed);
     return {reconstruction, limiter, positivity, flux_options};
@@ -602,7 +643,7 @@ EulerBoundaryCondition boundary(Registry &r, const std::string &key, const bool 
     }
 }
 
-input::MeshInput mesh_options(Registry &r, const std::filesystem::path &directory)
+std::pair<input::MeshInput, bool> mesh_options(Registry &r, const std::filesystem::path &directory)
 {
     r.open("system/meshDict");
     enum class Shape : std::uint8_t
@@ -620,8 +661,8 @@ input::MeshInput mesh_options(Registry &r, const std::filesystem::path &director
     const auto rectangle = [](const std::string_view description, const bool active) {
         return Spec{description, "m", positive, active ? "" : "selected geometry", Reference, active, true};
     };
-    (void)r.number("geometry/length", 1, rectangle("Axial length", !step), 0);
-    (void)r.number("geometry/height", 1, rectangle("Outer radius", !step), 0);
+    const auto length{r.number("geometry/length", 1, rectangle("Axial length", !step), 0)};
+    const auto radius{r.number("geometry/height", 1, rectangle("Outer radius", !step), 0)};
     (void)r.number("geometry/upstreamLength", 1, rectangle("Upstream length", step), 0);
     (void)r.number("geometry/downstreamLength", 1, rectangle("Downstream length", step), 0);
     const auto height{r.number("geometry/channelHeight", 1, rectangle("Channel radius", step), 0)};
@@ -631,7 +672,15 @@ input::MeshInput mesh_options(Registry &r, const std::filesystem::path &director
     const auto cells{r.choice<CellType>(
         "mesh/cellType", CellType::Triangle, {"Gmsh cell topology", {}, {}, {}, Reference, true, true},
         {{"triangle", CellType::Triangle}, {"quadrilateral", CellType::Quadrilateral}})};
-    (void)r.number("mesh/size", 1, {"Target Gmsh length", "m", positive, {}, Reference, true, true}, 0);
+    const auto size{r.number("mesh/size", 1, {"Target mesh length", "m", positive, {}, Reference, true, true}, 0)};
+    const bool has_tensor_option{r.has("mesh/uniformTensor")};
+    const bool uniform_tensor{r.boolean("mesh/uniformTensor", false,
+                                        {"Uniform tensor-product rectangle including the axis",
+                                         {},
+                                         {},
+                                         "rectangle quadrilaterals",
+                                         Verified,
+                                         !step && cells == CellType::Quadrilateral})};
     const AutomaticMeshingOptions defaults;
     const BackwardFacingStepMeshingOptions step_defaults;
     const bool can_grade{step && cells == CellType::Quadrilateral};
@@ -657,7 +706,12 @@ input::MeshInput mesh_options(Registry &r, const std::filesystem::path &director
         r.reject("mesh/wallRefinementLayers", "must be representable by Gmsh");
     if (step_layers >= maximum_layers)
         r.reject("mesh/stepRefinementLayers", "must be representable by Gmsh");
-    return r.catalogue() ? input::MeshInput{} : input::read_mesh_dict_source(directory / "system/meshDict", r.source());
+    if (r.catalogue())
+        return {};
+    if (has_tensor_option)
+        return {input::MeshInput{RectangleGeometry{length, radius}, MeshGenerationOptions{size, cells}, {}, {}},
+                uniform_tensor};
+    return {input::read_mesh_dict_source(directory / "system/meshDict", r.source()), false};
 }
 
 std::pair<Initialization, OutputOptions> run_options(Registry &r, const bool steady, TransientCaseOptions &transient,
@@ -736,7 +790,7 @@ EulerCaseSettings read_settings(Registry &r, const std::filesystem::path &direct
               std::string{!steady                                               ? "GlobalPhysicalTime"
                           : local.method == EulerLocalSteadyMethod::ScalarLUSGS ? "ImplicitLocalPseudoTime"
                                                                                 : "ExplicitLocalPseudoTime"});
-    const auto space{spatial_options(r, steady ? &local : nullptr)};
+    const auto space{spatial_options(r, steady ? &local : nullptr, transient.solver)};
     r.open("constant/thermophysicalProperties");
     (void)r.choice<bool>("physics/equations", true, {"Equation system"}, {{"Euler", true}});
     (void)r.choice<bool>("physics/geometry", true, {"Geometric conservation formulation"}, {{"Axisymmetric", true}});
@@ -744,7 +798,7 @@ EulerCaseSettings read_settings(Registry &r, const std::filesystem::path &direct
     const auto gamma{r.number("physics/gamma", 1.4, {"Ratio of specific heats", {}, "must exceed one"}, 1)};
     const auto constant{r.number("physics/gasConstant", 287.05, {"Specific gas constant", "J/(kg·K)", positive}, 0)};
     const CaloricallyPerfectGas gas{gamma, constant};
-    const auto mesh{mesh_options(r, directory)};
+    const auto [mesh, uniform_tensor]{mesh_options(r, directory)};
     r.open("constant/boundaryConditions");
     std::vector<NamedEulerBoundary> boundaries;
     for (const std::string_view name : {"axis", "wall", "inlet", "outlet"})
@@ -783,7 +837,8 @@ EulerCaseSettings read_settings(Registry &r, const std::filesystem::path &direct
             steady ? std::variant<TransientCaseOptions, EulerLocalSteadyOptions>{local}
                    : std::variant<TransientCaseOptions, EulerLocalSteadyOptions>{transient},
             std::move(initialization),
-            output};
+            output,
+            uniform_tensor};
 }
 } // namespace
 
@@ -811,10 +866,64 @@ std::vector<Parameter> euler_case_catalogue()
     return std::move(registry.parameters);
 }
 
-MeshBuildResult build_euler_case_mesh(const input::MeshInput &options)
+namespace
 {
-    auto raw{generate_mesh(options.geometry, options.generation_options, options.automatic_meshing,
-                           options.backward_facing_step_meshing, options.rpa_nozzle_meshing)};
+RawMeshData uniform_euler_rectangle(const input::MeshInput &options)
+{
+    const auto *rectangle{std::get_if<RectangleGeometry>(&options.geometry)};
+    const auto &generation{options.generation_options};
+    if (!rectangle || generation.cell_type != CellType::Quadrilateral || generation.hybrid ||
+        !(rectangle->length > 0) || !(rectangle->height > 0) || !(generation.mesh_size > 0) ||
+        !std::isfinite(rectangle->length) || !std::isfinite(rectangle->height) || !std::isfinite(generation.mesh_size))
+        throw std::invalid_argument("uniformTensor requires a finite positive rectangle and quadrilateral cells.");
+    const auto intervals = [&](const double length) {
+        const double count{std::max(2., std::ceil(length / generation.mesh_size))};
+        if (!(count <= std::numeric_limits<int>::max()))
+            throw std::invalid_argument("uniformTensor axis is too large to represent.");
+        return static_cast<Index>(count);
+    };
+    const auto nx{intervals(rectangle->length)}, nr{intervals(rectangle->height)};
+    const auto stride{nx + 1};
+    RawMeshData mesh;
+    if (stride > mesh.nodes.max_size() / (nr + 1) || nx > mesh.cell_nodes.max_size() / 4 / nr)
+        throw std::invalid_argument("uniformTensor mesh cardinality is too large to represent.");
+    constexpr BoundaryId inlet{0}, wall{1}, outlet{2};
+    mesh.boundary_groups = {{inlet, "inlet"}, {wall, "wall"}, {outlet, "outlet"}};
+    mesh.nodes.reserve(stride * (nr + 1));
+    mesh.cell_types.assign(nx * nr, CellType::Quadrilateral);
+    mesh.cell_node_offsets.reserve(nx * nr + 1);
+    mesh.cell_nodes.reserve(4 * nx * nr);
+    for (Index j = 0; j <= nr; ++j)
+        for (Index i = 0; i <= nx; ++i)
+            mesh.nodes.push_back({rectangle->length * (static_cast<double>(i) / static_cast<double>(nx)),
+                                  rectangle->height * (static_cast<double>(j) / static_cast<double>(nr))});
+    mesh.cell_node_offsets.push_back(0);
+    for (Index j = 0; j < nr; ++j)
+        for (Index i = 0; i < nx; ++i)
+        {
+            const Index a{j * stride + i}, b{a + 1};
+            mesh.cell_nodes.insert(mesh.cell_nodes.end(), {a, b, b + stride, a + stride});
+            mesh.cell_node_offsets.push_back(mesh.cell_nodes.size());
+        }
+    for (Index i = 0; i < nx; ++i)
+    {
+        mesh.boundary_edges.push_back({{i, i + 1}, wall});
+        mesh.boundary_edges.push_back({{nr * stride + i, nr * stride + i + 1}, wall});
+    }
+    for (Index j = 0; j < nr; ++j)
+    {
+        mesh.boundary_edges.push_back({{j * stride, (j + 1) * stride}, inlet});
+        mesh.boundary_edges.push_back({{j * stride + nx, (j + 1) * stride + nx}, outlet});
+    }
+    return mesh;
+}
+} // namespace
+
+MeshBuildResult build_euler_case_mesh(const input::MeshInput &options, const bool uniform_tensor)
+{
+    auto raw{uniform_tensor ? uniform_euler_rectangle(options)
+                            : generate_mesh(options.geometry, options.generation_options, options.automatic_meshing,
+                                            options.backward_facing_step_meshing, options.rpa_nozzle_meshing)};
     const auto wall{std::ranges::find(raw.boundary_groups, "wall", &BoundaryGroup::name)};
     if (wall == raw.boundary_groups.end())
         throw std::runtime_error("Expected a wall group before axis extraction.");

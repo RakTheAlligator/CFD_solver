@@ -19,7 +19,8 @@ enum class WallFit : std::uint8_t
 {
     Historical,
     Axial,
-    Geometric
+    Geometric,
+    Integrated
 };
 inline constexpr std::array wall_fits{WallFit::Historical, WallFit::Axial, WallFit::Geometric};
 inline const CaloricallyPerfectGas wall_gas{gamma, 1};
@@ -34,6 +35,8 @@ inline std::string_view name(const WallFit fit)
         return "axial";
     case WallFit::Geometric:
         return "geometric";
+    case WallFit::Integrated:
+        return "integrated";
     }
     throw std::invalid_argument("Unknown wall reconstruction selection.");
 }
@@ -115,7 +118,10 @@ class GeometricWallExperiment
                             const EulerPositivity positivity = EulerPositivity::ConservativeContraction,
                             const EulerReconstructionLimiterOptions limiter = {})
         : op(mesh, wall_gas, bc, detail::EulerSpatialMode::PolynomialParity, EulerStencilExtent::Automatic, limiter,
-             positivity, {flux}),
+             positivity, {flux}, false,
+             fit == WallFit::Integrated ? EulerBoundaryReconstructionOptions{EulerBoundaryReconstruction::MeanVariance,
+                                                                             {"left", "right", "wall"}}
+                                        : EulerBoundaryReconstructionOptions{}),
           trace(mesh.face_count(), mesh.cell_count())
     {
         if (fit == WallFit::Axial)
@@ -123,7 +129,7 @@ class GeometricWallExperiment
                 prepared.apply(field, slopes);
             };
         if (fit == WallFit::Geometric)
-            adjustment = [prepared = PreparedGeometricWallFit{op}](const auto &field, auto slopes) {
+            adjustment = [prepared = prepare_geometric_wall_fit(op)](const auto &field, auto slopes) {
                 prepared.apply(field, slopes);
             };
     }

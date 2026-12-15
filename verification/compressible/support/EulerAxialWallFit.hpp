@@ -1,6 +1,7 @@
 #pragma once
 
 #include "EulerLowMachBoundarySamples.hpp"
+#include "cfd/compressible/reconstruction/detail/AxisymmetricEulerWallReconstruction.hpp"
 #include "cfd/compressible/spatial/detail/AxisymmetricEulerSpatialOperator.hpp"
 
 #include <array>
@@ -93,6 +94,15 @@ class PreparedAxialWallFit
         if (!fit)
             throw std::invalid_argument("An axial wall fit requires parity reconstruction.");
         const auto &mesh{op.mesh()};
+        if (mode == AxialFit::MeanVariance)
+        {
+            std::vector<Index> faces;
+            for (Index face = 0; face < mesh.face_count(); ++face)
+                if (axial_wall(op, face))
+                    faces.push_back(face);
+            shared_mean_variance_.emplace(mesh, *fit, faces);
+            return;
+        }
         const AxisymmetricEulerQuadrature quadrature{op.geometry(), EulerFaceRule::GaussTwoPoint};
         std::vector<bool> used(mesh.cell_count());
         for (Index face = 0; face < mesh.face_count(); ++face)
@@ -122,26 +132,12 @@ class PreparedAxialWallFit
             };
             if (mode == AxialFit::Reflected)
                 add_row({2 * dx, 0}, 2, 1);
-            else if (mode == AxialFit::SurfaceMean || mode == AxialFit::MeanVariance)
+            else if (mode == AxialFit::SurfaceMean)
             {
                 const auto [first, second]{mesh.faces()[face].node_ids};
                 const double a{mesh.nodes()[first].y}, b{mesh.nodes()[second].y};
-                // Under the surface measure, r^2 is uniform between the squared radii.
                 const double mean{(.5 * (a * a + b * b) - fit_geometry.center.y) / fit_geometry.radial_scale};
-                if (mode == AxialFit::SurfaceMean)
-                    add_row({dx, mean}, 1, 1);
-                else
-                {
-                    constexpr double inverse_sqrt_twelve{.28867513459481288225};
-                    const double width{std::abs(b - a)};
-                    // Common length from the axial separation and the planar tangent RMS.
-                    const double length{std::hypot(dx, width * inverse_sqrt_twelve)};
-                    const Vector2 row{dx / length, mean / length};
-                    const double deviation{width * (a + b) * inverse_sqrt_twelve / fit_geometry.radial_scale};
-                    wall.add(row, 1);
-                    wall.add({0, deviation / length}, 1);
-                    mean_rhs = {-row.x / length, -row.y / length};
-                }
+                add_row({dx, mean}, 1, 1);
             }
             else
                 for (const auto [point, weight] : points)
@@ -166,6 +162,11 @@ class PreparedAxialWallFit
 
     void apply(const ConservativeField &means, const std::span<ConservativeGradient> slopes) const
     {
+        if (shared_mean_variance_)
+        {
+            shared_mean_variance_->apply(means, slopes);
+            return;
+        }
         if (slopes.size() != cell_count_ || means.size() != cell_count_)
             throw std::invalid_argument("Axial wall fit requires matching means and coefficients.");
         const auto momentum{means.momentum_x()};
@@ -180,17 +181,17 @@ class PreparedAxialWallFit
 
     [[nodiscard]] std::size_t cells() const noexcept
     {
-        return maps_.size();
+        return shared_mean_variance_ ? shared_mean_variance_->cells() : maps_.size();
     }
 
     [[nodiscard]] std::size_t bytes() const noexcept
     {
-        return maps_.capacity() * sizeof(Map);
+        return shared_mean_variance_ ? shared_mean_variance_->bytes() : maps_.capacity() * sizeof(Map);
     }
 
     [[nodiscard]] double minimum_rcond() const noexcept
     {
-        return minimum_rcond_;
+        return shared_mean_variance_ ? shared_mean_variance_->minimum_rcond() : minimum_rcond_;
     }
 
   private:
@@ -211,5 +212,6 @@ class PreparedAxialWallFit
     Index cell_count_{};
     double minimum_rcond_{1};
     std::vector<Map> maps_;
+    std::optional<detail::PreparedGeometricWallFit> shared_mean_variance_;
 };
 } // namespace cfd::verification::all_mach

@@ -165,6 +165,7 @@ add_library(
     src/compressible/fluxes/EulerAusmPlusUpFlux.cpp
     src/compressible/reconstruction/AxisymmetricEulerQuadrature.cpp
     src/compressible/reconstruction/AxisymmetricEulerReconstruction.cpp
+    src/compressible/reconstruction/AxisymmetricEulerWallReconstruction.cpp
     src/compressible/limiters/AxisymmetricEulerLimiter.cpp
     src/compressible/positivity/AxisymmetricEulerPositivity.cpp
     src/compressible/spatial/AxisymmetricEulerSpatialOperator.cpp
@@ -327,6 +328,9 @@ if(BUILD_VERIFICATION)
 
     cfd_add_verification(cfd_euler_geometric_wall_dynamics verification/compressible/EulerGeometricWallDynamics.cpp)
     target_link_libraries(cfd_euler_geometric_wall_dynamics PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_wall_integration verification/compressible/EulerWallIntegration.cpp)
+    target_link_libraries(cfd_euler_wall_integration PRIVATE cfd_compressible)
 
     cfd_add_verification(cfd_euler_wall_inventory verification/compressible/EulerWallInventory.cpp)
     target_link_libraries(cfd_euler_wall_inventory PRIVATE cfd_euler_lusgs_experiment)
@@ -500,7 +504,7 @@ if(BUILD_TESTING)
     add_executable(cfd_euler_case_reference tests/app/EulerCaseReference.cpp)
     target_link_libraries(cfd_euler_case_reference PRIVATE cfd_euler_configuration)
     cfd_enable_warnings(cfd_euler_case_reference)
-    foreach(suite IN ITEMS core hlle slau2 ausm_plus_up)
+    foreach(suite IN ITEMS core hlle slau2 ausm_plus_up wall_reconstruction)
         add_test(NAME euler_case_workflow_${suite} COMMAND "${Python3_EXECUTABLE}" -B
             "${PROJECT_SOURCE_DIR}/tests/app/EulerCaseWorkflowTests.py"
             $<TARGET_FILE:cfd_euler_case> $<TARGET_FILE:cfd_euler_case_reference> "${PROJECT_SOURCE_DIR}" "${suite}")

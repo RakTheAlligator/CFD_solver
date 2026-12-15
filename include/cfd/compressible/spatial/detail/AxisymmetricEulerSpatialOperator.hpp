@@ -7,6 +7,7 @@
 #include "cfd/compressible/fluxes/EulerFlux.hpp"
 #include "cfd/compressible/positivity/EulerPositivity.hpp"
 #include "cfd/compressible/reconstruction/AxisymmetricEulerReconstruction.hpp"
+#include "cfd/compressible/reconstruction/EulerBoundaryReconstruction.hpp"
 #include "cfd/geometry/AxisymmetricGeometry.hpp"
 
 #include <cstdint>
@@ -158,7 +159,8 @@ class AxisymmetricEulerSpatialOperator
                                      EulerStencilExtent extent = EulerStencilExtent::Automatic,
                                      EulerReconstructionLimiterOptions limiter = {},
                                      EulerPositivity positivity = EulerPositivity::None, EulerFluxOptions flux = {},
-                                     bool collect_hllc_fallback_points = false);
+                                     bool collect_hllc_fallback_points = false,
+                                     const EulerBoundaryReconstructionOptions &boundary_reconstruction = {});
     AxisymmetricEulerSpatialOperator(const AxisymmetricEulerSpatialOperator &) = delete;
     AxisymmetricEulerSpatialOperator &operator=(const AxisymmetricEulerSpatialOperator &) = delete;
     AxisymmetricEulerSpatialOperator(AxisymmetricEulerSpatialOperator &&) noexcept;

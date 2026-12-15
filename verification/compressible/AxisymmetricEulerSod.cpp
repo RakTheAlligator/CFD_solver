@@ -202,10 +202,11 @@ int main(int argc, char **argv)
         const std::span arguments{argv, static_cast<cfd::Index>(argc)};
         const auto positions{cfd::verification::positional_euler_arguments(arguments)};
         if (positions.size() > 5)
-            throw std::invalid_argument("Usage: cfd_axisymmetric_euler_sod [output_directory [constant|linear|parity "
-                                        "[forward-euler|ssprk2 [short]]]] [--limiter none|nishikawa-r3] "
-                                        "[--limiter-bounds face|wls|vertex] [--positivity none|contraction] "
-                                        "[--flux rusanov|hllc|hlle|slau2] [--hllc-fallback reject|rusanov|hlle]");
+            throw std::invalid_argument(
+                "Usage: cfd_axisymmetric_euler_sod [output_directory [constant|linear|parity|wall-parity "
+                "[forward-euler|ssprk2 [short]]]] [--limiter none|nishikawa-r3] "
+                "[--limiter-bounds face|wls|vertex] [--positivity none|contraction] "
+                "[--flux rusanov|hllc|hlle|slau2] [--hllc-fallback reject|rusanov|hlle]");
         const std::filesystem::path output{positions.size() > 1 ? positions[1] : "euler_sod_results"};
         cfd::AxisymmetricEulerOptions options;
         const auto controls{
@@ -218,8 +219,12 @@ int main(int argc, char **argv)
         const std::string_view reconstruction{positions.size() > 2 ? positions[2] : "constant"};
         if (reconstruction == "linear")
             options.spatial_mode = Spatial::Linear;
-        else if (reconstruction == "parity")
+        else if (reconstruction == "parity" || reconstruction == "wall-parity")
+        {
             options.spatial_mode = Spatial::PolynomialParity;
+            if (reconstruction == "wall-parity")
+                options.boundary_reconstruction = {cfd::EulerBoundaryReconstruction::MeanVariance, {"wall"}};
+        }
         else if (reconstruction != "constant")
             throw std::invalid_argument("Unknown Sod reconstruction.");
         const std::string_view integrator{positions.size() > 3 ? positions[3] : "forward-euler"};

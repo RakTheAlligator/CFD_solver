@@ -35,14 +35,20 @@ struct AxisymmetricEulerOptions
     EulerFluxOptions flux{};
     bool collect_hllc_fallback_points{false}; ///< Store face and quadrature IDs for the last accepted step.
 
+    EulerBoundaryReconstructionOptions boundary_reconstruction{};
+
     [[nodiscard]] bool uses_legacy_discretization() const noexcept
     {
         return time_integrator == EulerTimeIntegrator::ForwardEuler &&
                spatial_mode == EulerSpatialDiscretization::Constant && limiter.method == ReconstructionLimiter::None &&
                positivity == EulerPositivity::None && flux.method == EulerNumericalFlux::Rusanov &&
-               flux.fallback == EulerHllcFallback::Reject;
+               flux.fallback == EulerHllcFallback::Reject &&
+               boundary_reconstruction.type == EulerBoundaryReconstruction::None;
     }
 };
+
+/// Option-only compatibility, independent of the selected mesh and its patch geometry.
+[[nodiscard]] std::string_view euler_boundary_reconstruction_error(const AxisymmetricEulerOptions &options) noexcept;
 
 /// Diagnostics of the last accepted step; step counters are cumulative.
 struct AxisymmetricEulerResult
@@ -75,6 +81,7 @@ struct AxisymmetricEulerRestartState
     Index first_stage_fallback_count{};
     Index additional_source_count{};
     EulerFluxOptions flux{};
+    EulerBoundaryReconstructionOptions boundary_reconstruction{};
 };
 
 /// Current-state CFL proposal, before final-time clipping or positivity retries.

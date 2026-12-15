@@ -366,7 +366,7 @@ int main(const int argc, const char *const *argv)
 try
 {
     if (argc != 2)
-        throw std::invalid_argument("Expected frozen, acoustics, cone-fine or interactions.");
+        throw std::invalid_argument("Expected frozen, acoustics, cone-fine, integrated or interactions.");
     std::cout << std::scientific << std::setprecision(17);
     const std::string_view mode{argv[1]};
     if (mode == "frozen")
@@ -378,6 +378,14 @@ try
     else if (mode == "interactions")
         for (const auto geometry : {WallShape::Tube, WallShape::Cone})
             frozen(geometry, .001L, EulerNumericalFlux::Slau2, WallFit::Geometric, true);
+    else if (mode == "integrated")
+    {
+        frozen(WallShape::Tube, .001L, EulerNumericalFlux::Slau2, WallFit::Integrated, false);
+        frozen(WallShape::Tube, .001L, EulerNumericalFlux::Rusanov, WallFit::Integrated, false);
+        for (const auto item :
+             {Acoustic::Axial, Acoustic::AlternatingAxial, Acoustic::Radial, Acoustic::AlternatingRadial})
+            acoustic(item, WallFit::Integrated);
+    }
     else if (mode == "cone-fine")
         for (const auto fit : wall_fits)
             acoustic(Acoustic::ConePulse, fit, true);
