@@ -237,14 +237,27 @@ AxisymmetricEulerReconstruction::AxisymmetricEulerReconstruction(const Axisymmet
                 axis_cells_.push_back(cell);
 }
 
-EulerEvenParityFit AxisymmetricEulerReconstruction::even_parity_fit(const Index cell) const
+EulerParityFit AxisymmetricEulerReconstruction::even_parity_fit(const Index cell) const
+{
+    return parity_fit(cell, false);
+}
+
+EulerParityFit AxisymmetricEulerReconstruction::odd_parity_fit(const Index cell) const
+{
+    return parity_fit(cell, true);
+}
+
+EulerParityFit AxisymmetricEulerReconstruction::parity_fit(const Index cell, const bool odd) const
 {
     const auto &own{parity_.at(cell)};
-    EulerEvenParityFit fit{own.even, own.even_scale};
-    for (const auto &entry : std::span{stencil_}.subspan(offsets_[cell], offsets_[cell + 1] - offsets_[cell]))
+    EulerParityFit fit{odd ? own.odd : own.even, odd ? own.odd_scale : own.even_scale};
+    const auto &offsets{odd ? odd_offsets_ : offsets_};
+    const auto &stencil{odd ? odd_stencil_ : stencil_};
+    for (const auto &entry : std::span{stencil}.subspan(offsets[cell], offsets[cell + 1] - offsets[cell]))
     {
-        const auto other{parity_[entry.cell].even};
-        const double x{other.x - own.even.x}, r{(other.y - own.even.y) / own.even_scale};
+        const auto &neighbor{parity_[entry.cell]};
+        const auto other{odd ? neighbor.odd : neighbor.even};
+        const double x{other.x - fit.center.x}, r{(other.y - fit.center.y) / fit.radial_scale};
         const double length{std::hypot(x, r)};
         const double nx{x / length}, nr{r / length};
         fit.xx += nx * nx;

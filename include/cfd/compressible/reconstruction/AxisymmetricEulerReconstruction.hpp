@@ -72,9 +72,9 @@ struct EulerReconstructionMetrics
     EulerStencilMetrics even{}, odd{}; ///< Odd metrics are populated only in polynomial parity mode.
 };
 
-struct EulerEvenParityFit
+struct EulerParityFit
 {
-    Point2 center{}; ///< (volume mean x, volume mean r^2).
+    Point2 center{}; ///< (mean x, mean r^2) with the corresponding parity measure.
     double radial_scale{};
     double xx{}, xr{}, rr{}; ///< Normal matrix of the historical weighted fit.
 };
@@ -129,7 +129,10 @@ class AxisymmetricEulerReconstruction
 
     /// Geometry of the real-cell fit for even parity components. For setup of
     /// verification constraints. Requires a valid parity cell.
-    [[nodiscard]] EulerEvenParityFit even_parity_fit(Index cell) const;
+    [[nodiscard]] EulerParityFit even_parity_fit(Index cell) const;
+
+    /// Geometry of the real-cell fit to m_r/r, with the r-weighted volume measure.
+    [[nodiscard]] EulerParityFit odd_parity_fit(Index cell) const;
 
   private:
     friend class detail::AxisymmetricEulerLimiter;
@@ -146,6 +149,8 @@ class AxisymmetricEulerReconstruction
         Point2 even{}, odd{}; ///< (mean x, mean r^2) with the respective measures.
         double even_scale{}, odd_scale{}, inverse_mean_radius{};
     };
+
+    [[nodiscard]] EulerParityFit parity_fit(Index cell, bool odd) const;
 
     AxisymmetricReconstructionGeometry geometry_;
     std::vector<Index> offsets_;
