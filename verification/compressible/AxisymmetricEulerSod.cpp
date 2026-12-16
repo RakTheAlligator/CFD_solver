@@ -204,7 +204,7 @@ int main(int argc, char **argv)
         if (positions.size() > 5)
             throw std::invalid_argument(
                 "Usage: cfd_axisymmetric_euler_sod [output_directory [constant|linear|parity|wall-parity "
-                "[forward-euler|ssprk2 [short]]]] [--limiter none|nishikawa-r3] "
+                "[forward-euler|ssprk2 [short]]]] [--limiter none|nishikawa-r3|venkatakrishnan] "
                 "[--limiter-bounds face|wls|vertex] [--positivity none|contraction] "
                 "[--flux rusanov|hllc|hlle|slau2] [--hllc-fallback reject|rusanov|hlle]");
         const std::filesystem::path output{positions.size() > 1 ? positions[1] : "euler_sod_results"};

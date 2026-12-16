@@ -1,5 +1,6 @@
 #include "support/EulerCDVDiagnostics.hpp"
 #include "support/EulerCDVReference.hpp"
+#include "support/EulerLimiterArguments.hpp"
 #include "support/EulerLuSgsSteady.hpp"
 
 #include <algorithm>
@@ -158,7 +159,7 @@ int solve(const std::span<char *const> args)
             "Usage: cfd_axisymmetric_euler_cdv solve 89|16|75 NX NR A|B|C|D CFL uniform|quasi1d STEPS WALL [strict] "
             "[--flux rusanov|hllc|hlle|slau2|ausm-plus-up] [--ausm-reference-mach M] "
             "[--hllc-fallback reject|rusanov|hlle] [--profile-interior-flux on|off] "
-            "[--limiter none|nishikawa-r3] [--seed-csv FILE]");
+            "[--limiter none|nishikawa-r3|venkatakrishnan] [--seed-csv FILE]");
     const auto regime{parse_regime(args[0])};
     const auto nx{parse_number<Index>(args[1])}, nr{parse_number<Index>(args[2])};
     const std::string_view method{args[3]}, initialization{args[5]};
@@ -187,12 +188,7 @@ int solve(const std::span<char *const> args)
         {
             if (!parity || limiter)
                 throw std::invalid_argument("A CDV limiter may be specified once and requires AxisParity.");
-            if (value == "none")
-                limiter = ReconstructionLimiter::None;
-            else if (value == "nishikawa-r3")
-                limiter = ReconstructionLimiter::NishikawaR3;
-            else
-                throw std::invalid_argument("Expected none or nishikawa-r3 for --limiter.");
+            limiter = parse_euler_limiter(value);
         }
         else
         {
@@ -242,7 +238,7 @@ int solve(const std::span<char *const> args)
         report_flux_selection(std::cout, options.flux);
     if (seed != nullptr || limiter)
         std::cout << "cdv_controls," << (seed != nullptr ? seed : "-") << ','
-                  << (options.limiter.method == ReconstructionLimiter::None ? "none" : "nishikawa-r3") << '\n';
+                  << euler_limiter_name(options.limiter.method) << '\n';
     // Store precisely the initial means, including each shock-cut axial strip.
     for (Index i = 0; i < nx; ++i)
     {

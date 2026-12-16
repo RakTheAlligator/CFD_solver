@@ -326,7 +326,10 @@ void report_spatial_mode(const MmsProbe &probe, const Index nx, const bool axis,
     const auto assemble_start{Clock::now()};
     spatial.assemble_traced(means, trace, probe.sources);
     const auto assembled{Clock::now()};
-    const std::string name{std::string{spatial_mode_name(mode)} + (limited ? "-r3" : "")};
+    const auto suffix{limiter.method == ReconstructionLimiter::NishikawaR3       ? "-r3"
+                      : limiter.method == ReconstructionLimiter::Venkatakrishnan ? "-venkatakrishnan"
+                                                                                 : ""};
+    const std::string name{std::string{spatial_mode_name(mode)} + suffix};
     std::cout << "spatial_time," << nx << ',' << name << ','
               << std::chrono::duration<double>(assemble_start - start).count() << ','
               << std::chrono::duration<double>(assembled - assemble_start).count() << '\n';

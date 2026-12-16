@@ -26,6 +26,8 @@ auto limiter_function(const ReconstructionLimiter method)
     {
     case ReconstructionLimiter::NishikawaR3:
         return &nishikawa_r3;
+    case ReconstructionLimiter::Venkatakrishnan:
+        return &capped_venkatakrishnan;
     case ReconstructionLimiter::None:
         break;
     }
@@ -94,7 +96,8 @@ AxisymmetricEulerLimiter::AxisymmetricEulerLimiter(const AxisymmetricGeometry &g
     : coefficient_(limiter_function(options.method)), wall_samples_(wall_samples.begin(), wall_samples.end())
 {
     if (!fit.axis_cells_.empty())
-        throw std::invalid_argument("R3 is incompatible with the local regular-axis linear reconstruction.");
+        throw std::invalid_argument(
+            "Slope limiting is incompatible with the local regular-axis linear reconstruction.");
     const auto &mesh{geometry.mesh()};
     const auto centers{fit.geometry_.volume_centers()};
     if (centers.size() != mesh.cell_count() || quadrature.cell_count() != mesh.cell_count() ||
@@ -122,11 +125,12 @@ AxisymmetricEulerLimiter::AxisymmetricEulerLimiter(const AxisymmetricGeometry &g
     const auto offsets{mesh.cell_node_offsets()};
     const auto incidence{options.bounds == EulerLimiterBounds::VertexNeighbors ? vertex_incidence(mesh)
                                                                                : VertexIncidence{}};
+    const long double power{options.method == ReconstructionLimiter::Venkatakrishnan ? 3.L / 2 : 4.L / 3};
     for (Index cell = 0; cell < mesh.cell_count(); ++cell)
     {
         const auto h{2 *
                      std::sqrt(static_cast<long double>(mesh.cell_areas()[cell]) / std::numbers::pi_v<long double>)};
-        const auto nominal{std::pow((h / options.reference_length) * options.regularization, 4.L / 3)};
+        const auto nominal{std::pow((h / options.reference_length) * options.regularization, power)};
         const auto first_neighbor{neighbors_.size()};
         CellStencil data{.neighbor_start = first_neighbor,
                          .odd_neighbor_start = first_neighbor,
@@ -327,8 +331,8 @@ void AxisymmetricEulerLimiter::apply(const ConservativeField &field, const std::
                 }
             }
 
-        // At fixed allowance and epsilon, R3 is nonincreasing with |increment|.
-        // Thus only the most extreme increment of each sign needs a coefficient.
+        // R3 and the capped Venkatakrishnan function are nonincreasing in
+        // |increment| at fixed allowance and epsilon. Each sign needs one call.
         std::array<double, 4> factors{};
         for (Index k = 0; k < factors.size(); ++k)
         {

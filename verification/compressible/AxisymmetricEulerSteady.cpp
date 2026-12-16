@@ -386,8 +386,8 @@ int run(const Problem &problem, const std::string &mode, const fs::path &directo
             << "\nR=" << problem.gas.gas_constant() << '\n';
     if (options.spatial_mode != cfd::detail::EulerSpatialMode::Constant)
         summary << "reconstruction="
-                << (options.spatial_mode == cfd::detail::EulerSpatialMode::Linear ? "linear" : "parity") << "\nlimiter="
-                << (options.limiter.method == cfd::ReconstructionLimiter::None ? "none" : "nishikawa-r3")
+                << (options.spatial_mode == cfd::detail::EulerSpatialMode::Linear ? "linear" : "parity")
+                << "\nlimiter=" << cfd::verification::euler_limiter_name(options.limiter.method)
                 << "\nlimiter_bounds=" << cfd::verification::euler_limiter_bounds_name(options.limiter.bounds)
                 << "\npositivity=" << (options.positivity == cfd::EulerPositivity::None ? "none" : "contraction")
                 << '\n';
@@ -425,7 +425,7 @@ int main(int argc, char **argv)
                 "Usage: cfd_axisymmetric_euler_steady MODE CASE NEW_OUTPUT CFL MAX_ITER "
                 "CHECK_INTERVAL WALL_SECONDS [RPA_CASE [uniform|quasi1d]] "
                 "[--ambient-pressure PA] [--reconstruction constant|linear|parity] "
-                "[--limiter none|nishikawa-r3] [--positivity none|contraction] "
+                "[--limiter none|nishikawa-r3|venkatakrishnan] [--positivity none|contraction] "
                 "[--residual-smoothing none|implicit-jacobi --irs-coefficient EPS --irs-sweeps 2|4]\n"
                 "MODE=steady|transient, CASE=tube|nozzle|rpa");
         const std::string mode{args[1]}, name{args[2]};

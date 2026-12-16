@@ -30,6 +30,31 @@ inline std::string_view euler_limiter_bounds_name(const EulerLimiterBounds bound
     throw std::invalid_argument("Unknown Euler limiter bounds policy.");
 }
 
+inline ReconstructionLimiter parse_euler_limiter(const std::string_view value)
+{
+    if (value == "none")
+        return ReconstructionLimiter::None;
+    if (value == "nishikawa-r3")
+        return ReconstructionLimiter::NishikawaR3;
+    if (value == "venkatakrishnan")
+        return ReconstructionLimiter::Venkatakrishnan;
+    throw std::invalid_argument("Unknown reconstruction limiter: " + std::string{value});
+}
+
+inline std::string_view euler_limiter_name(const ReconstructionLimiter method)
+{
+    switch (method)
+    {
+    case ReconstructionLimiter::None:
+        return "none";
+    case ReconstructionLimiter::NishikawaR3:
+        return "nishikawa-r3";
+    case ReconstructionLimiter::Venkatakrishnan:
+        return "venkatakrishnan";
+    }
+    throw std::invalid_argument("Unknown Euler limiter.");
+}
+
 /// Verification pilots keep their positional arguments before the optional limiter switches.
 inline std::span<char *> positional_euler_arguments(const std::span<char *> arguments)
 {
@@ -136,12 +161,7 @@ EulerReconstructionArguments parse_euler_reconstruction(const std::span<Argument
         }
         if (key == "--limiter")
         {
-            if (value == "none")
-                limiter.method = ReconstructionLimiter::None;
-            else if (value == "nishikawa-r3")
-                limiter.method = ReconstructionLimiter::NishikawaR3;
-            else
-                throw std::invalid_argument("Unknown reconstruction limiter: " + std::string{value});
+            limiter.method = parse_euler_limiter(value);
             continue;
         }
         if (key == "--limiter-bounds")
