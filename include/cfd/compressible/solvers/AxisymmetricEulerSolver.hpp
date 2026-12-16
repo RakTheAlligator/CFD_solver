@@ -10,6 +10,11 @@
 #include <string>
 #include <vector>
 
+namespace cfd::verification
+{
+class BoundaryAwareExperiment;
+}
+
 namespace cfd
 {
 
@@ -201,6 +206,7 @@ class AxisymmetricEulerSolver
     const AxisymmetricEulerResult &advance_to(double final_time);
 
   private:
+    friend class verification::BoundaryAwareExperiment;
     [[nodiscard]] const detail::EulerSpatialAssembly &accepted_assembly() const;
     [[nodiscard]] const detail::EulerSpatialAssembly *assemble_candidate(const ConservativeField &field,
                                                                          const char *context, std::string &failure);

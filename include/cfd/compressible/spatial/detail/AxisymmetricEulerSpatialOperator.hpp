@@ -21,6 +21,11 @@ namespace cfd::verification::lusgs
 class SteadyExperiment;
 }
 
+namespace cfd::verification
+{
+class BoundaryAwareExperiment;
+}
+
 namespace cfd::detail
 {
 using EulerGradientAdjustment = std::function<void(const ConservativeField &, std::span<ConservativeGradient>)>;
@@ -264,6 +269,7 @@ class AxisymmetricEulerSpatialOperator
     }
 
   private:
+    friend class verification::BoundaryAwareExperiment;
     friend class verification::lusgs::SteadyExperiment;
     struct LinearWorkspace;
 

@@ -89,8 +89,9 @@ void record_ratio(EulerLimiterRatios &record, const Index point, const long doub
 AxisymmetricEulerLimiter::AxisymmetricEulerLimiter(const AxisymmetricGeometry &geometry,
                                                    const AxisymmetricEulerReconstruction &fit,
                                                    const AxisymmetricEulerQuadrature &quadrature,
-                                                   const EulerReconstructionLimiterOptions options)
-    : coefficient_(limiter_function(options.method))
+                                                   const EulerReconstructionLimiterOptions options,
+                                                   const std::span<const EulerWallBoundSample> wall_samples)
+    : coefficient_(limiter_function(options.method)), wall_samples_(wall_samples.begin(), wall_samples.end())
 {
     if (!fit.axis_cells_.empty())
         throw std::invalid_argument("R3 is incompatible with the local regular-axis linear reconstruction.");
@@ -101,6 +102,17 @@ AxisymmetricEulerLimiter::AxisymmetricEulerLimiter(const AxisymmetricGeometry &g
         throw std::invalid_argument(
             "Euler limiter construction requires the reconstruction and quadrature for this mesh.");
     const bool parity{!fit.parity_.empty()};
+    if (!wall_samples_.empty() && (!parity || options.bounds != EulerLimiterBounds::VertexNeighbors))
+        throw std::invalid_argument("Experimental wall samples require polynomial parity and Vertex bounds.");
+    Index previous{invalid_index};
+    const auto factor_valid = [](const double factor) { return factor == 1 || (factor >= -1 && factor <= 0); };
+    for (const auto &sample : wall_samples_)
+    {
+        if (sample.cell >= mesh.cell_count() || (previous != invalid_index && sample.cell <= previous) ||
+            !factor_valid(sample.axial_factor) || !factor_valid(sample.radial_factor))
+            throw std::invalid_argument("Wall bound samples require unique ascending cells and valid factors.");
+        previous = sample.cell;
+    }
     const auto scales{reference_scales(options, parity)};
     if (std::ranges::any_of(scales, [](long double scale) { return !std::isfinite(scale) || !(scale > 0); }))
         throw std::invalid_argument("Euler limiter reference scales are not representable.");
@@ -201,20 +213,10 @@ EulerLimiterValues AxisymmetricEulerLimiter::mean(const ConservativeField &field
     return result;
 }
 
-void AxisymmetricEulerLimiter::apply(const ConservativeField &field, const std::span<ConservativeGradient> gradients,
-                                     const std::span<EulerLimiterCell> diagnostics) const
+template <bool Enriched, class Visit>
+void AxisymmetricEulerLimiter::visit_bounds_impl(const ConservativeField &field, Visit visit) const
 {
-    if (field.size() != cells_.size() - 1 || field.size() != gradients.size() ||
-        (!diagnostics.empty() && diagnostics.size() != field.size()))
-        throw std::invalid_argument("Euler limiter field, gradients and diagnostics must match mesh cells.");
-    if (storage_overlaps(std::span<const ConservativeGradient>{gradients},
-                         std::span<const EulerLimiterCell>{diagnostics}))
-        throw std::invalid_argument("Euler limiter diagnostics and gradients must not overlap.");
-    for (const auto component : {field.density(), field.momentum_x(), field.momentum_r(), field.total_energy_density()})
-        if (storage_overlaps(component, std::span<const ConservativeGradient>{gradients}) ||
-            storage_overlaps(component, std::span<const EulerLimiterCell>{diagnostics}))
-            throw std::invalid_argument("Euler limiter field must not overlap its outputs.");
-
+    auto wall{wall_samples_.begin()};
     for (Index cell = 0; cell < field.size(); ++cell)
     {
         const auto &stencil{cells_[cell]}, &end{cells_[cell + 1]};
@@ -244,6 +246,60 @@ void AxisymmetricEulerLimiter::apply(const ConservativeField &field, const std::
             }
         }
 
+        if constexpr (Enriched)
+            if (wall != wall_samples_.end() && wall->cell == cell)
+            {
+                for (const auto &[component, factor] : std::array{std::pair{Index{1}, wall->axial_factor},
+                                                                  std::pair{radial_momentum, wall->radial_factor}})
+                {
+                    const auto sample{anchor[component] * factor};
+                    lower[component] = std::min(lower[component], sample);
+                    upper[component] = std::max(upper[component], sample);
+                }
+                ++wall;
+            }
+        visit(cell, anchor, {lower, upper});
+    }
+}
+
+template <class Visit> void AxisymmetricEulerLimiter::visit_bounds(const ConservativeField &field, Visit visit) const
+{
+    if (wall_samples_.empty())
+        visit_bounds_impl<false>(field, visit);
+    else
+        visit_bounds_impl<true>(field, visit);
+}
+
+void AxisymmetricEulerLimiter::inspect_bounds(const ConservativeField &field,
+                                              const std::span<EulerLimiterEnvelope> envelopes) const
+{
+    if (field.size() != cells_.size() - 1 || envelopes.size() != field.size())
+        throw std::invalid_argument("Euler limiter field and envelopes must match mesh cells.");
+    for (const auto component : {field.density(), field.momentum_x(), field.momentum_r(), field.total_energy_density()})
+        if (storage_overlaps(component, std::span<const EulerLimiterEnvelope>{envelopes}))
+            throw std::invalid_argument("Euler limiter field must not overlap its envelopes.");
+    visit_bounds(field, [&](const Index cell, const EulerLimiterValues &, const EulerLimiterEnvelope &bounds) {
+        envelopes[cell] = bounds;
+    });
+}
+
+void AxisymmetricEulerLimiter::apply(const ConservativeField &field, const std::span<ConservativeGradient> gradients,
+                                     const std::span<EulerLimiterCell> diagnostics) const
+{
+    if (field.size() != cells_.size() - 1 || field.size() != gradients.size() ||
+        (!diagnostics.empty() && diagnostics.size() != field.size()))
+        throw std::invalid_argument("Euler limiter field, gradients and diagnostics must match mesh cells.");
+    if (storage_overlaps(std::span<const ConservativeGradient>{gradients},
+                         std::span<const EulerLimiterCell>{diagnostics}))
+        throw std::invalid_argument("Euler limiter diagnostics and gradients must not overlap.");
+    for (const auto component : {field.density(), field.momentum_x(), field.momentum_r(), field.total_energy_density()})
+        if (storage_overlaps(component, std::span<const ConservativeGradient>{gradients}) ||
+            storage_overlaps(component, std::span<const EulerLimiterCell>{diagnostics}))
+            throw std::invalid_argument("Euler limiter field must not overlap its outputs.");
+
+    visit_bounds(field, [&](const Index cell, const EulerLimiterValues &anchor, const EulerLimiterEnvelope &bounds) {
+        const auto &stencil{cells_[cell]}, &end{cells_[cell + 1]};
+        const auto &[lower, upper]{bounds};
         auto &g{gradients[cell]};
         EulerLimiterValues least{}, greatest{};
         EulerLimiterCell *const observation{diagnostics.empty() ? nullptr : &diagnostics[cell]};
@@ -284,7 +340,7 @@ void AxisymmetricEulerLimiter::apply(const ConservativeField &field, const std::
         }
         if (observation != nullptr)
             observation->coefficient = factors;
-    }
+    });
 }
 
 } // namespace cfd::detail

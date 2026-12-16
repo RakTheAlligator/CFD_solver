@@ -329,6 +329,12 @@ if(BUILD_VERIFICATION)
     cfd_add_verification(cfd_euler_geometric_wall_dynamics verification/compressible/EulerGeometricWallDynamics.cpp)
     target_link_libraries(cfd_euler_geometric_wall_dynamics PRIVATE cfd_compressible)
 
+    cfd_add_verification(cfd_euler_boundary_aware verification/compressible/EulerBoundaryAwareVerification.cpp)
+    target_link_libraries(cfd_euler_boundary_aware PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_boundary_aware_evolution verification/compressible/EulerBoundaryAwareEvolution.cpp)
+    target_link_libraries(cfd_euler_boundary_aware_evolution PRIVATE cfd_compressible)
+
     cfd_add_verification(cfd_euler_wall_integration verification/compressible/EulerWallIntegration.cpp)
     target_link_libraries(cfd_euler_wall_integration PRIVATE cfd_compressible)
 
@@ -583,6 +589,8 @@ if(BUILD_TESTING)
         add_test(NAME euler_axial_wall_invariance COMMAND cfd_euler_axial_wall_reconstruction qualify-local)
         set_tests_properties(euler_axial_wall_invariance PROPERTIES LABELS "verification" TIMEOUT 10)
         add_test(NAME euler_geometric_wall_reconstruction COMMAND cfd_euler_geometric_wall_reconstruction)
+        add_test(NAME euler_boundary_aware COMMAND cfd_euler_boundary_aware)
+        set_tests_properties(euler_boundary_aware PROPERTIES LABELS "verification" TIMEOUT 10)
         add_test(NAME euler_wall_inventory COMMAND cfd_euler_wall_inventory)
         set_tests_properties(euler_geometric_wall_reconstruction euler_wall_inventory PROPERTIES LABELS "verification" TIMEOUT 10)
     endif()
