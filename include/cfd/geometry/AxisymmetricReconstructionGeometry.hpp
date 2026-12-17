@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cfd/math/Point2.hpp"
+#include "cfd/mesh/Types.hpp"
 
 #include <optional>
 #include <span>
@@ -10,6 +11,17 @@ namespace cfd
 {
 
 class AxisymmetricGeometry;
+class Mesh;
+
+struct AxisymmetricParityCenters
+{
+    Point2 even; ///< (mean x, mean r^2) under dV.
+    Point2 odd;  ///< (mean x, mean r^2) under r*dV.
+};
+
+/// Exact polynomial moments for straight TRI/QUAD cells.
+/// @pre cell is a valid Mesh ID, even_x is the volume barycenter's axial coordinate.
+[[nodiscard]] AxisymmetricParityCenters axisymmetric_parity_centers(const Mesh &mesh, Index cell, double even_x);
 
 /// Owned first moments for a fixed mesh, indexed by its original cell and face IDs.
 ///
@@ -37,6 +49,16 @@ class AxisymmetricReconstructionGeometry
     [[nodiscard]] std::span<const std::optional<Point2>> surface_centers() const noexcept
     {
         return surface_centers_;
+    }
+
+    [[nodiscard]] std::size_t volume_storage_bytes() const noexcept
+    {
+        return volume_centers_.capacity() * sizeof(Point2);
+    }
+
+    [[nodiscard]] std::size_t surface_storage_bytes() const noexcept
+    {
+        return surface_centers_.capacity() * sizeof(std::optional<Point2>);
     }
 
   private:
