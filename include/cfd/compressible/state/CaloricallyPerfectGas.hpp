@@ -38,6 +38,18 @@ struct EvaluatedGasState
     ThermodynamicProperties thermodynamics;
 };
 
+struct SpecificHeatCapacities
+{
+    double at_constant_volume;   ///< c_v [J/(kg*K)].
+    double at_constant_pressure; ///< c_p [J/(kg*K)].
+};
+
+struct SpecificEnthalpies
+{
+    double static_enthalpy; ///< h [J/kg].
+    double total_enthalpy;  ///< H [J/kg], including kinetic energy.
+};
+
 /// Concrete, temporary non-reacting calorically perfect gas closure.
 ///
 /// Uses constant gamma and specific gas constant R [J/(kg*K)]. Future
@@ -69,6 +81,15 @@ class CaloricallyPerfectGas
     {
         return gas_constant_;
     }
+
+    /// Derives c_v = R/(gamma-1) and c_p = c_v + R. Call once at setup for
+    /// operators that need these constants.
+    /// @throws std::runtime_error If either capacity cannot be represented as a positive finite double.
+    [[nodiscard]] SpecificHeatCapacities specific_heat_capacities() const;
+
+    /// h = e + p/rho and H = h + |u|^2/2 with the same energy datum as evaluate().
+    /// @throws std::runtime_error For invalid primitive inputs or non-representable enthalpies.
+    [[nodiscard]] SpecificEnthalpies specific_enthalpies(const PrimitiveState &state) const;
 
     /// Converts U to primitives and computes e, T and a in a single evaluation.
     /// p = (gamma-1)*(rhoE - |rho*u|^2/(2*rho)).

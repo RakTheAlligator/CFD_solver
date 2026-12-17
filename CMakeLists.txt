@@ -156,6 +156,7 @@ add_library(
     STATIC
     src/compressible/state/ConservativeField.cpp
     src/compressible/state/CaloricallyPerfectGas.cpp
+    src/compressible/transport/ConstantMolecularTransport.cpp
     src/compressible/fluxes/EulerFlux.cpp
     src/compressible/pseudo_time/EulerLuSgs.cpp
     src/compressible/pseudo_time/EulerScalarLuSgs.cpp
@@ -569,6 +570,13 @@ if(BUILD_TESTING)
         tests/compressible/CompressibleThermodynamicsTests.cpp
     )
     target_link_libraries(cfd_compressible_thermodynamics_tests PRIVATE cfd_compressible)
+
+    cfd_add_test(
+        cfd_constant_molecular_transport_tests
+        constant_molecular_transport
+        tests/compressible/ConstantMolecularTransportTests.cpp
+    )
+    target_link_libraries(cfd_constant_molecular_transport_tests PRIVATE cfd_compressible)
 
     cfd_add_test(
         cfd_euler_flux_tests
