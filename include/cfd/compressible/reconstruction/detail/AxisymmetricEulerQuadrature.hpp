@@ -51,6 +51,12 @@ class AxisymmetricEulerQuadrature
     /// @pre cell is a valid Mesh cell ID.
     [[nodiscard]] std::span<const WeightedEulerPoint> source_points(Index cell) const noexcept;
 
+    [[nodiscard]] std::size_t storage_bytes() const noexcept
+    {
+        return face_points_.capacity() * sizeof(std::array<WeightedEulerPoint, 2>) +
+               source_offsets_.capacity() * sizeof(Index) + source_points_.capacity() * sizeof(WeightedEulerPoint);
+    }
+
   private:
     std::vector<std::array<WeightedEulerPoint, 2>> face_points_;
     std::vector<Index> source_offsets_;
