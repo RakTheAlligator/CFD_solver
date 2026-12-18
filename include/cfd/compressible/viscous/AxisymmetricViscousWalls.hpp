@@ -13,6 +13,7 @@ namespace cfd
 
 class AxisymmetricGeometry;
 class EulerBoundaryConditions;
+enum class EulerBoundaryConditionType : std::uint8_t;
 
 namespace detail
 {
@@ -45,6 +46,10 @@ enum class ViscousOpenBoundary : std::uint8_t
 };
 
 using ViscousWallPatch = std::variant<ViscousAxis, NoSlipWall, ViscousOpenBoundary>;
+
+/// Model compatibility on a named patch before any geometry-dependent checks.
+[[nodiscard]] bool viscous_patch_compatible(EulerBoundaryConditionType convective,
+                                            const ViscousWallPatch &viscous) noexcept;
 
 struct PhysicalOpenTrace
 {

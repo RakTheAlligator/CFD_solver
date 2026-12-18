@@ -343,34 +343,31 @@ AxisymmetricViscousWalls::AxisymmetricViscousWalls(const AxisymmetricGeometry &g
     }
 }
 
+bool viscous_patch_compatible(const EulerBoundaryConditionType convective, const ViscousWallPatch &viscous) noexcept
+{
+    using BC = EulerBoundaryConditionType;
+    if (const auto *open{std::get_if<ViscousOpenBoundary>(&viscous)})
+        switch (*open)
+        {
+        case ViscousOpenBoundary::Inlet:
+            return convective == BC::TotalConditionsInlet || convective == BC::SupersonicInlet;
+        case ViscousOpenBoundary::Outlet:
+            return convective == BC::PressureOutlet || convective == BC::SupersonicOutlet;
+        case ViscousOpenBoundary::Farfield:
+            return convective == BC::Farfield;
+        }
+    return (std::holds_alternative<ViscousAxis>(viscous) && convective == BC::Axis) ||
+           (std::holds_alternative<NoSlipWall>(viscous) && convective == BC::SlipWall);
+}
+
 void AxisymmetricViscousWalls::require_compatible(const EulerBoundaryConditions &convective) const
 {
     using BC = EulerBoundaryConditionType;
     if (convective.size() != patches_.size())
         throw std::invalid_argument("Convective and viscous patch counts differ.");
     for (Index j = 0; j < patches_.size(); ++j)
-    {
-        const auto bc{convective[j]};
-        const auto &patch{patches_.at(j)};
-        bool compatible{};
-        if (const auto *open{std::get_if<ViscousOpenBoundary>(&patch)})
-            switch (*open)
-            {
-            case ViscousOpenBoundary::Inlet:
-                compatible = bc == BC::TotalConditionsInlet || bc == BC::SupersonicInlet;
-                break;
-            case ViscousOpenBoundary::Outlet:
-                compatible = bc == BC::PressureOutlet || bc == BC::SupersonicOutlet;
-                break;
-            case ViscousOpenBoundary::Farfield:
-                compatible = bc == BC::Farfield;
-                break;
-            }
-        else
-            compatible = bc == (std::holds_alternative<ViscousAxis>(patch) ? BC::Axis : BC::SlipWall);
-        if (!compatible)
+        if (!viscous_patch_compatible(convective[j], patches_.at(j)))
             throw std::invalid_argument("Incompatible viscous and convective condition on the same patch.");
-    }
     if (!has_open_)
         return;
     const auto &mesh{mesh_.get()};

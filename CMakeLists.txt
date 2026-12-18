@@ -540,6 +540,12 @@ if(BUILD_TESTING)
         set_tests_properties(euler_case_workflow_${suite} PROPERTIES TIMEOUT 25 LABELS "io;integration")
     endforeach()
 
+    cfd_add_test(cfd_compressible_case_tests compressible_case_configuration tests/app/CompressibleCaseTests.cpp)
+    target_link_libraries(cfd_compressible_case_tests PRIVATE cfd_euler_configuration)
+    target_compile_definitions(cfd_compressible_case_tests PRIVATE
+        CFD_COMPRESSIBLE_CASE_FIXTURES="${PROJECT_SOURCE_DIR}/tests/app/fixtures/compressible"
+        CFD_EULER_TRANSIENT_CASE="${PROJECT_SOURCE_DIR}/cases/eulerTubeTransient")
+
     cfd_add_test(
         cfd_incompressible_case_initialization_tests
         incompressible_case_initialization

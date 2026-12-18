@@ -1,4 +1,4 @@
-#include "cfd/configuration/EulerCase.hpp"
+#include "cfd/configuration/CompressibleCase.hpp"
 
 #include "cfd/input/CaseDictionary.hpp"
 #include "cfd/mesh/Mesh.hpp"
@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -299,7 +300,8 @@ struct SpatialOptions
     EulerFluxOptions flux;
 };
 
-SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *steady, AxisymmetricEulerOptions &transient)
+SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *steady, AxisymmetricEulerOptions &transient,
+                               const bool laminar)
 {
     r.open("system/fvSchemes");
     using Space = EulerSpatialDiscretization;
@@ -308,11 +310,11 @@ SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *stead
     using Positivity = EulerPositivity;
     using Flux = EulerNumericalFlux;
     using Fallback = EulerHllcFallback;
-    const auto reconstruction{r.choice<Space>("convection/reconstruction", Space::Constant,
-                                              {"Conservative reconstruction"},
-                                              {{"Constant", Space::Constant},
-                                               {"Linear", Space::Linear, Verified},
-                                               {"AxisParity", Space::PolynomialParity, Verified}})};
+    const auto reconstruction{
+        r.choice<Space>("convection/reconstruction", Space::Constant, {"Conservative reconstruction"},
+                        {{"Constant", Space::Constant},
+                         {"Linear", Space::Linear, laminar ? Unsupported : Verified},
+                         {"AxisParity", Space::PolynomialParity, laminar ? Unsupported : Verified}})};
     const bool reconstructed{reconstruction != Space::Constant};
     const auto flux{
         r.choice<Flux>("convection/flux", Flux::Rusanov,
@@ -321,10 +323,10 @@ SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *stead
                         "AUSMPlusUp requires Constant or AxisParity. Steady HLLC, HLLE, SLAU2 and AUSMPlusUp require "
                         "ForwardEulerLocal and residualSmoothing/type None"},
                        {{"Rusanov", Flux::Rusanov},
-                        {"HLLC", Flux::Hllc, Experimental},
-                        {"HLLE", Flux::Hlle, Experimental},
-                        {"SLAU2", Flux::Slau2, Experimental},
-                        {"AUSMPlusUp", Flux::AusmPlusUp, Experimental}})};
+                        {"HLLC", Flux::Hllc, laminar ? Unsupported : Experimental},
+                        {"HLLE", Flux::Hlle, laminar ? Unsupported : Experimental},
+                        {"SLAU2", Flux::Slau2, laminar ? Unsupported : Experimental},
+                        {"AUSMPlusUp", Flux::AusmPlusUp, laminar ? Unsupported : Experimental}})};
     const bool uses_ausm{flux == Flux::AusmPlusUp};
     if (uses_ausm && reconstruction == Space::Linear)
         r.reject("convection/reconstruction", "AUSMPlusUp requires Constant or AxisParity in file-based cases");
@@ -393,12 +395,12 @@ SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *stead
         {{"None", Positivity::None}, {"Contraction", Positivity::ConservativeContraction, Experimental}})};
     using Wall = EulerBoundaryReconstruction;
     auto &wall{transient.boundary_reconstruction};
-    wall.type =
-        r.choice<Wall>("boundaryReconstruction/type", Wall::None,
-                       {"Momentum reconstruction on selected SlipWall patches",
-                        {},
-                        "MeanVariance requires Transient SSP-RK2, AxisParity, Contraction and a uniform QUAD tube"},
-                       {{"None", Wall::None}, {"MeanVariance", Wall::MeanVariance, Experimental}});
+    wall.type = r.choice<Wall>(
+        "boundaryReconstruction/type", Wall::None,
+        {"Momentum reconstruction on selected SlipWall patches",
+         {},
+         "MeanVariance requires Transient SSP-RK2, AxisParity, Contraction and a uniform QUAD tube"},
+        {{"None", Wall::None}, {"MeanVariance", Wall::MeanVariance, laminar ? Unsupported : Experimental}});
     const bool mean_variance{wall.type == Wall::MeanVariance};
     const auto patch_names{r.text("boundaryReconstruction/patches", {"Space-separated SlipWall patch names",
                                                                      {},
@@ -643,7 +645,7 @@ EulerBoundaryCondition boundary(Registry &r, const std::string &key, const bool 
     }
 }
 
-std::pair<input::MeshInput, bool> mesh_options(Registry &r, const std::filesystem::path &directory)
+std::pair<input::MeshInput, bool> mesh_options(Registry &r, const std::filesystem::path &directory, const bool laminar)
 {
     r.open("system/meshDict");
     enum class Shape : std::uint8_t
@@ -655,7 +657,7 @@ std::pair<input::MeshInput, bool> mesh_options(Registry &r, const std::filesyste
     const auto shape{r.choice<Shape>("geometry/type", Shape::Rectangle,
                                      {"Meridional geometry", {}, {}, {}, Reference, true, true},
                                      {{"rectangle", Shape::Rectangle},
-                                      {"backwardFacingStep", Shape::Step, Experimental},
+                                      {"backwardFacingStep", Shape::Step, laminar ? Unsupported : Experimental},
                                       {"rpaNozzle", Shape::Rpa, Unsupported}})};
     const bool step{shape == Shape::Step};
     const auto rectangle = [](const std::string_view description, const bool active) {
@@ -716,7 +718,7 @@ std::pair<input::MeshInput, bool> mesh_options(Registry &r, const std::filesyste
 
 std::pair<Initialization, OutputOptions> run_options(Registry &r, const bool steady, TransientCaseOptions &transient,
                                                      const std::filesystem::path &directory, bool &timings,
-                                                     const EulerFluxOptions flux)
+                                                     const EulerFluxOptions flux, const bool laminar)
 {
     r.open("system/controlDict");
     Initialization initialization;
@@ -724,8 +726,8 @@ std::pair<Initialization, OutputOptions> run_options(Registry &r, const bool ste
     initialization.method =
         r.choice<Method>("initialization/type", Method::Uniform, {"How to obtain the initial field"},
                          {{"Uniform", Method::Uniform},
-                          {"Restart", Method::Restart, Verified},
-                          {"InitializeFrom", Method::InitializeFrom, Verified}});
+                          {"Restart", Method::Restart, laminar ? Unsupported : Verified},
+                          {"InitializeFrom", Method::InitializeFrom, laminar ? Unsupported : Verified}});
     const bool has_checkpoint{initialization.method != Method::Uniform};
     const auto checkpoint{
         r.text("initialization/file",
@@ -750,6 +752,10 @@ std::pair<Initialization, OutputOptions> run_options(Registry &r, const bool ste
         {"Accepted steps between v2 checkpoints; zero disables periodic writes", {}, "must be a nonnegative integer"});
     output.final_checkpoint =
         r.boolean("output/finalCheckpoint", output.final_checkpoint, {"Write the accepted state and history at stop"});
+    if (laminar && output.checkpoint_every != 0)
+        r.reject("output/checkpointEvery", "NavierStokesLaminar does not support checkpoint output");
+    if (laminar && output.final_checkpoint)
+        r.reject("output/finalCheckpoint", "NavierStokesLaminar does not support checkpoint output");
     output.stop_after =
         r.index("output/stopAfter", output.stop_after,
                 {"Accepted-step cap for this segment; zero disables the cap", {}, "must be a nonnegative integer"});
@@ -778,11 +784,116 @@ std::pair<Initialization, OutputOptions> run_options(Registry &r, const bool ste
     return {std::move(initialization), output};
 }
 
-EulerCaseSettings read_settings(Registry &r, const std::filesystem::path &directory)
+struct Medium
 {
+    CaloricallyPerfectGas gas;
+    CompressiblePhysics physics;
+};
+
+Medium read_medium(Registry &r, const std::optional<CompressibleCaseUse> use)
+{
+    r.open("constant/thermophysicalProperties");
+    bool laminar{};
+    if (use)
+        laminar = r.choice<bool>("physics/equations", false, {"Equation system"},
+                                 {{"Euler", false}, {"NavierStokesLaminar", true, Experimental}});
+    else
+        (void)r.choice<bool>("physics/equations", true, {"Equation system"}, {{"Euler", true}});
+    (void)r.choice<bool>("physics/geometry", true, {"Geometric conservation formulation"}, {{"Axisymmetric", true}});
+    (void)r.choice<bool>("physics/gas", true, {"Equation of state"}, {{"CaloricallyPerfect", true}});
+    const auto gamma{r.number("physics/gamma", 1.4, {"Ratio of specific heats", {}, "must exceed one"}, 1)};
+    const auto constant{r.number("physics/gasConstant", 287.05, {"Specific gas constant", "J/(kg·K)", positive}, 0)};
+    const CaloricallyPerfectGas gas{gamma, constant};
+    if (!laminar)
+        return {gas, EulerModel{}};
+
+    (void)r.choice<bool>("transport/model", true, {"Molecular transport law", {}, {}, {}, Experimental, true, true},
+                         {{"Constant", true, Experimental}});
+    constexpr auto nonnegative = "must be finite and nonnegative";
+    const auto mu{r.number("transport/mu", 0, {"Dynamic viscosity", "Pa·s", nonnegative, {}, Experimental, true, true},
+                           0, std::numeric_limits<double>::max(), true)};
+    const auto k{r.number("transport/k", 0,
+                          {"Thermal conductivity", "W/(m·K)", nonnegative, {}, Experimental, true, true}, 0,
+                          std::numeric_limits<double>::max(), true)};
+    const bool zero_transport{mu == 0 && k == 0};
+    if (zero_transport && use != CompressibleCaseUse::Verification)
+        r.reject("transport", "zero molecular transport requires the explicit verification profile");
+    r.derived("transport/zeroTransportControl", "Laminar identity with the inviscid verification operator",
+              zero_transport);
+    return {gas, LaminarNavierStokesModel{ConstantMolecularTransport{mu, k}, WallNormalGradient::ProjectedOwner, {}}};
+}
+
+ViscousWallPatch read_viscous_patch(Registry &r, const std::string &key, const EulerBoundaryConditionType convective,
+                                    const WallNormalGradient gradient)
+{
+    enum class Mechanical : std::uint8_t
+    {
+        Axis,
+        NoSlip,
+        Inlet,
+        Outlet,
+        Farfield
+    };
+    const auto mechanical{r.choice<Mechanical>(key + "/mechanical", Mechanical::Axis,
+                                               {"Viscous mechanical closure", {}, {}, {}, Experimental, true, true},
+                                               {{"Axis", Mechanical::Axis},
+                                                {"NoSlip", Mechanical::NoSlip},
+                                                {"Inlet", Mechanical::Inlet, Experimental},
+                                                {"Outlet", Mechanical::Outlet, Experimental},
+                                                {"Farfield", Mechanical::Farfield, Experimental}})};
+    const bool solid{mechanical == Mechanical::NoSlip};
+    const bool isothermal{r.choice<bool>(key + "/thermal", false,
+                                         {"Solid-wall thermal law", {}, {}, "NoSlip", Experimental, solid, true},
+                                         {{"Adiabatic", false}, {"Isothermal", true}})};
+    const auto temperature{
+        r.number(key + "/temperature", 1,
+                 {"Absolute wall temperature", "K", positive, "Isothermal", Experimental, isothermal, true}, 0)};
+    ViscousWallPatch patch;
+    switch (mechanical)
+    {
+    case Mechanical::Axis:
+        patch = ViscousAxis{};
+        break;
+    case Mechanical::NoSlip:
+        if (isothermal)
+            patch = NoSlipWall{IsothermalWall{temperature}};
+        else
+            patch = NoSlipWall{AdiabaticWall{}};
+        break;
+    case Mechanical::Inlet:
+        patch = ViscousOpenBoundary::Inlet;
+        break;
+    case Mechanical::Outlet:
+        patch = ViscousOpenBoundary::Outlet;
+        break;
+    case Mechanical::Farfield:
+        patch = ViscousOpenBoundary::Farfield;
+        break;
+    }
+    if (!viscous_patch_compatible(convective, patch))
+        r.reject(key + "/mechanical", "incompatible with the convective condition on this patch");
+    if (std::holds_alternative<ViscousOpenBoundary>(patch) && gradient != WallNormalGradient::ProjectedOwner)
+        r.reject(key + "/mechanical", "open viscous boundaries require ProjectedOwner");
+    return patch;
+}
+
+struct CaseSettings
+{
+    CompressibleCaseSettings common;
+    CompressiblePhysics physics;
+};
+
+CaseSettings read_settings(Registry &r, const std::filesystem::path &directory,
+                           const std::optional<CompressibleCaseUse> use = std::nullopt)
+{
+    // The historical reader visits the documents in its original reporting order.
+    std::optional<Medium> medium;
+    if (use)
+        medium.emplace(read_medium(r, use));
+    auto *const laminar{medium ? std::get_if<LaminarNavierStokesModel>(&medium->physics) : nullptr};
     r.open("system/fvSolution");
     const bool steady{r.choice<bool>("solver/regime", false, {"Simulation regime"},
-                                     {{"Transient", false}, {"Steady", true, Verified}})};
+                                     {{"Transient", false}, {"Steady", true, laminar ? Unsupported : Verified}})};
     auto transient{transient_options(r, !steady)};
     EulerLocalSteadyOptions local;
     steady_options(r, local, steady);
@@ -790,21 +901,39 @@ EulerCaseSettings read_settings(Registry &r, const std::filesystem::path &direct
               std::string{!steady                                               ? "GlobalPhysicalTime"
                           : local.method == EulerLocalSteadyMethod::ScalarLUSGS ? "ImplicitLocalPseudoTime"
                                                                                 : "ExplicitLocalPseudoTime"});
-    const auto space{spatial_options(r, steady ? &local : nullptr, transient.solver)};
-    r.open("constant/thermophysicalProperties");
-    (void)r.choice<bool>("physics/equations", true, {"Equation system"}, {{"Euler", true}});
-    (void)r.choice<bool>("physics/geometry", true, {"Geometric conservation formulation"}, {{"Axisymmetric", true}});
-    (void)r.choice<bool>("physics/gas", true, {"Equation of state"}, {{"CaloricallyPerfect", true}});
-    const auto gamma{r.number("physics/gamma", 1.4, {"Ratio of specific heats", {}, "must exceed one"}, 1)};
-    const auto constant{r.number("physics/gasConstant", 287.05, {"Specific gas constant", "J/(kg·K)", positive}, 0)};
-    const CaloricallyPerfectGas gas{gamma, constant};
-    const auto [mesh, uniform_tensor]{mesh_options(r, directory)};
+    const auto space{spatial_options(r, steady ? &local : nullptr, transient.solver, laminar != nullptr)};
+    if (laminar)
+    {
+        using Gradient = WallNormalGradient;
+        laminar->wall_normal_gradient =
+            r.choice<Gradient>("viscous/wallNormalGradient", Gradient::ProjectedOwner,
+                               {"Wall-normal physical derivative", {}, {}, {}, Experimental, true, true},
+                               {{"OneCell", Gradient::OneCell, Experimental},
+                                {"PolynomialMoments", Gradient::PolynomialMoments, Experimental},
+                                {"ProjectedOwner", Gradient::ProjectedOwner, Experimental}});
+        r.derived("viscous/physicalGradients", "Physical least-squares basis on the supported axis-touching geometry",
+                  std::string{"AxisParity"});
+    }
+    if (!medium)
+        medium.emplace(read_medium(r, std::nullopt));
+    const auto &gas{medium->gas};
+    const auto [mesh, uniform_tensor]{mesh_options(r, directory, laminar != nullptr)};
+    if (laminar && laminar->wall_normal_gradient != WallNormalGradient::ProjectedOwner && !uniform_tensor)
+        r.reject("mesh/uniformTensor", "OneCell and PolynomialMoments require a uniform tensor rectangle");
     r.open("constant/boundaryConditions");
     std::vector<NamedEulerBoundary> boundaries;
     for (const std::string_view name : {"axis", "wall", "inlet", "outlet"})
-        boundaries.push_back({std::string{name}, boundary(r, "boundaries/" + std::string{name}, name == "axis", gas)});
+    {
+        const auto key{"boundaries/" + std::string{name}};
+        const auto convective{boundary(r, key, name == "axis", gas)};
+        boundaries.push_back({std::string{name}, convective});
+        if (laminar)
+            laminar->patches.push_back(
+                read_viscous_patch(r, key + "/viscous", convective.type(), laminar->wall_normal_gradient));
+    }
     bool timings{};
-    auto [initialization, output] = run_options(r, steady, transient, directory, timings, space.flux);
+    auto [initialization, output] =
+        run_options(r, steady, transient, directory, timings, space.flux, laminar != nullptr);
     const bool uniform{initialization.method == StartMethod::Uniform};
     r.open("0/initialConditions", !uniform);
     initialization.uniform = primitive(r, "uniform", uniform, "Uniform initialization", true);
@@ -831,14 +960,19 @@ EulerCaseSettings read_settings(Registry &r, const std::filesystem::path &direct
     };
     apply_spatial(transient.solver);
     apply_spatial(local);
-    return {mesh,
-            gas,
-            std::move(boundaries),
-            steady ? std::variant<TransientCaseOptions, EulerLocalSteadyOptions>{local}
-                   : std::variant<TransientCaseOptions, EulerLocalSteadyOptions>{transient},
-            std::move(initialization),
-            output,
-            uniform_tensor};
+    return {{mesh, gas, std::move(boundaries),
+             steady ? std::variant<TransientCaseOptions, EulerLocalSteadyOptions>{local}
+                    : std::variant<TransientCaseOptions, EulerLocalSteadyOptions>{transient},
+             std::move(initialization), output, uniform_tensor},
+            std::move(medium->physics)};
+}
+
+std::filesystem::path case_directory(const std::filesystem::path &directory)
+{
+    auto root{std::filesystem::absolute(directory).lexically_normal()};
+    if (root.has_relative_path() && root.filename().empty())
+        root = root.parent_path();
+    return root;
 }
 } // namespace
 
@@ -851,12 +985,46 @@ EulerCase::EulerCase(EulerCaseSettings settings, std::filesystem::path directory
 
 EulerCase read_euler_case(const std::filesystem::path &directory)
 {
-    auto root{std::filesystem::absolute(directory).lexically_normal()};
-    if (root.has_relative_path() && root.filename().empty())
-        root = root.parent_path();
+    auto root{case_directory(directory)};
     Registry registry{root};
-    auto settings{read_settings(registry, root)};
-    return {std::move(settings), root, std::move(registry.parameters), std::move(registry.inputs)};
+    auto resolved{read_settings(registry, root)};
+    return {std::move(resolved.common), std::move(root), std::move(registry.parameters), std::move(registry.inputs)};
+}
+
+CompressibleCase::CompressibleCase(CompressibleCaseSettings settings, CompressiblePhysics physics,
+                                   std::filesystem::path directory, std::vector<Parameter> parameters,
+                                   std::vector<InputDocument> inputs)
+    : settings_(std::move(settings)), physics_(std::move(physics)), directory_(std::move(directory)),
+      parameters_(std::move(parameters)), inputs_(std::move(inputs))
+{
+}
+
+CompressibleCase read_compressible_case(const std::filesystem::path &directory, const CompressibleCaseUse use)
+{
+    auto root{case_directory(directory)};
+    Registry registry{root};
+    auto resolved{read_settings(registry, root, use)};
+    return {std::move(resolved.common), std::move(resolved.physics), std::move(root), std::move(registry.parameters),
+            std::move(registry.inputs)};
+}
+
+std::vector<ViscousWallPatch> CompressibleCase::resolve_viscous_patches(const Mesh &mesh) const
+{
+    const auto *const laminar{std::get_if<LaminarNavierStokesModel>(&physics_)};
+    if (!laminar)
+        throw std::invalid_argument("Euler cases have no viscous boundary patches.");
+    if (settings_.boundaries.size() != mesh.boundary_groups().size())
+        throw std::invalid_argument("Viscous boundary conditions must cover every prepared mesh boundary.");
+    std::vector<ViscousWallPatch> ordered;
+    ordered.reserve(settings_.boundaries.size());
+    for (const auto &group : mesh.boundary_groups())
+    {
+        const auto found{std::ranges::find(settings_.boundaries, group.name, &NamedEulerBoundary::name)};
+        if (found == settings_.boundaries.end())
+            throw std::invalid_argument("Viscous mesh has no condition for boundary '" + group.name + "'.");
+        ordered.push_back(laminar->patches.at(static_cast<Index>(found - settings_.boundaries.begin())));
+    }
+    return ordered;
 }
 
 std::vector<Parameter> euler_case_catalogue()
