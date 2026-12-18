@@ -227,10 +227,23 @@ target_compile_definitions(cfd_euler_configuration PRIVATE
     CFD_CASE_COMPILER="${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
 )
 
-add_executable(cfd_euler_case src/app/EulerCaseMain.cpp src/app/SimpleRunOutput.cpp)
-target_include_directories(cfd_euler_case PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(cfd_euler_case PRIVATE cfd_euler_configuration)
+add_library(cfd_compressible_case_app STATIC
+    src/app/CompressibleCaseApp.cpp
+    src/app/CompressibleRunOutput.cpp
+    src/app/NavierStokesCase.cpp
+    src/app/SimpleRunOutput.cpp
+)
+target_include_directories(cfd_compressible_case_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(cfd_compressible_case_app PUBLIC cfd_euler_configuration)
+cfd_enable_warnings(cfd_compressible_case_app)
+
+add_executable(cfd_euler_case src/app/EulerCaseMain.cpp)
+target_link_libraries(cfd_euler_case PRIVATE cfd_compressible_case_app)
 cfd_enable_warnings(cfd_euler_case)
+
+add_executable(cfd_compressible_case src/app/CompressibleCaseMain.cpp)
+target_link_libraries(cfd_compressible_case PRIVATE cfd_compressible_case_app)
+cfd_enable_warnings(cfd_compressible_case)
 
 # -----------------------------------------------------------------------------
 # Main executable
@@ -545,6 +558,17 @@ if(BUILD_TESTING)
             "${PROJECT_SOURCE_DIR}/tests/app/EulerCaseWorkflowTests.py"
             $<TARGET_FILE:cfd_euler_case> $<TARGET_FILE:cfd_euler_case_reference> "${PROJECT_SOURCE_DIR}" "${suite}")
         set_tests_properties(euler_case_workflow_${suite} PROPERTIES TIMEOUT 25 LABELS "io;integration")
+    endforeach()
+
+    add_executable(cfd_compressible_case_reference tests/app/CompressibleCaseReference.cpp)
+    target_link_libraries(cfd_compressible_case_reference PRIVATE cfd_euler_configuration)
+    cfd_enable_warnings(cfd_compressible_case_reference)
+    foreach(suite IN ITEMS configuration preparation execution continuation initialization)
+        add_test(NAME compressible_case_workflow_${suite} COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/app/CompressibleCaseWorkflowTests.py"
+            $<TARGET_FILE:cfd_compressible_case> $<TARGET_FILE:cfd_euler_case>
+            $<TARGET_FILE:cfd_compressible_case_reference> "${PROJECT_SOURCE_DIR}" "${suite}")
+        set_tests_properties(compressible_case_workflow_${suite} PROPERTIES TIMEOUT 25 LABELS "io;integration")
     endforeach()
 
     cfd_add_test(cfd_compressible_case_tests compressible_case_configuration tests/app/CompressibleCaseTests.cpp)

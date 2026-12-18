@@ -14,6 +14,9 @@ namespace cfd::configuration
 {
 namespace
 {
+constexpr std::string_view ns_scope{
+    "Experimental laminar physical-time scope. Preparation checks initial assembly, including thermal admissibility."};
+
 std::string_view name(const Qualification status)
 {
     switch (status)
@@ -199,7 +202,7 @@ void print_euler_parameters(std::ostream &out, const std::span<const Parameter> 
         }
         out << '\n';
     }
-    if (catalogue)
+    if (catalogue && std::ranges::none_of(parameters, [](const auto &p) { return p.key == "transport/mu"; }))
         out << '\n' << wall_reconstruction_qualification << '\n';
 }
 
@@ -236,6 +239,19 @@ void write_euler_config_json(std::ostream &out, const std::span<const Parameter>
     }
     else
         out << "null";
+    if (mesh != nullptr && mesh->navier_stokes)
+    {
+        const auto &p{*mesh->navier_stokes};
+        out << ",\n\"initialAssembly\":{\"physicalTime\":" << p.time << ",\"accepted\":" << p.accepted
+            << ",\"rejected\":" << p.rejected << ",\"minimumDensity\":" << p.minimum_density
+            << ",\"minimumPressure\":" << p.minimum_pressure << ",\"combinedStep\":" << p.combined_step
+            << ",\"convectiveStep\":" << p.convective_step << ",\"diffusiveStep\":";
+        if (p.diffusive_step)
+            out << *p.diffusive_step;
+        else
+            out << "null";
+        out << '}';
+    }
     out << ",\n\"warnings\":[";
     const bool ignored_initial_condition{!catalogue && std::ranges::any_of(parameters, uses_ignored_input)};
     if (ignored_initial_condition)
@@ -256,7 +272,10 @@ void write_euler_config_json(std::ostream &out, const std::span<const Parameter>
         write_json_string(out, scalar_lusgs_qualification);
         has_warning = true;
     }
-    if (catalogue || selected(parameters, "boundaryReconstruction/type", "MeanVariance"))
+    const bool laminar{
+        selected(parameters, "physics/equations", "NavierStokesLaminar") ||
+        (catalogue && std::ranges::any_of(parameters, [](const auto &p) { return p.key == "transport/mu"; }))};
+    if ((!laminar && catalogue) || selected(parameters, "boundaryReconstruction/type", "MeanVariance"))
     {
         if (has_warning)
             out << ',';
@@ -268,6 +287,13 @@ void write_euler_config_json(std::ostream &out, const std::span<const Parameter>
         if (has_warning)
             out << ',';
         write_json_string(out, warning);
+        has_warning = true;
+    }
+    if (laminar)
+    {
+        if (has_warning)
+            out << ',';
+        write_json_string(out, ns_scope);
     }
     out << "],\n\"parameters\":[";
     bool first{true};
@@ -316,14 +342,14 @@ void write_euler_config_json(std::ostream &out, const std::span<const Parameter>
     out << "\n]}\n";
 }
 
-void write_euler_summary(std::ostream &out, const EulerCase &configuration, const PreparedMeshReport *mesh,
-                         const ParameterView view)
+void write_case_summary(std::ostream &out, const std::span<const Parameter> parameters,
+                        const std::string_view case_name, const bool laminar, const PreparedMeshReport *mesh,
+                        const ParameterView view)
 {
     out.imbue(std::locale::classic());
     out << "============================================================\n"
-        << " CFD SOLVER — EULER CASE\n"
-        << " " << configuration.directory().filename().string() << " | " << CFD_CASE_BUILD_CONFIGURATION << " | "
-        << CFD_CASE_REVISION << " (at configure time)\n"
+        << (laminar ? " CFD SOLVER — LAMINAR NAVIER–STOKES CASE\n" : " CFD SOLVER — EULER CASE\n") << " " << case_name
+        << " | " << CFD_CASE_BUILD_CONFIGURATION << " | " << CFD_CASE_REVISION << " (at configure time)\n"
         << "============================================================\n";
     if (mesh != nullptr)
     {
@@ -334,16 +360,29 @@ void write_euler_summary(std::ostream &out, const EulerCase &configuration, cons
     }
     else
         out << "Configuration validated. Mesh and checkpoint compatibility pending preparation.\n";
-    if (std::ranges::any_of(configuration.parameters(), uses_ignored_input))
+    if (laminar)
+        out << ns_scope << '\n';
+    if (mesh != nullptr && mesh->navier_stokes)
+    {
+        const auto &p{*mesh->navier_stokes};
+        out << "Prepared state    t=" << std::setprecision(std::numeric_limits<double>::max_digits10) << p.time
+            << " s, accepted=" << p.accepted << ", rejected=" << p.rejected << ", rho_min=" << p.minimum_density
+            << ", p_min=" << p.minimum_pressure << '\n'
+            << "Step estimates    combined=" << p.combined_step << " s, convective=" << p.convective_step << " s";
+        if (p.diffusive_step)
+            out << ", diffusive=" << *p.diffusive_step << " s";
+        out << '\n';
+    }
+    if (std::ranges::any_of(parameters, uses_ignored_input))
         out << "The retained uniform initial field is inactive because a checkpoint supplies the field.\n";
-    if (std::ranges::any_of(configuration.parameters(), uses_experimental_irs))
+    if (std::ranges::any_of(parameters, uses_experimental_irs))
         out << irs_qualification << '\n';
-    if (std::ranges::any_of(configuration.parameters(), uses_experimental_scalar_lusgs))
+    if (std::ranges::any_of(parameters, uses_experimental_scalar_lusgs))
         out << scalar_lusgs_qualification << '\n';
-    if (selected(configuration.parameters(), "boundaryReconstruction/type", "MeanVariance"))
+    if (selected(parameters, "boundaryReconstruction/type", "MeanVariance"))
         out << wall_reconstruction_qualification << '\n';
-    if (const auto warning{flux_qualification(configuration.parameters())}; !warning.empty())
+    if (const auto warning{flux_qualification(parameters)}; !warning.empty())
         out << warning << '\n';
-    print_euler_parameters(out, configuration.parameters(), false, view);
+    print_euler_parameters(out, parameters, false, view);
 }
 } // namespace cfd::configuration

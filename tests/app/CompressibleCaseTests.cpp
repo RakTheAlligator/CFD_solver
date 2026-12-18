@@ -366,10 +366,10 @@ void check_rejections()
         InvalidInput{schemes, "wallNormalGradient PolynomialMoments",
                      "wallNormalGradient PolynomialMoments; fake Option", "unknown parameter or block"},
         InvalidInput{"system/meshDict", "uniformTensor true", "uniformTensor false", "require a uniform tensor"},
-        InvalidInput{"system/controlDict", "type Uniform", "type InitializeFrom", "initialization/type"},
-        InvalidInput{"system/controlDict", "type Uniform", "type Restart", "initialization/type"},
+        InvalidInput{"system/controlDict", "type Uniform", "type InitializeFrom", "initialization/file"},
+        InvalidInput{"system/controlDict", "type Uniform", "type Restart", "initialization/file"},
         InvalidInput{"system/controlDict", "initialization { type Uniform; }",
-                     "initialization { type Uniform; } output { finalCheckpoint true; }", "output/finalCheckpoint"},
+                     "initialization { type Uniform; } output { stopAfter 2; }", "output/stopAfter"},
     };
     for (const auto &scenario : invalid)
     {

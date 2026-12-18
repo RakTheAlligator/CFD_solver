@@ -117,6 +117,12 @@ class AxisymmetricNavierStokesSolver
 
     [[nodiscard]] NavierStokesStepLimit evaluate_step_limit();
     [[nodiscard]] const ConservativeField &evaluate_integrated_rate();
+
+    [[nodiscard]] EulerResidualEvaluation evaluate_residual()
+    {
+        return solver_.evaluate_steady_residual();
+    }
+
     [[nodiscard]] NavierStokesTimeDiagnostics transport_diagnostics() const noexcept;
     [[nodiscard]] NavierStokesTimings transport_timings() const noexcept;
     /// Includes both opt-in convective trace buffers used by open viscous boundaries.

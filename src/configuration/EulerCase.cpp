@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -47,7 +48,8 @@ struct Document
 class Registry
 {
   public:
-    explicit Registry(std::filesystem::path directory) : directory_(std::move(directory))
+    explicit Registry(std::filesystem::path directory, CaseReadTimings *const timings = nullptr)
+        : directory_(std::move(directory)), timings_(timings)
     {
     }
 
@@ -56,13 +58,18 @@ class Registry
         return directory_.empty();
     }
 
-    void open(std::string relative, const bool optional = false)
+    void open(std::string relative, const bool optional = false, std::string object = {})
     {
         finish_document();
         if (!catalogue() && (!optional || std::filesystem::exists(directory_ / relative)))
         {
-            const auto object{std::filesystem::path{relative}.filename().string()};
+            if (object.empty())
+                object = std::filesystem::path{relative}.filename().string();
+            const auto start{timings_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}};
             document_ = {relative, input::read_case_dictionary(directory_ / relative, object)};
+            if (timings_)
+                timings_->dictionary_seconds +=
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         }
         else
             document_ = {std::move(relative), {}};
@@ -139,7 +146,7 @@ class Registry
                 accepted += ", ";
             accepted += alternative.name;
         }
-        if (found == alternatives.end() || found->qualification == Unsupported)
+        if (found == alternatives.end() || (found->qualification == Unsupported && (entry || spec.active)))
             fail(key, entry, "unsupported choice; expected one of " + accepted);
         const auto fallback_value{by_value == alternatives.end() ? ParameterValue{}
                                                                  : ParameterValue{std::string{by_value->name}}};
@@ -216,6 +223,11 @@ class Registry
     std::vector<Parameter> parameters;
     std::vector<InputDocument> inputs;
 
+    [[nodiscard]] CaseReadTimings *timings() const noexcept
+    {
+        return timings_;
+    }
+
   private:
     [[noreturn]] void fail(const std::string_view key, const input::DictionaryEntry *entry,
                            const std::string_view reason) const
@@ -283,6 +295,7 @@ class Registry
     }
 
     std::filesystem::path directory_;
+    CaseReadTimings *timings_;
     Document document_;
     std::set<std::string, std::less<>> consumed_;
     std::map<std::string, std::string_view, std::less<>> inactive_blocks_;
@@ -367,9 +380,10 @@ SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *stead
     if (uses_ausm)
         flux_options.ausm_plus_up.emplace(EulerAusmPlusUpOptions{reference_mach});
     EulerReconstructionLimiterOptions limiter;
-    limiter.method = r.choice<Limiter>("convection/limiter/type", limiter.method,
-                                       {"Slope limiter", {}, {}, "Linear or AxisParity", Reference, reconstructed},
-                                       {{"None", Limiter::None}, {"NishikawaR3", Limiter::NishikawaR3, Experimental}});
+    limiter.method = r.choice<Limiter>(
+        "convection/limiter/type", limiter.method,
+        {"Slope limiter", {}, {}, "Linear or AxisParity", Reference, reconstructed},
+        {{"None", Limiter::None}, {"NishikawaR3", Limiter::NishikawaR3, laminar ? Unsupported : Experimental}});
     const bool limited{limiter.method == Limiter::NishikawaR3};
     limiter.bounds = r.choice<Bounds>("convection/limiter/bounds", limiter.bounds,
                                       {"Slope limiter bounds", {}, {}, "NishikawaR3", Experimental, limited},
@@ -392,7 +406,8 @@ SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *stead
     const auto positivity{r.choice<Positivity>(
         "convection/positivity", Positivity::None,
         {"Reconstruction positivity", {}, {}, "Linear or AxisParity", Reference, reconstructed},
-        {{"None", Positivity::None}, {"Contraction", Positivity::ConservativeContraction, Experimental}})};
+        {{"None", Positivity::None},
+         {"Contraction", Positivity::ConservativeContraction, laminar ? Unsupported : Experimental}})};
     using Wall = EulerBoundaryReconstruction;
     auto &wall{transient.boundary_reconstruction};
     wall.type = r.choice<Wall>(
@@ -432,7 +447,7 @@ SpatialOptions spatial_options(Registry &r, const EulerLocalSteadyOptions *stead
     return {reconstruction, limiter, positivity, flux_options};
 }
 
-void steady_options(Registry &r, EulerLocalSteadyOptions &s, const bool active)
+void steady_options(Registry &r, EulerLocalSteadyOptions &s, const bool active, const bool laminar)
 {
     const auto spec = [active](const std::string_view description, const std::string_view constraint,
                                const std::string_view units = {}) {
@@ -441,8 +456,8 @@ void steady_options(Registry &r, EulerLocalSteadyOptions &s, const bool active)
     using Method = EulerLocalSteadyMethod;
     s.method = r.choice<Method>("pseudoTime/method", s.method,
                                 {"Local pseudo-time update", {}, {}, "Steady regime", Verified, active},
-                                {{"ForwardEulerLocal", Method::ForwardEulerLocal, Verified},
-                                 {"ScalarLUSGS", Method::ScalarLUSGS, Experimental}});
+                                {{"ForwardEulerLocal", Method::ForwardEulerLocal, laminar ? Unsupported : Verified},
+                                 {"ScalarLUSGS", Method::ScalarLUSGS, laminar ? Unsupported : Experimental}});
     s.cfl = r.number("pseudoTime/CFL", s.cfl,
                      spec("Local pseudo-time CFL", "in (0, 1] for ForwardEulerLocal or (0, 64] for ScalarLUSGS"), 0,
                      maximum_local_steady_cfl(s.method));
@@ -451,7 +466,8 @@ void steady_options(Registry &r, EulerLocalSteadyOptions &s, const bool active)
     smoothing.method =
         r.choice<Smoothing>("residualSmoothing/type", smoothing.method,
                             {"Stationary update direction filter", {}, {}, "Steady regime", Reference, active},
-                            {{"None", Smoothing::None}, {"ImplicitJacobi", Smoothing::ImplicitJacobi, Experimental}});
+                            {{"None", Smoothing::None},
+                             {"ImplicitJacobi", Smoothing::ImplicitJacobi, laminar ? Unsupported : Experimental}});
     if (active && s.method == Method::ScalarLUSGS && smoothing.method != Smoothing::None)
         r.reject("residualSmoothing/type", "ScalarLUSGS requires None");
     const bool smoothed{active && smoothing.method == Smoothing::ImplicitJacobi};
@@ -726,8 +742,8 @@ std::pair<Initialization, OutputOptions> run_options(Registry &r, const bool ste
     initialization.method =
         r.choice<Method>("initialization/type", Method::Uniform, {"How to obtain the initial field"},
                          {{"Uniform", Method::Uniform},
-                          {"Restart", Method::Restart, laminar ? Unsupported : Verified},
-                          {"InitializeFrom", Method::InitializeFrom, laminar ? Unsupported : Verified}});
+                          {"Restart", Method::Restart, Verified},
+                          {"InitializeFrom", Method::InitializeFrom, Verified}});
     const bool has_checkpoint{initialization.method != Method::Uniform};
     const auto checkpoint{
         r.text("initialization/file",
@@ -747,15 +763,14 @@ std::pair<Initialization, OutputOptions> run_options(Registry &r, const bool ste
                                   "writeFields enabled",
                                   Reference,
                                   output.write_fields});
-    output.checkpoint_every = r.index(
-        "output/checkpointEvery", output.checkpoint_every,
-        {"Accepted steps between v2 checkpoints; zero disables periodic writes", {}, "must be a nonnegative integer"});
+    output.checkpoint_every =
+        r.index("output/checkpointEvery", output.checkpoint_every,
+                {laminar ? "Accepted steps between Navier-Stokes v1 checkpoints; zero disables periodic writes"
+                         : "Accepted steps between v2 checkpoints; zero disables periodic writes",
+                 {},
+                 "must be a nonnegative integer"});
     output.final_checkpoint =
         r.boolean("output/finalCheckpoint", output.final_checkpoint, {"Write the accepted state and history at stop"});
-    if (laminar && output.checkpoint_every != 0)
-        r.reject("output/checkpointEvery", "NavierStokesLaminar does not support checkpoint output");
-    if (laminar && output.final_checkpoint)
-        r.reject("output/finalCheckpoint", "NavierStokesLaminar does not support checkpoint output");
     output.stop_after =
         r.index("output/stopAfter", output.stop_after,
                 {"Accepted-step cap for this segment; zero disables the cap", {}, "must be a nonnegative integer"});
@@ -790,7 +805,7 @@ struct Medium
     CompressiblePhysics physics;
 };
 
-Medium read_medium(Registry &r, const std::optional<CompressibleCaseUse> use)
+Medium read_medium(Registry &r, const std::optional<CompressibleCaseUse> use, const bool laminar_catalogue = false)
 {
     r.open("constant/thermophysicalProperties");
     bool laminar{};
@@ -804,7 +819,7 @@ Medium read_medium(Registry &r, const std::optional<CompressibleCaseUse> use)
     const auto gamma{r.number("physics/gamma", 1.4, {"Ratio of specific heats", {}, "must exceed one"}, 1)};
     const auto constant{r.number("physics/gasConstant", 287.05, {"Specific gas constant", "J/(kg·K)", positive}, 0)};
     const CaloricallyPerfectGas gas{gamma, constant};
-    if (!laminar)
+    if (!laminar && !laminar_catalogue)
         return {gas, EulerModel{}};
 
     (void)r.choice<bool>("transport/model", true, {"Molecular transport law", {}, {}, {}, Experimental, true, true},
@@ -816,7 +831,7 @@ Medium read_medium(Registry &r, const std::optional<CompressibleCaseUse> use)
                           {"Thermal conductivity", "W/(m·K)", nonnegative, {}, Experimental, true, true}, 0,
                           std::numeric_limits<double>::max(), true)};
     const bool zero_transport{mu == 0 && k == 0};
-    if (zero_transport && use != CompressibleCaseUse::Verification)
+    if (zero_transport && !r.catalogue() && use != CompressibleCaseUse::Verification)
         r.reject("transport", "zero molecular transport requires the explicit verification profile");
     r.derived("transport/zeroTransportControl", "Laminar identity with the inviscid verification operator",
               zero_transport);
@@ -870,7 +885,7 @@ ViscousWallPatch read_viscous_patch(Registry &r, const std::string &key, const E
         patch = ViscousOpenBoundary::Farfield;
         break;
     }
-    if (!viscous_patch_compatible(convective, patch))
+    if (!r.catalogue() && !viscous_patch_compatible(convective, patch))
         r.reject(key + "/mechanical", "incompatible with the convective condition on this patch");
     if (std::holds_alternative<ViscousOpenBoundary>(patch) && gradient != WallNormalGradient::ProjectedOwner)
         r.reject(key + "/mechanical", "open viscous boundaries require ProjectedOwner");
@@ -883,20 +898,69 @@ struct CaseSettings
     CompressiblePhysics physics;
 };
 
+std::vector<NamedEulerBoundary> read_boundaries(Registry &r, const CaloricallyPerfectGas &gas,
+                                                LaminarNavierStokesModel *const laminar = nullptr)
+{
+    std::vector<NamedEulerBoundary> boundaries;
+    for (const std::string_view name : {"axis", "wall", "inlet", "outlet"})
+    {
+        const auto key{"boundaries/" + std::string{name}};
+        const auto convective{boundary(r, key, name == "axis", gas)};
+        boundaries.push_back({std::string{name}, convective});
+        if (laminar)
+            laminar->patches.push_back(
+                read_viscous_patch(r, key + "/viscous", convective.type(), laminar->wall_normal_gradient));
+    }
+    return boundaries;
+}
+
+void read_field_import(Registry &r, LaminarNavierStokesModel &laminar, const StartMethod method,
+                       const std::filesystem::path &directory, const CaloricallyPerfectGas &gas)
+{
+    using Source = CheckpointSourceModel;
+    const bool importing{method == StartMethod::InitializeFrom};
+    const auto source{r.choice<Source>(
+        "initialization/sourceModel", Source::NavierStokesLaminar,
+        {"Physical model of the source checkpoint", {}, {}, "InitializeFrom", Verified, importing, true},
+        {{"Euler", Source::Euler, Verified}, {"NavierStokesLaminar", Source::NavierStokesLaminar, Verified}})};
+    const bool from_euler{importing && source == Source::Euler};
+    const auto file{r.text("initialization/sourceBoundaryConditions",
+                           {"Original convective boundary dictionary of an Euler checkpoint",
+                            {},
+                            {},
+                            "InitializeFrom Euler",
+                            Verified,
+                            from_euler,
+                            true})};
+    if (!importing)
+        return;
+    laminar.field_import.emplace(NavierStokesFieldImport{source, {}});
+    if (from_euler)
+    {
+        const auto path{(directory / file).lexically_normal()};
+        Registry original{path.parent_path(), r.timings()};
+        original.open(path.filename().string(), false, "boundaryConditions");
+        laminar.field_import->euler_boundaries = read_boundaries(original, gas);
+        original.finish_document();
+        r.inputs.push_back({"continuation/sourceBoundaryConditions", std::move(original.inputs.at(0).source)});
+    }
+}
+
 CaseSettings read_settings(Registry &r, const std::filesystem::path &directory,
-                           const std::optional<CompressibleCaseUse> use = std::nullopt)
+                           const std::optional<CompressibleCaseUse> use = std::nullopt,
+                           const bool laminar_catalogue = false)
 {
     // The historical reader visits the documents in its original reporting order.
     std::optional<Medium> medium;
     if (use)
-        medium.emplace(read_medium(r, use));
+        medium.emplace(read_medium(r, use, laminar_catalogue));
     auto *const laminar{medium ? std::get_if<LaminarNavierStokesModel>(&medium->physics) : nullptr};
     r.open("system/fvSolution");
     const bool steady{r.choice<bool>("solver/regime", false, {"Simulation regime"},
                                      {{"Transient", false}, {"Steady", true, laminar ? Unsupported : Verified}})};
     auto transient{transient_options(r, !steady)};
     EulerLocalSteadyOptions local;
-    steady_options(r, local, steady);
+    steady_options(r, local, steady, laminar != nullptr);
     r.derived("solver/stepSelection", "Step selection used by the solver",
               std::string{!steady                                               ? "GlobalPhysicalTime"
                           : local.method == EulerLocalSteadyMethod::ScalarLUSGS ? "ImplicitLocalPseudoTime"
@@ -921,19 +985,12 @@ CaseSettings read_settings(Registry &r, const std::filesystem::path &directory,
     if (laminar && laminar->wall_normal_gradient != WallNormalGradient::ProjectedOwner && !uniform_tensor)
         r.reject("mesh/uniformTensor", "OneCell and PolynomialMoments require a uniform tensor rectangle");
     r.open("constant/boundaryConditions");
-    std::vector<NamedEulerBoundary> boundaries;
-    for (const std::string_view name : {"axis", "wall", "inlet", "outlet"})
-    {
-        const auto key{"boundaries/" + std::string{name}};
-        const auto convective{boundary(r, key, name == "axis", gas)};
-        boundaries.push_back({std::string{name}, convective});
-        if (laminar)
-            laminar->patches.push_back(
-                read_viscous_patch(r, key + "/viscous", convective.type(), laminar->wall_normal_gradient));
-    }
+    auto boundaries{read_boundaries(r, gas, laminar)};
     bool timings{};
     auto [initialization, output] =
         run_options(r, steady, transient, directory, timings, space.flux, laminar != nullptr);
+    if (laminar)
+        read_field_import(r, *laminar, initialization.method, directory, gas);
     const bool uniform{initialization.method == StartMethod::Uniform};
     r.open("0/initialConditions", !uniform);
     initialization.uniform = primitive(r, "uniform", uniform, "Uniform initialization", true);
@@ -999,11 +1056,19 @@ CompressibleCase::CompressibleCase(CompressibleCaseSettings settings, Compressib
 {
 }
 
-CompressibleCase read_compressible_case(const std::filesystem::path &directory, const CompressibleCaseUse use)
+CompressibleCase read_compressible_case(const std::filesystem::path &directory, const CompressibleCaseUse use,
+                                        CaseReadTimings *const timings)
 {
     auto root{case_directory(directory)};
-    Registry registry{root};
+    using Clock = std::chrono::steady_clock;
+    const auto start{timings ? Clock::now() : Clock::time_point{}};
+    if (timings)
+        *timings = {};
+    Registry registry{root, timings};
     auto resolved{read_settings(registry, root, use)};
+    if (timings)
+        timings->resolution_seconds =
+            std::chrono::duration<double>(Clock::now() - start).count() - timings->dictionary_seconds;
     return {std::move(resolved.common), std::move(resolved.physics), std::move(root), std::move(registry.parameters),
             std::move(registry.inputs)};
 }
@@ -1031,6 +1096,13 @@ std::vector<Parameter> euler_case_catalogue()
 {
     Registry registry{{}};
     (void)read_settings(registry, {});
+    return std::move(registry.parameters);
+}
+
+std::vector<Parameter> navier_stokes_case_catalogue()
+{
+    Registry registry{{}};
+    (void)read_settings(registry, {}, CompressibleCaseUse::Case, true);
     return std::move(registry.parameters);
 }
 

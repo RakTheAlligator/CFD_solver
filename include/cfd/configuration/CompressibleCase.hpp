@@ -13,12 +13,25 @@ struct EulerModel
 {
 };
 
+enum class CheckpointSourceModel : std::uint8_t
+{
+    Euler,
+    NavierStokesLaminar
+};
+
+struct NavierStokesFieldImport
+{
+    CheckpointSourceModel source;
+    std::vector<NamedEulerBoundary> euler_boundaries;
+};
+
 struct LaminarNavierStokesModel
 {
     ConstantMolecularTransport transport;
     WallNormalGradient wall_normal_gradient;
     /// Ordered like CompressibleCaseSettings::boundaries before mesh binding.
     std::vector<ViscousWallPatch> patches;
+    std::optional<NavierStokesFieldImport> field_import{};
 };
 
 using CompressiblePhysics = std::variant<EulerModel, LaminarNavierStokesModel>;
@@ -27,6 +40,12 @@ enum class CompressibleCaseUse : std::uint8_t
 {
     Case,
     Verification ///< Also permits an explicitly declared laminar model with both coefficients zero.
+};
+
+struct CaseReadTimings
+{
+    double dictionary_seconds{}; ///< File access and dictionary syntax parsing.
+    double resolution_seconds{}; ///< Resolution and semantic validation are performed together.
 };
 
 /// Resolved input and its presentation. Model-specific constraints are checked by the reader.
@@ -62,7 +81,8 @@ class CompressibleCase
     [[nodiscard]] std::vector<ViscousWallPatch> resolve_viscous_patches(const Mesh &mesh) const;
 
   private:
-    friend CompressibleCase read_compressible_case(const std::filesystem::path &directory, CompressibleCaseUse use);
+    friend CompressibleCase read_compressible_case(const std::filesystem::path &directory, CompressibleCaseUse use,
+                                                   CaseReadTimings *timings);
     CompressibleCase(CompressibleCaseSettings settings, CompressiblePhysics physics, std::filesystem::path directory,
                      std::vector<Parameter> parameters, std::vector<InputDocument> inputs);
 
@@ -73,8 +93,10 @@ class CompressibleCase
     std::vector<InputDocument> inputs_;
 };
 
-/// Internal configuration entry point. The historical Euler application uses read_euler_case.
 [[nodiscard]] CompressibleCase read_compressible_case(const std::filesystem::path &directory,
-                                                      CompressibleCaseUse use = CompressibleCaseUse::Case);
+                                                      CompressibleCaseUse use = CompressibleCaseUse::Case,
+                                                      CaseReadTimings *timings = nullptr);
+/// Catalogue of the same model-specific entries and choices used by the case reader.
+[[nodiscard]] std::vector<Parameter> navier_stokes_case_catalogue();
 
 } // namespace cfd::configuration
