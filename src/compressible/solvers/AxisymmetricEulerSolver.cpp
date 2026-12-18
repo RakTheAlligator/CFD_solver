@@ -211,10 +211,19 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Co
                                                  CaloricallyPerfectGas gas, EulerBoundaryConditions boundary_conditions,
                                                  AxisymmetricEulerOptions options,
                                                  const std::span<const EulerIntegralQuantities> additional_cell_sources)
+    : AxisymmetricEulerSolver(AdoptField{}, mesh_ref, ConservativeField{initial_state}, gas,
+                              std::move(boundary_conditions), std::move(options), additional_cell_sources)
+{
+}
+
+AxisymmetricEulerSolver::AxisymmetricEulerSolver(AdoptField, BorrowedMesh mesh_ref, ConservativeField initial_state,
+                                                 CaloricallyPerfectGas gas, EulerBoundaryConditions boundary_conditions,
+                                                 AxisymmetricEulerOptions options,
+                                                 const std::span<const EulerIntegralQuantities> additional_cell_sources)
     : spatial_(mesh_ref, gas, std::move(boundary_conditions), options.spatial_mode, EulerStencilExtent::Automatic,
                options.limiter, options.positivity, options.flux, options.collect_hllc_fallback_points,
                options.boundary_reconstruction),
-      options_(options), states_{ConservativeField{initial_state}, ConservativeField{mesh_ref.get().cell_count()}}
+      options_(options), states_{std::move(initial_state), ConservativeField{mesh_ref.get().cell_count()}}
 {
     validate_options(options_);
     if (options_.time_integrator == EulerTimeIntegrator::SspRk2)
@@ -258,6 +267,12 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Ax
     : AxisymmetricEulerSolver(mesh_ref, restart.conservative, gas, std::move(conditions), options,
                               additional_cell_sources)
 {
+    restore_restart_diagnostics(restart);
+}
+
+void AxisymmetricEulerSolver::restore_restart_diagnostics(const AxisymmetricEulerRestartState &restart)
+{
+    const auto &options{options_};
     if (restart.flux != options.flux)
         throw std::invalid_argument("Euler restart has incompatible flux or fallback policy or flux parameters.");
     if (restart.boundary_reconstruction != options.boundary_reconstruction)
@@ -275,7 +290,7 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Ax
         d.integrals != result_.integrals || d.minimum_density != result_.minimum_density ||
         d.maximum_density != result_.maximum_density || d.minimum_pressure != result_.minimum_pressure ||
         d.maximum_pressure != result_.maximum_pressure ||
-        restart.additional_source_count != additional_cell_sources.size() ||
+        restart.additional_source_count != additional_cell_sources_.size() ||
         !(d.positivity.minimum_coefficient >= 0 && d.positivity.minimum_coefficient <= 1) ||
         ((options.positivity == EulerPositivity::None || d.accepted_steps == 0) &&
          d.positivity != EulerPositivityDiagnostics{}) ||
@@ -298,7 +313,7 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Ax
                                     options.spatial_mode == EulerSpatialDiscretization::LinearSurfaceCenter
                                 ? 1U
                                 : 2U};
-    const auto &mesh{mesh_ref.get()};
+    const auto &mesh{spatial_.mesh()};
     for (Index i = 0; i < restart.fallback_points.size(); ++i)
     {
         const auto &point{restart.fallback_points.at(i)};

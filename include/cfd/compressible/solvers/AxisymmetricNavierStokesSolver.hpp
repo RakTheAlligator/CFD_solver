@@ -33,18 +33,37 @@ struct NavierStokesStageRates
     EulerIntegralQuantities convective_outflow, additional_source;
     ViscousNormalFlux viscous_boundary;
     double hoop_source{};
+    bool operator==(const NavierStokesStageRates &) const = default;
 };
 
 struct NavierStokesTimeDiagnostics
 {
     NavierStokesStageRates last_step; ///< Advancing-stage weighted rates; unchanged on rejection.
     std::array<Index, static_cast<std::size_t>(NavierStokesRejection::Count)> rejected{};
+    bool operator==(const NavierStokesTimeDiagnostics &) const = default;
 };
 
 struct NavierStokesTimings
 {
     Index viscous_assemblies{};
     double viscous_seconds{}, decoding_seconds{}, gradient_seconds{}, step_limit_seconds{};
+};
+
+/// Borrows the mesh and bound case options for construction or I/O only.
+struct NavierStokesSetup
+{
+    BorrowedMesh mesh;
+    CaloricallyPerfectGas gas;
+    std::reference_wrapper<const EulerBoundaryConditions> convective;
+    ConstantMolecularTransport transport;
+    ViscousWallConfiguration walls;
+    std::reference_wrapper<const AxisymmetricEulerOptions> options;
+};
+
+struct NavierStokesRestartState
+{
+    AxisymmetricEulerRestartState accepted;
+    NavierStokesTimeDiagnostics transport;
 };
 
 /// Experimental physical-time advance with constant molecular transport and Rusanov.
@@ -57,6 +76,14 @@ class AxisymmetricNavierStokesSolver
                                    EulerBoundaryConditions convective, ConstantMolecularTransport transport,
                                    ViscousWallConfiguration walls, AxisymmetricEulerOptions options = {},
                                    IntegratedTimeSource source = {});
+
+    /// Takes ownership of a decoded accepted field without copying it.
+    AxisymmetricNavierStokesSolver(const NavierStokesSetup &setup, ConservativeField initial);
+    AxisymmetricNavierStokesSolver(const NavierStokesSetup &setup, NavierStokesRestartState restart);
+
+    [[nodiscard]] NavierStokesSetup setup() const &;
+    NavierStokesSetup setup() const && = delete;
+    [[nodiscard]] bool has_integrated_source() const noexcept;
 
     const AxisymmetricEulerResult &step(double final_time)
     {
@@ -96,7 +123,11 @@ class AxisymmetricNavierStokesSolver
     [[nodiscard]] std::size_t transport_workspace_bytes() const noexcept;
 
   private:
+    void prepare_transport(ViscousWallConfiguration walls, IntegratedTimeSource source);
     AxisymmetricEulerSolver solver_;
+    ConstantMolecularTransport transport_;
+    WallNormalGradient wall_rule_;
+    std::vector<ViscousWallPatch> inactive_walls_; ///< Only the zero-transport control owns its laws here.
 };
 
 } // namespace cfd

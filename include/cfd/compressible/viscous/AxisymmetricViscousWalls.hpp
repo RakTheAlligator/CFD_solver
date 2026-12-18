@@ -97,6 +97,11 @@ class AxisymmetricViscousWalls
 
     [[nodiscard]] std::size_t storage_bytes() const noexcept;
 
+    [[nodiscard]] std::span<const ViscousWallPatch> patches() const noexcept
+    {
+        return patches_;
+    }
+
     /// A solid-face sample in the prepared quadrature order. The owner sample
     /// provides the adiabatic temperature and tangential derivative. Means are
     /// in cell order for this mesh. Stokes hoop strain is zero at a fixed wall.

@@ -35,6 +35,12 @@ struct ViscousNormalFlux
     Vector2 traction;
     double work{};
     double heat_out{};
+
+    [[nodiscard]] bool operator==(const ViscousNormalFlux &other) const noexcept
+    {
+        return traction.x == other.traction.x && traction.y == other.traction.y && work == other.work &&
+               heat_out == other.heat_out;
+    }
 };
 
 [[nodiscard]] ViscousNormalFlux project_viscous_flux(const AxisymmetricViscousStress &stress, Vector2 velocity,
@@ -112,6 +118,7 @@ class AxisymmetricViscousOperator
     [[nodiscard]] std::span<const double> hoop_sources() const;
     [[nodiscard]] ViscousNormalFlux boundary_flux() const;
     [[nodiscard]] bool has_open_boundaries() const noexcept;
+    [[nodiscard]] std::span<const ViscousWallPatch> wall_patches() const noexcept;
     void require_compatible_walls(const EulerBoundaryConditions &convective) const;
 
     /// Read the actual wall force and heat from matching successful assemblies.

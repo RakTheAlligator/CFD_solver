@@ -235,6 +235,11 @@ bool AxisymmetricViscousOperator::has_open_boundaries() const noexcept
     return work_ && work_->walls && work_->walls->has_open();
 }
 
+std::span<const ViscousWallPatch> AxisymmetricViscousOperator::wall_patches() const noexcept
+{
+    return work_ && work_->walls ? work_->walls->patches() : std::span<const ViscousWallPatch>{};
+}
+
 void AxisymmetricViscousOperator::require_compatible_walls(const EulerBoundaryConditions &convective) const
 {
     if (work_ && work_->walls)

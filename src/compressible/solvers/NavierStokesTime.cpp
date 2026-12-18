@@ -158,6 +158,42 @@ void NavierStokesTime::rejected(const NavierStokesRejection reason)
     ++diagnostics_.rejected.at(static_cast<std::size_t>(reason));
 }
 
+void validate_transport_diagnostics(const NavierStokesTimeDiagnostics &saved, const AxisymmetricEulerResult &accepted,
+                                    const bool active_transport)
+{
+    if (!active_transport)
+    {
+        if (saved != NavierStokesTimeDiagnostics{})
+            throw std::invalid_argument("Navier-Stokes restart: zero transport must have empty transport diagnostics.");
+        return;
+    }
+    auto remaining{accepted.rejected_steps};
+    for (const auto count : saved.rejected)
+    {
+        if (count > remaining)
+            throw std::invalid_argument("Navier-Stokes restart: inconsistent rejection counts.");
+        remaining -= count;
+    }
+    if (remaining != 0)
+        throw std::invalid_argument("Navier-Stokes restart: inconsistent rejection counts.");
+    const auto &last{saved.last_step};
+    const auto &flux{last.viscous_boundary};
+    (void)sum_additional_sources(std::span{&last.convective_outflow, 1});
+    for (const auto v : {flux.traction.x, flux.traction.y, flux.work, flux.heat_out, last.hoop_source})
+        if (!std::isfinite(v))
+            throw std::invalid_argument("Navier-Stokes restart: nonfinite accepted transport rates.");
+    if (last.additional_source != EulerIntegralQuantities{} ||
+        (accepted.accepted_steps == 0 && last != NavierStokesStageRates{}))
+        throw std::invalid_argument("Navier-Stokes restart: inconsistent accepted transport rates.");
+}
+
+void NavierStokesTime::restore_diagnostics(const NavierStokesTimeDiagnostics &saved,
+                                           const AxisymmetricEulerResult &accepted)
+{
+    validate_transport_diagnostics(saved, accepted, true);
+    diagnostics_ = saved;
+}
+
 std::size_t NavierStokesTime::workspace_bytes() const noexcept
 {
     return sizeof(*this) + viscous_.workspace_bytes() + conductance_.capacity() * sizeof(double) +
@@ -172,25 +208,66 @@ AxisymmetricNavierStokesSolver::AxisymmetricNavierStokesSolver(
     BorrowedMesh mesh, const ConservativeField &initial, CaloricallyPerfectGas gas, EulerBoundaryConditions convective,
     ConstantMolecularTransport transport, ViscousWallConfiguration walls, AxisymmetricEulerOptions options,
     IntegratedTimeSource source)
-    : solver_(mesh, initial, gas, std::move(convective), std::move(options))
+    : solver_(mesh, initial, gas, std::move(convective), std::move(options)), transport_(transport),
+      wall_rule_(walls.normal_gradient)
 {
-    if (transport.dynamic_viscosity() == 0 && transport.thermal_conductivity() == 0)
+    prepare_transport(walls, std::move(source));
+}
+
+AxisymmetricNavierStokesSolver::AxisymmetricNavierStokesSolver(const NavierStokesSetup &setup,
+                                                               ConservativeField initial)
+    : solver_(AxisymmetricEulerSolver::AdoptField{}, setup.mesh, std::move(initial), setup.gas, setup.convective.get(),
+              setup.options.get()),
+      transport_(setup.transport), wall_rule_(setup.walls.normal_gradient)
+{
+    prepare_transport(setup.walls, {});
+}
+
+AxisymmetricNavierStokesSolver::AxisymmetricNavierStokesSolver(const NavierStokesSetup &setup,
+                                                               NavierStokesRestartState restart)
+    : AxisymmetricNavierStokesSolver(setup, std::move(restart.accepted.conservative))
+{
+    solver_.restore_restart_diagnostics(restart.accepted);
+    if (solver_.navier_stokes_)
+        solver_.navier_stokes_->restore_diagnostics(restart.transport, solver_.diagnostics());
+    else
+        detail::validate_transport_diagnostics(restart.transport, solver_.diagnostics(), false);
+}
+
+void AxisymmetricNavierStokesSolver::prepare_transport(const ViscousWallConfiguration walls,
+                                                       IntegratedTimeSource source)
+{
+    if (transport_.dynamic_viscosity() == 0 && transport_.thermal_conductivity() == 0)
     {
         if (source)
             throw std::invalid_argument("The zero-transport control follows the historical autonomous Euler path.");
+        inactive_walls_.assign(walls.patches.begin(), walls.patches.end());
         return;
     }
     if (solver_.options_.flux.method != EulerNumericalFlux::Rusanov)
         throw std::invalid_argument("Active explicit Navier-Stokes transport currently requires Rusanov.");
     solver_.navier_stokes_ = std::make_unique<detail::NavierStokesTime>(
-        solver_.spatial_, transport, walls, solver_.options_.cfl, solver_.options_.collect_timings, std::move(source));
+        solver_.spatial_, transport_, walls, solver_.options_.cfl, solver_.options_.collect_timings, std::move(source));
     if (!solver_.alternate_assembly_)
-        solver_.alternate_assembly_.emplace(initial.size());
+        solver_.alternate_assembly_.emplace(state().size());
     if (solver_.navier_stokes_->has_open_boundaries())
     {
         solver_.spatial_.prepare_open_traces();
         solver_.spatial_.prepare_open_traces(*solver_.alternate_assembly_);
     }
+}
+
+NavierStokesSetup AxisymmetricNavierStokesSolver::setup() const &
+{
+    const auto patches{solver_.navier_stokes_ ? solver_.navier_stokes_->wall_patches()
+                                              : std::span<const ViscousWallPatch>{inactive_walls_}};
+    return {solver_.spatial_.mesh(), solver_.spatial_.gas(), solver_.spatial_.boundaries(), transport_,
+            {patches, wall_rule_},   solver_.options_};
+}
+
+bool AxisymmetricNavierStokesSolver::has_integrated_source() const noexcept
+{
+    return solver_.navier_stokes_ && solver_.navier_stokes_->has_source();
 }
 
 NavierStokesStepLimit AxisymmetricNavierStokesSolver::evaluate_step_limit()

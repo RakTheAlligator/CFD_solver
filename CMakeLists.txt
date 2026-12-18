@@ -188,6 +188,7 @@ add_library(
     src/io/EulerCheckpoint.cpp
     src/io/EulerCheckpointFormat.cpp
     src/io/EulerContinuationCheckpoint.cpp
+    src/io/NavierStokesCheckpoint.cpp
 )
 target_link_libraries(cfd_compressible PUBLIC cfd_core)
 cfd_enable_warnings(cfd_compressible)
@@ -529,6 +530,12 @@ if(BUILD_TESTING)
     cfd_add_test(cfd_euler_checkpoint_tests euler_checkpoint tests/io/EulerCheckpointTests.cpp)
     target_link_libraries(cfd_euler_checkpoint_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_euler_checkpoint_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
+
+    cfd_add_test(cfd_navier_stokes_checkpoint_tests navier_stokes_checkpoint tests/io/NavierStokesCheckpointTests.cpp)
+    target_link_libraries(cfd_navier_stokes_checkpoint_tests PRIVATE cfd_euler_configuration)
+    target_include_directories(cfd_navier_stokes_checkpoint_tests PRIVATE "${PROJECT_SOURCE_DIR}/verification")
+    target_compile_definitions(cfd_navier_stokes_checkpoint_tests PRIVATE
+        CFD_NS_CHECKPOINT_CASE="${PROJECT_SOURCE_DIR}/tests/app/fixtures/compressible/closed")
 
     add_executable(cfd_euler_case_reference tests/app/EulerCaseReference.cpp)
     target_link_libraries(cfd_euler_case_reference PRIVATE cfd_euler_configuration)
