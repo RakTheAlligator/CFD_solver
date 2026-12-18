@@ -3,7 +3,7 @@
 #include "cfd/compressible/reconstruction/detail/AxisymmetricEulerQuadrature.hpp"
 #include "cfd/compressible/state/ConservativeField.hpp"
 #include "cfd/compressible/transport/ConstantMolecularTransport.hpp"
-#include "cfd/compressible/viscous/AxisymmetricPhysicalGradients.hpp"
+#include "cfd/compressible/viscous/AxisymmetricViscousWalls.hpp"
 
 #include <memory>
 #include <optional>
@@ -15,7 +15,8 @@ namespace cfd
 namespace detail
 {
 class AxisymmetricEulerSpatialOperator;
-}
+class EulerSpatialAssemblyTrace;
+} // namespace detail
 
 /// Outward normal traction, mechanical power and Fourier heat flux.
 /// The energy component of Fv is work minus heat_out. Mass is identically zero.
@@ -29,6 +30,12 @@ struct ViscousNormalFlux
 
 [[nodiscard]] ViscousNormalFlux project_viscous_flux(const AxisymmetricViscousStress &stress, Vector2 velocity,
                                                      Vector2 heat, Vector2 unit_normal);
+
+struct ViscousWallLoad
+{
+    Vector2 pressure_on_fluid, viscous_on_fluid; ///< Integrated meridional components in newtons.
+    double heat_out{};                           ///< Integrated heat leaving the fluid in watts.
+};
 
 struct ViscousAssemblyTimings
 {
@@ -55,6 +62,9 @@ class AxisymmetricViscousOperator
     AxisymmetricViscousOperator(const AxisymmetricGeometry &geometry, ConstantMolecularTransport transport,
                                 std::optional<PhysicalGradientBasis> basis = std::nullopt,
                                 std::span<const PhysicalBoundaryRow> boundary_rows = {});
+    /// Closed-wall path. Pass empty sample spans when assembling fitted data.
+    AxisymmetricViscousOperator(const AxisymmetricGeometry &geometry, ConstantMolecularTransport transport,
+                                ViscousWallConfiguration walls);
     ~AxisymmetricViscousOperator();
     AxisymmetricViscousOperator(const AxisymmetricViscousOperator &) = delete;
     AxisymmetricViscousOperator &operator=(const AxisymmetricViscousOperator &) = delete;
@@ -91,6 +101,11 @@ class AxisymmetricViscousOperator
     [[nodiscard]] std::span<const ViscousNormalFlux> face_fluxes() const;
     [[nodiscard]] std::span<const double> hoop_sources() const;
     [[nodiscard]] ViscousNormalFlux boundary_flux() const;
+    void require_compatible_walls(const EulerBoundaryConditions &convective) const;
+
+    /// Read the actual wall force and heat from matching successful assemblies.
+    /// The caller supplies the trace of the same state and mesh, with the owner normal.
+    [[nodiscard]] ViscousWallLoad wall_load(Index face, const detail::EulerSpatialAssemblyTrace &convective) const;
 
   private:
     struct Workspace;
@@ -112,6 +127,7 @@ class AxisymmetricViscousOperator
                                                                     const ConservativeField &state,
                                                                     AxisymmetricViscousOperator *viscous = nullptr,
                                                                     ConservativeField *total = nullptr,
-                                                                    ViscousBoundarySamples boundary = {});
+                                                                    ViscousBoundarySamples boundary = {},
+                                                                    detail::EulerSpatialAssemblyTrace *trace = nullptr);
 
 } // namespace cfd

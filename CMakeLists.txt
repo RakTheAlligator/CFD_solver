@@ -158,6 +158,7 @@ add_library(
     src/compressible/state/CaloricallyPerfectGas.cpp
     src/compressible/transport/ConstantMolecularTransport.cpp
     src/compressible/viscous/AxisymmetricViscousAssembly.cpp
+    src/compressible/viscous/AxisymmetricViscousWalls.cpp
     src/compressible/viscous/AxisymmetricPhysicalGradients.cpp
     src/compressible/viscous/AxisymmetricViscousConstitutiveLaws.cpp
     src/compressible/fluxes/EulerFlux.cpp
@@ -349,6 +350,8 @@ if(BUILD_VERIFICATION)
     target_link_libraries(cfd_euler_venkatakrishnan PRIVATE cfd_compressible)
     cfd_add_verification(cfd_viscous_assembly_study verification/compressible/ViscousAssemblyStudy.cpp)
     target_link_libraries(cfd_viscous_assembly_study PRIVATE cfd_compressible)
+    cfd_add_verification(cfd_viscous_wall_study verification/compressible/ViscousWallStudy.cpp)
+    target_link_libraries(cfd_viscous_wall_study PRIVATE cfd_compressible)
     cfd_add_verification(cfd_physical_gradient_study verification/compressible/PhysicalGradientStudy.cpp)
     target_link_libraries(cfd_physical_gradient_study PRIVATE cfd_compressible)
 
@@ -594,6 +597,11 @@ if(BUILD_TESTING)
         tests/compressible/AxisymmetricViscousAssemblyTests.cpp)
     target_link_libraries(cfd_axisymmetric_viscous_assembly_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_axisymmetric_viscous_assembly_tests PRIVATE "${PROJECT_SOURCE_DIR}/verification")
+
+    cfd_add_test(cfd_axisymmetric_viscous_wall_tests axisymmetric_viscous_walls
+        tests/compressible/AxisymmetricViscousWallTests.cpp)
+    target_link_libraries(cfd_axisymmetric_viscous_wall_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_viscous_wall_tests PRIVATE "${PROJECT_SOURCE_DIR}/verification")
 
     cfd_add_test(cfd_axisymmetric_viscous_constitutive_tests axisymmetric_viscous_constitutive
         tests/compressible/AxisymmetricViscousConstitutiveTests.cpp)

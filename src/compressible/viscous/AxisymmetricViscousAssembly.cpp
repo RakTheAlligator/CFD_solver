@@ -93,6 +93,7 @@ struct AxisymmetricViscousOperator::Workspace
     std::vector<ViscousNormalFlux> faces;
     std::vector<double> hoop;
     std::optional<AxisymmetricPhysicalGradients> gradients;
+    std::optional<AxisymmetricViscousWalls> walls;
     std::vector<PhysicalPrimitives> decoded;
     std::vector<PhysicalGradientPolynomial> polynomials;
     Index face_count{}, source_count{}, boundary_count{}, row_count{};
@@ -146,6 +147,15 @@ AxisymmetricViscousOperator::AxisymmetricViscousOperator(const AxisymmetricGeome
         work_ = std::make_unique<Workspace>(geometry, stress, basis, boundary_rows);
 }
 
+AxisymmetricViscousOperator::AxisymmetricViscousOperator(const AxisymmetricGeometry &geometry,
+                                                         const ConstantMolecularTransport transport,
+                                                         const ViscousWallConfiguration walls)
+    : AxisymmetricViscousOperator(geometry, transport, AxisymmetricViscousWalls::validate(geometry.mesh(), walls))
+{
+    if (work_)
+        work_->walls.emplace(geometry, work_->quadrature, walls);
+}
+
 AxisymmetricViscousOperator::~AxisymmetricViscousOperator() = default;
 
 const detail::AxisymmetricEulerQuadrature &AxisymmetricViscousOperator::quadrature() const
@@ -180,7 +190,7 @@ std::size_t AxisymmetricViscousOperator::workspace_bytes() const noexcept
            w.faces.capacity() * sizeof(ViscousNormalFlux) + w.hoop.capacity() * sizeof(double) +
            w.decoded.capacity() * sizeof(PhysicalPrimitives) +
            w.polynomials.capacity() * sizeof(PhysicalGradientPolynomial) + fit.cell_tables + fit.face_tables +
-           fit.stencil_entries + w.quadrature.storage_bytes();
+           fit.stencil_entries + w.quadrature.storage_bytes() + (w.walls ? w.walls->storage_bytes() : 0);
 }
 
 AxisymmetricViscousOperator::Workspace &AxisymmetricViscousOperator::fitted_workspace()
@@ -219,6 +229,25 @@ ViscousNormalFlux AxisymmetricViscousOperator::boundary_flux() const
     return assembled_workspace().boundary;
 }
 
+void AxisymmetricViscousOperator::require_compatible_walls(const EulerBoundaryConditions &convective) const
+{
+    if (work_ && work_->walls)
+        work_->walls->require_impermeable(convective);
+}
+
+ViscousWallLoad AxisymmetricViscousOperator::wall_load(const Index face,
+                                                       const detail::EulerSpatialAssemblyTrace &convective) const
+{
+    const auto &w{assembled_workspace()};
+    const auto fluxes{convective.face_fluxes()};
+    if (!w.walls || !w.walls->is_wall(face) || fluxes.size() != w.faces.size())
+        throw std::invalid_argument("Wall load requires a solid face and a compatible Euler trace.");
+    const auto pressure{fluxes[face]};
+    if (pressure.mass != 0 || pressure.energy != 0)
+        throw std::invalid_argument("Wall load requires an impermeable Euler pressure flux.");
+    return {{-pressure.momentum_x, -pressure.momentum_r}, w.faces[face].traction, w.faces[face].heat_out};
+}
+
 void AxisymmetricViscousOperator::assemble_exact(const std::span<const PhysicalGradientSample> faces,
                                                  const std::span<const PhysicalGradientSample> source,
                                                  ViscousAssemblyTimings *timings)
@@ -229,11 +258,11 @@ void AxisymmetricViscousOperator::assemble_exact(const std::span<const PhysicalG
         return;
     auto &w{*work_};
     w.valid = false;
-    if (faces.size() != w.face_count || source.size() != w.source_count)
-        throw std::invalid_argument("Viscous exact data must match the active face and source samples.");
+    if (w.walls || faces.size() != w.face_count || source.size() != w.source_count)
+        throw std::invalid_argument("Exact data require an analytic assembly and matching face and source samples.");
     Index f{}, s{};
     assemble_impl(
-        w, [&](Index, const FaceAdjacency &, Point2) { return faces[f++]; },
+        w, [&](Index, const FaceAdjacency &, Point2, Index) { return faces[f++]; },
         [&](Index, Point2) { return source[s++].velocity_gradient; }, timings);
 }
 
@@ -246,7 +275,7 @@ void AxisymmetricViscousOperator::assemble_primitives(const std::span<const Phys
     if (!work_)
         return;
     auto &w{fitted_workspace()};
-    if (boundary.rows.size() != w.row_count || boundary.traces.size() != w.boundary_count)
+    if (boundary.rows.size() != w.row_count || boundary.traces.size() != (w.walls ? 0 : w.boundary_count))
         throw std::invalid_argument("Viscous boundary data do not match the prepared faces and quadrature.");
     if (!w.gradients.has_value())
         throw std::logic_error("Missing physical gradient basis.");
@@ -258,10 +287,12 @@ void AxisymmetricViscousOperator::assemble_primitives(const std::span<const Phys
     Index b{};
     assemble_impl(
         w,
-        [&](const Index face, const FaceAdjacency &adj, const Point2 point) {
+        [&](const Index face, const FaceAdjacency &adj, const Point2 point, const Index q) {
             if (!adj.is_boundary())
                 return gradients.sample_internal_face(face, point, w.polynomials);
             auto sample{gradients.sample_cell(adj.owner, point, w.polynomials[adj.owner])};
+            if (w.walls)
+                return w.walls->sample(face, q, means, sample);
             sample.value = boundary.traces[b++];
             return sample;
         },
@@ -317,9 +348,10 @@ void AxisymmetricViscousOperator::assemble_impl(Workspace &w, const FaceSample &
             continue;
         const auto adj{mesh.face_adjacencies()[face]};
         IntegratedFlux flux{};
-        for (const auto &[point, weight] : points)
+        for (Index q = 0; q < points.size(); ++q)
         {
-            const auto sample{face_sample(face, adj, point)};
+            const auto [point, weight]{points[q]};
+            const auto sample{face_sample(face, adj, point, q)};
             check_trace(sample.value);
             flux.add(project_viscous_flux(stokes_stress(sample.velocity_gradient, transport_),
                                           {sample.value.axial_velocity, sample.value.radial_velocity},
@@ -342,18 +374,26 @@ void AxisymmetricViscousOperator::assemble_impl(Workspace &w, const FaceSample &
 const ConservativeField &assemble_frozen_compressible(detail::AxisymmetricEulerSpatialOperator &euler,
                                                       const ConservativeField &state,
                                                       AxisymmetricViscousOperator *viscous, ConservativeField *total,
-                                                      const ViscousBoundarySamples boundary)
+                                                      const ViscousBoundarySamples boundary,
+                                                      detail::EulerSpatialAssemblyTrace *trace)
 {
+    const auto assemble_euler = [&] {
+        if (trace)
+            euler.assemble_traced(state, *trace);
+        else
+            euler.assemble(state);
+    };
     if (viscous == nullptr || !viscous->active())
     {
-        euler.assemble(state);
+        assemble_euler();
         return euler.residual();
     }
     if (!viscous->matches(euler.mesh()) || total == nullptr || total->size() != state.size() || total == &state ||
         total == &euler.residual())
         throw std::invalid_argument("Coupled frozen assembly requires a common mesh and distinct output.");
+    viscous->require_compatible_walls(euler.boundaries());
     viscous->assemble_conservative(state, euler.gas(), boundary);
-    euler.assemble(state);
+    assemble_euler();
     const auto &rate{viscous->residual()};
     if (total == &rate)
         throw std::invalid_argument("Coupled output must not alias the viscous residual.");
