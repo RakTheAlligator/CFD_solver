@@ -5,13 +5,22 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
+namespace cfd::verification
+{
+class BoundaryAwareExperiment;
+}
+
 namespace cfd
 {
+
+class AxisymmetricNavierStokesSolver;
+enum class NavierStokesRejection : std::uint8_t;
 
 enum class EulerTimeIntegrator : std::uint8_t
 {
@@ -35,14 +44,20 @@ struct AxisymmetricEulerOptions
     EulerFluxOptions flux{};
     bool collect_hllc_fallback_points{false}; ///< Store face and quadrature IDs for the last accepted step.
 
+    EulerBoundaryReconstructionOptions boundary_reconstruction{};
+
     [[nodiscard]] bool uses_legacy_discretization() const noexcept
     {
         return time_integrator == EulerTimeIntegrator::ForwardEuler &&
                spatial_mode == EulerSpatialDiscretization::Constant && limiter.method == ReconstructionLimiter::None &&
                positivity == EulerPositivity::None && flux.method == EulerNumericalFlux::Rusanov &&
-               flux.fallback == EulerHllcFallback::Reject;
+               flux.fallback == EulerHllcFallback::Reject &&
+               boundary_reconstruction.type == EulerBoundaryReconstruction::None;
     }
 };
+
+/// Option-only compatibility, independent of the selected mesh and its patch geometry.
+[[nodiscard]] std::string_view euler_boundary_reconstruction_error(const AxisymmetricEulerOptions &options) noexcept;
 
 /// Diagnostics of the last accepted step; step counters are cumulative.
 struct AxisymmetricEulerResult
@@ -75,6 +90,7 @@ struct AxisymmetricEulerRestartState
     Index first_stage_fallback_count{};
     Index additional_source_count{};
     EulerFluxOptions flux{};
+    EulerBoundaryReconstructionOptions boundary_reconstruction{};
 };
 
 /// Current-state CFL proposal, before final-time clipping or positivity retries.
@@ -121,9 +137,9 @@ class AxisymmetricEulerSolver
 
     AxisymmetricEulerSolver(const AxisymmetricEulerSolver &) = delete;
     AxisymmetricEulerSolver &operator=(const AxisymmetricEulerSolver &) = delete;
-    AxisymmetricEulerSolver(AxisymmetricEulerSolver &&) noexcept = default;
+    AxisymmetricEulerSolver(AxisymmetricEulerSolver &&) noexcept;
     AxisymmetricEulerSolver &operator=(AxisymmetricEulerSolver &&) noexcept = delete;
-    ~AxisymmetricEulerSolver() = default;
+    ~AxisymmetricEulerSolver();
 
     [[nodiscard]] const ConservativeField &state() const noexcept
     {
@@ -194,9 +210,12 @@ class AxisymmetricEulerSolver
     const AxisymmetricEulerResult &advance_to(double final_time);
 
   private:
+    friend class verification::BoundaryAwareExperiment;
+    friend class AxisymmetricNavierStokesSolver;
     [[nodiscard]] const detail::EulerSpatialAssembly &accepted_assembly() const;
-    [[nodiscard]] const detail::EulerSpatialAssembly *assemble_candidate(const ConservativeField &field,
-                                                                         const char *context, std::string &failure);
+    [[nodiscard]] const detail::EulerSpatialAssembly *assemble_candidate(const ConservativeField &field, double time,
+                                                                         const char *context, std::string &failure,
+                                                                         NavierStokesRejection &reason);
     void prepare_spatial_residual();
     double prepare_time_step();
 
@@ -215,6 +234,7 @@ class AxisymmetricEulerSolver
     AxisymmetricEulerTimings timings_;
     std::vector<EulerIntegralQuantities> additional_cell_sources_;
     EulerIntegralQuantities additional_source_rate_;
+    std::unique_ptr<detail::NavierStokesTime> navier_stokes_;
 };
 
 } // namespace cfd

@@ -32,6 +32,19 @@ struct EulerLimiterCell
     std::array<EulerLimiterRatios, 4> face_ratios{}, source_ratios{};
 };
 
+/// Optional experimental hypothesis in the existing limiting coordinates.
+/// A factor of one leaves the corresponding interval unchanged.
+struct EulerWallBoundSample
+{
+    Index cell{};
+    double axial_factor{1}, radial_factor{1};
+};
+
+struct EulerLimiterEnvelope
+{
+    EulerLimiterValues lower{}, upper{};
+};
+
 /// Owns mesh-only support for one limiter on a fixed Euler discretization.
 /// Bounds include self and the selected real-cell neighborhood. Every face and geometric-source
 /// quadrature point participates. A single factor scales both slopes of each
@@ -41,7 +54,11 @@ class AxisymmetricEulerLimiter
   public:
     /// Geometry, fit and quadrature must have been constructed for the same mesh.
     AxisymmetricEulerLimiter(const AxisymmetricGeometry &geometry, const AxisymmetricEulerReconstruction &fit,
-                             const AxisymmetricEulerQuadrature &quadrature, EulerReconstructionLimiterOptions options);
+                             const AxisymmetricEulerQuadrature &quadrature, EulerReconstructionLimiterOptions options,
+                             std::span<const EulerWallBoundSample> wall_samples = {});
+
+    /// Verification of envelope construction without modifying any slopes.
+    void inspect_bounds(const ConservativeField &field, std::span<EulerLimiterEnvelope> envelopes) const;
 
     /// Expects gradients of this reconstruction and field in mesh order.
     /// Optional diagnostics must have one record per cell and disjoint storage.
@@ -62,7 +79,11 @@ class AxisymmetricEulerLimiter
 
     [[nodiscard]] EulerLimiterValues mean(const ConservativeField &field, Index cell) const;
 
+    template <bool Enriched, class Visit> void visit_bounds_impl(const ConservativeField &field, Visit visit) const;
+    template <class Visit> void visit_bounds(const ConservativeField &field, Visit visit) const;
+
     CoefficientFunction coefficient_;
+    std::vector<EulerWallBoundSample> wall_samples_;
     std::vector<CellStencil> cells_;
     std::vector<Index> neighbors_;
     // Even coordinates first, then the radial-momentum coordinates.

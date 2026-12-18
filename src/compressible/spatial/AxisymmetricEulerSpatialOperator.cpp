@@ -10,6 +10,7 @@
 #include "cfd/compressible/positivity/detail/AxisymmetricEulerPositivity.hpp"
 #include "cfd/compressible/reconstruction/AxisymmetricEulerReconstruction.hpp"
 #include "cfd/compressible/reconstruction/detail/AxisymmetricEulerQuadrature.hpp"
+#include "cfd/compressible/reconstruction/detail/AxisymmetricEulerWallReconstruction.hpp"
 #include "cfd/mesh/Mesh.hpp"
 
 #include <algorithm>
@@ -95,7 +96,7 @@ void validate_boundary_geometry(const Mesh &mesh, const EulerBoundaryConditions 
 
 EulerNumericalFluxResult boundary_flux(const ConservativeState &inside, const Vector2 normal,
                                        const EulerBoundaryCondition &condition, const CaloricallyPerfectGas &gas,
-                                       const double group_area)
+                                       const double group_area, EulerOpenTrace *trace = nullptr)
 {
     switch (condition.type())
     {
@@ -109,6 +110,8 @@ EulerNumericalFluxResult boundary_flux(const ConservativeState &inside, const Ve
         break; // Axis faces must have been skipped before requesting any flux.
     case EulerBoundaryConditionType::Farfield: {
         const auto farfield{compute_euler_farfield_boundary_flux(inside, normal, condition, gas)};
+        if (trace)
+            *trace = {farfield.boundary_state, farfield.normal_mach, true};
         return {farfield.flux, farfield.maximum_wave_speed};
     }
     case EulerBoundaryConditionType::TotalConditionsInlet:
@@ -117,6 +120,8 @@ EulerNumericalFluxResult boundary_flux(const ConservativeState &inside, const Ve
     case EulerBoundaryConditionType::PressureOutlet:
     case EulerBoundaryConditionType::SupersonicOutlet: {
         const auto open{compute_euler_characteristic_boundary_flux(inside, normal, condition, gas, group_area)};
+        if (trace)
+            *trace = {open.boundary_state, open.normal_mach, true};
         return {open.flux, open.maximum_wave_speed};
     }
     }
@@ -125,10 +130,10 @@ EulerNumericalFluxResult boundary_flux(const ConservativeState &inside, const Ve
 
 EulerNumericalFluxResult timed_boundary_flux(const ConservativeState &inside, const Vector2 normal,
                                              const EulerBoundaryCondition &condition, const CaloricallyPerfectGas &gas,
-                                             const double group_area, double *seconds)
+                                             const double group_area, double *seconds, EulerOpenTrace *trace = nullptr)
 {
     const auto start{seconds != nullptr ? Clock::now() : Clock::time_point{}};
-    const auto flux{boundary_flux(inside, normal, condition, gas, group_area)};
+    const auto flux{boundary_flux(inside, normal, condition, gas, group_area, trace)};
     if (seconds != nullptr)
         *seconds += std::chrono::duration<double>(Clock::now() - start).count();
     return flux;
@@ -221,12 +226,15 @@ struct AxisymmetricEulerSpatialOperator::LinearWorkspace
     AxisymmetricEulerQuadrature quadrature;
     std::vector<ConservativeGradient> gradients;
     std::optional<AxisymmetricEulerLimiter> limiter;
+    EulerGradientAdjustment verification_adjustment;
+    std::unique_ptr<PreparedGeometricWallFit> wall_fit;
 };
 
 AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(
     BorrowedMesh mesh_ref, CaloricallyPerfectGas gas, EulerBoundaryConditions conditions, const EulerSpatialMode mode,
     const EulerStencilExtent extent, const EulerReconstructionLimiterOptions limiter, const EulerPositivity positivity,
-    const EulerFluxOptions flux, const bool collect_hllc_fallback_points)
+    const EulerFluxOptions flux, const bool collect_hllc_fallback_points,
+    const EulerBoundaryReconstructionOptions &boundary_reconstruction)
     : mesh_(mesh_ref), geometry_(mesh_ref), gas_(gas), boundary_conditions_(std::move(conditions)),
       assembly_(mesh_ref.get().cell_count()), face_areas_(mesh_ref.get().face_count()),
       boundary_group_areas_(mesh_ref.get().boundary_groups().size()), positivity_(positivity),
@@ -243,6 +251,22 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(
         throw std::invalid_argument(
             "Euler positivity requires unrestricted linear or polynomial parity reconstruction.");
     validate_boundary_geometry(mesh, boundary_conditions_);
+    std::vector<Index> wall_faces;
+    switch (boundary_reconstruction.type)
+    {
+    case EulerBoundaryReconstruction::None:
+        if (!boundary_reconstruction.patches.empty())
+            throw std::invalid_argument("Boundary reconstruction patches require MeanVariance.");
+        break;
+    case EulerBoundaryReconstruction::MeanVariance:
+        if (mode != EulerSpatialMode::PolynomialParity || extent != EulerStencilExtent::Automatic)
+            throw std::invalid_argument("MeanVariance requires AxisParity and its automatic stencil.");
+        wall_faces = qualified_wall_faces(mesh, boundary_conditions_, boundary_reconstruction,
+                                          limiter.method != ReconstructionLimiter::None);
+        break;
+    default:
+        throw std::invalid_argument("Unknown Euler boundary reconstruction.");
+    }
     for (Index face = 0; face < mesh.face_count(); ++face)
     {
         const auto area{geometry_.face_area_vectors()[face]};
@@ -275,6 +299,8 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(
     case EulerSpatialMode::LinearSurfaceCenter:
     case EulerSpatialMode::PolynomialParity:
         linear_ = std::make_unique<LinearWorkspace>(geometry_, mode, extent, limiter);
+        if (!wall_faces.empty())
+            linear_->wall_fit = std::make_unique<PreparedGeometricWallFit>(mesh, linear_->reconstruction, wall_faces);
         break;
     default:
         throw std::invalid_argument("Unknown Euler spatial reconstruction mode.");
@@ -283,6 +309,13 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(
 
 AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(AxisymmetricEulerSpatialOperator &&) noexcept =
     default;
+
+void AxisymmetricEulerSpatialOperator::prepare_open_traces(EulerSpatialAssembly &output) const
+{
+    if (linear_ && linear_->quadrature.points_per_face() != 2)
+        throw std::invalid_argument("Open viscous traces require constant states or the two-point Euler face rule.");
+    output.open_traces_.resize(mesh().face_count());
+}
 
 Index AxisymmetricEulerSpatialOperator::interior_flux_point_count() const
 {
@@ -368,25 +401,50 @@ void AxisymmetricEulerSpatialOperator::assemble_into(
 
 void AxisymmetricEulerSpatialOperator::assemble_traced(
     const ConservativeField &field, EulerSpatialAssemblyTrace &trace,
-    const std::span<const EulerIntegralQuantities> additional_cell_sources)
+    const std::span<const EulerIntegralQuantities> additional_cell_sources, const EulerGradientAdjustment &adjustment)
 {
     if (trace.face_fluxes_.size() != face_areas_.size() || trace.cell_radial_sources_.size() != residual().size())
         throw std::invalid_argument("Euler assembly trace cardinality must match Mesh faces and cells.");
     if (storage_overlaps(additional_cell_sources, trace.face_fluxes()))
         throw std::invalid_argument("Euler assembly trace cannot overlap the additional cell sources.");
+    if (linear_ != nullptr && linear_->wall_fit && adjustment)
+        throw std::invalid_argument("MeanVariance cannot be combined with a verification gradient adjustment.");
     if (linear_ != nullptr)
         assemble_impl<true, true>(field, assembly_, nullptr, additional_cell_sources, &trace, nullptr, nullptr, nullptr,
-                                  nullptr);
+                                  nullptr, &adjustment);
     else
+    {
+        if (adjustment)
+            throw std::invalid_argument("Constant Euler assembly has no reconstruction coefficients to adjust.");
         assemble_impl<false, true>(field, assembly_, nullptr, additional_cell_sources, &trace, nullptr, nullptr,
                                    nullptr, nullptr);
+    }
+}
+
+const AxisymmetricEulerReconstruction *AxisymmetricEulerSpatialOperator::reconstruction() const noexcept
+{
+    return linear_ ? &linear_->reconstruction : nullptr;
+}
+
+std::span<const ConservativeGradient> AxisymmetricEulerSpatialOperator::reconstructed_gradients() const noexcept
+{
+    return linear_ ? std::span<const ConservativeGradient>{linear_->gradients}
+                   : std::span<const ConservativeGradient>{};
+}
+
+void AxisymmetricEulerSpatialOperator::set_verification_gradient_adjustment(EulerGradientAdjustment adjustment)
+{
+    if (!linear_ || !adjustment || linear_->verification_adjustment || linear_->wall_fit)
+        throw std::invalid_argument("A verification gradient adjustment requires an unadjusted linear reconstruction.");
+    linear_->verification_adjustment = std::move(adjustment);
 }
 
 template <bool Linear, bool Traced>
 void AxisymmetricEulerSpatialOperator::assemble_impl(
     const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds,
     const std::span<const EulerIntegralQuantities> additional_cell_sources, EulerSpatialAssemblyTrace *trace,
-    double *reconstruction_seconds, double *limiting_seconds, double *positivity_seconds, double *interior_seconds)
+    double *reconstruction_seconds, double *limiting_seconds, double *positivity_seconds, double *interior_seconds,
+    const EulerGradientAdjustment *adjustment)
 {
     const Mesh &mesh{mesh_.get()};
     if (field.size() != mesh.cell_count() || output.residual_.size() != mesh.cell_count())
@@ -395,6 +453,14 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
         throw std::invalid_argument("Euler assembly output must not alias its input field.");
     if (!additional_cell_sources.empty() && additional_cell_sources.size() != field.size())
         throw std::invalid_argument("Euler additional sources must match Mesh cells.");
+    if (!output.open_traces_.empty())
+    {
+        if (output.open_traces_.size() != mesh.face_count())
+            throw std::invalid_argument("Open trace storage must match the Euler mesh.");
+        if constexpr (Linear)
+            if (linear_->quadrature.points_per_face() != 2)
+                throw std::invalid_argument("Open trace storage requires the two-point Euler face rule.");
+    }
     output.positivity_ = {};
     output.hllc_fallback_ = {};
     output.hllc_fallback_points_.clear();
@@ -404,6 +470,14 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
     {
         const auto start{reconstruction_seconds != nullptr ? Clock::now() : Clock::time_point{}};
         linear_->reconstruction.compute_gradients(field, linear_->gradients);
+        const auto *selected{&linear_->verification_adjustment};
+        if constexpr (Traced)
+            if (adjustment != nullptr && *adjustment)
+                selected = adjustment;
+        if (linear_->wall_fit)
+            linear_->wall_fit->apply(field, linear_->gradients);
+        else if (*selected)
+            (*selected)(field, linear_->gradients);
         if (reconstruction_seconds != nullptr)
             *reconstruction_seconds += std::chrono::duration<double>(Clock::now() - start).count();
         if (linear_->limiter.has_value())
@@ -457,12 +531,19 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
         const auto area_2d{mesh.face_area_vectors()[face]};
         const double length{mesh.face_lengths()[face]};
         const Vector2 normal{area_2d.x / length, area_2d.y / length};
-        const auto numerical = [&](const ConservativeState &left, const auto &right) {
+        const auto numerical = [&](const ConservativeState &left, const auto &right, const Index q) {
             if (adjacency.is_boundary())
             {
                 const auto group{mesh.face_boundary_ids()[face]};
-                return timed_boundary_flux(left, normal, boundary_conditions_.condition(group), gas_,
-                                           boundary_group_areas_[group], boundary_seconds);
+                auto *open{output.open_traces_.empty() ? nullptr : &output.open_traces_[face].at(q)};
+                if (open)
+                    *open = {};
+                const auto flux{timed_boundary_flux(left, normal, boundary_conditions_.condition(group), gas_,
+                                                    boundary_group_areas_[group], boundary_seconds, open)};
+                if constexpr (!Linear)
+                    if (open)
+                        output.open_traces_[face][1] = *open;
+                return flux;
             }
             if (interior_seconds == nullptr)
                 return interior_flux_(left, right(), normal, gas_);
@@ -493,8 +574,9 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
                 const auto [point, weight]{points[q]};
                 const auto point_flux{with_point_context(
                     [&] {
-                        return numerical(linear_->evaluate(field, adjacency.owner, point),
-                                         [&] { return linear_->evaluate(field, adjacency.neighbor, point); });
+                        return numerical(
+                            linear_->evaluate(field, adjacency.owner, point),
+                            [&] { return linear_->evaluate(field, adjacency.neighbor, point); }, q);
                     },
                     [&] {
                         auto context{"Euler reconstructed flux on face " + std::to_string(face) + ", point " +
@@ -510,7 +592,8 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
         {
             try
             {
-                add_point(numerical(field.state(adjacency.owner), [&] { return field.state(adjacency.neighbor); }),
+                add_point(numerical(
+                              field.state(adjacency.owner), [&] { return field.state(adjacency.neighbor); }, 0),
                           area, 0);
             }
             catch (const EulerHllcModelError &error)

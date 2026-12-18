@@ -181,6 +181,101 @@ void test_inputs_unchanged()
                 conservative.total_energy_density == 22.0,
             "Conservative input changed.");
 }
+
+void test_caloric_properties()
+{
+    const cfd::CaloricallyPerfectGas gas{1.5, 250.0};
+    const auto capacities{gas.specific_heat_capacities()};
+    require(capacities.at_constant_volume == 500.0 && capacities.at_constant_pressure == 750.0,
+            "Incorrect constant specific heats.");
+    require(capacities.at_constant_pressure - capacities.at_constant_volume == gas.gas_constant() &&
+                capacities.at_constant_pressure / capacities.at_constant_volume == gas.gamma(),
+            "Specific heats must satisfy their two defining relations.");
+
+    // Independent dimensional state with rho = 2, T = 320, ux = 30, ur = -40.
+    // e = 160000, kinetic energy = 1250, and p/rho = 80000, all in J/kg.
+    const cfd::PrimitiveState moving{2.0, 30.0, -40.0, 160000.0};
+    const auto evaluated{gas.evaluate({2.0, 60.0, -80.0, 322500.0})};
+    const auto properties{evaluated.thermodynamics};
+    const auto enthalpies{gas.specific_enthalpies(moving)};
+    require(evaluated.primitive.pressure == 160000.0 && properties.specific_internal_energy == 160000.0 &&
+                properties.temperature == 320.0,
+            "Incorrect temperature or internal energy for the dimensional state.");
+    require(properties.temperature == properties.specific_internal_energy / capacities.at_constant_volume,
+            "Thermal and caloric definitions of temperature disagree.");
+    require_near(properties.sound_speed, std::sqrt(120000.0), tolerance, "Incorrect acoustic speed.");
+    require(gas.to_conservative(moving).total_energy_density == 322500.0, "Incorrect volumetric energy.");
+    require(enthalpies.static_enthalpy == 240000.0 && enthalpies.total_enthalpy == 241250.0,
+            "Incorrect static or total specific enthalpy.");
+    const auto rest{gas.specific_enthalpies({2.0, 0.0, 0.0, 160000.0})};
+    require(rest.static_enthalpy == 240000.0 && rest.static_enthalpy == rest.total_enthalpy,
+            "The two enthalpies must coincide at rest.");
+
+    const cfd::CaloricallyPerfectGas second_gas{1.25, 300.0};
+    const auto second{second_gas.specific_heat_capacities()};
+    require(second.at_constant_volume == 1200.0 && second.at_constant_pressure == 1500.0,
+            "Specific heats must reflect each gas's independent parameters.");
+    for (const int exponent : {-650, 650})
+    {
+        const auto scaled{gas.specific_enthalpies({std::ldexp(moving.density, exponent), moving.velocity_x,
+                                                   moving.velocity_r, std::ldexp(moving.pressure, exponent)})};
+        require(scaled.static_enthalpy == enthalpies.static_enthalpy &&
+                    scaled.total_enthalpy == enthalpies.total_enthalpy,
+                "Common scaling of pressure and density changed the specific enthalpies.");
+    }
+}
+
+void test_caloric_property_boundaries()
+{
+    const double maximum{std::numeric_limits<double>::max()};
+    const double minimum{std::numeric_limits<double>::denorm_min()};
+    const double near_one{std::nextafter(1.0, 2.0)};
+    const cfd::CaloricallyPerfectGas gas{2.0, 1.0};
+    const cfd::CaloricallyPerfectGas near_unity{near_one, 1.0};
+    const auto near_unity_heats{near_unity.specific_heat_capacities()};
+    // The next binary64 value after 1 is 1 + 2^-52.
+    require(near_unity_heats.at_constant_volume == 0x1p52 && near_unity_heats.at_constant_pressure == 0x1p52 + 1.0,
+            "Specific heats near gamma = 1 were lost or rounded prematurely.");
+
+    const cfd::CaloricallyPerfectGas large_heat{2.0, maximum};
+    require_throws<std::runtime_error>([&] { static_cast<void>(large_heat.specific_heat_capacities()); },
+                                       "Overflowing c_p must be rejected when queried.");
+    const cfd::CaloricallyPerfectGas tiny_heat{8.0, minimum};
+    require_throws<std::runtime_error>([&] { static_cast<void>(tiny_heat.specific_heat_capacities()); },
+                                       "Underflowing c_v must be rejected when queried.");
+    // These are still valid historical Euler gas constants for appropriate states.
+    require(large_heat.properties({1.0, 0.0, 0.0, maximum / 4.0}).temperature == 0.25,
+            "The specific heat range must not narrow historical Euler gas construction.");
+    require(tiny_heat.properties({1.0, 0.0, 0.0, minimum * 7.0}).temperature == 7.0,
+            "An unrepresentable capacity must not invalidate historical primitive evaluation.");
+
+    const auto tiny_enthalpy{near_unity.specific_enthalpies({2.0, 0.0, 0.0, minimum})};
+    require(tiny_enthalpy.static_enthalpy == 0x1p-1023,
+            "An intermediate subnormal ratio must not erase a representable enthalpy.");
+    require_throws<std::runtime_error>(
+        [&] { static_cast<void>(gas.specific_enthalpies({maximum, 0.0, 0.0, minimum})); },
+        "Underflowing static enthalpy was accepted.");
+    require_throws<std::runtime_error>([&] { static_cast<void>(gas.specific_enthalpies({0.5, 0.0, 0.0, maximum})); },
+                                       "Overflowing static enthalpy was accepted.");
+    require_throws<std::runtime_error>([&] { static_cast<void>(gas.specific_enthalpies({1.0, maximum, 0.0, 1.0})); },
+                                       "Overflowing total enthalpy was accepted.");
+    const auto large_velocity{gas.specific_enthalpies({1.0, 0x1p512, 0.0, 1.0})};
+    require(large_velocity.total_enthalpy == 0x1p1023, "Kinetic energy must not square the velocity in double first.");
+    for (const double invalid : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(),
+                                 std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()})
+    {
+        require_throws<std::runtime_error>(
+            [&] { static_cast<void>(gas.specific_enthalpies({invalid, 0.0, 0.0, 1.0})); },
+            "Invalid density accepted for enthalpy.");
+        require_throws<std::runtime_error>(
+            [&] { static_cast<void>(gas.specific_enthalpies({1.0, 0.0, 0.0, invalid})); },
+            "Invalid pressure accepted for enthalpy.");
+        if (!std::isfinite(invalid))
+            require_throws<std::runtime_error>(
+                [&] { static_cast<void>(gas.specific_enthalpies({1.0, 0.0, invalid, 1.0})); },
+                "Nonfinite velocity accepted for enthalpy.");
+    }
+}
 } // namespace
 
 int main()
@@ -196,5 +291,7 @@ int main()
     failures += cfd::test::run_test("property range and cancellation",
                                     test_nonrepresentable_properties_and_high_mach_cancellation);
     failures += cfd::test::run_test("thermodynamic inputs unchanged", test_inputs_unchanged);
+    failures += cfd::test::run_test("analytical heat capacities and enthalpies", test_caloric_properties);
+    failures += cfd::test::run_test("heat capacity and enthalpy boundaries", test_caloric_property_boundaries);
     return cfd::test::finish_tests(failures, "compressible thermodynamics");
 }

@@ -95,8 +95,8 @@ AxisymmetricEulerOptions scheme(const std::string_view name)
         .maximum_step_attempts = 12, .maximum_steps = 6000, .collect_timings = true, .maximum_rejected_steps = 1200};
     if (name == "A")
         return options;
-    if (name != "B" && name != "C" && name != "D")
-        throw std::invalid_argument("Expected A, B, C or D.");
+    if (name != "B" && name != "C" && name != "D" && name != "E")
+        throw std::invalid_argument("Expected A, B, C, D or E.");
     options.time_integrator = EulerTimeIntegrator::SspRk2;
     if (name == "B")
         return options;
@@ -104,6 +104,8 @@ AxisymmetricEulerOptions scheme(const std::string_view name)
     options.positivity = EulerPositivity::ConservativeContraction;
     if (name == "D")
         options.limiter.method = ReconstructionLimiter::NishikawaR3;
+    if (name == "E")
+        options.limiter.method = ReconstructionLimiter::Venkatakrishnan;
     return options;
 }
 
@@ -334,7 +336,7 @@ int main(const int argc, char **argv)
         const std::span<char *> args{argv, static_cast<Index>(argc)};
         if (positional_euler_arguments(args).size() != 7 || args.size() % 2 == 0)
             throw std::invalid_argument(
-                "Usage: cfd_axisymmetric_euler_discontinuities fixture A|B|C|D nx nr topology cap_divisor "
+                "Usage: cfd_axisymmetric_euler_discontinuities fixture A|B|C|D|E nx nr topology cap_divisor "
                 "[--flux rusanov|hllc|hlle|slau2|ausm-plus-up] [--ausm-reference-mach M] [--ausm-kp Kp] [--ausm-ku Ku] "
                 "[--hllc-fallback reject|rusanov|hlle] [--snapshots matched]");
         const auto start{Clock::now()};

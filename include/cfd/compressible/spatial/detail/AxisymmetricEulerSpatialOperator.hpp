@@ -7,15 +7,34 @@
 #include "cfd/compressible/fluxes/EulerFlux.hpp"
 #include "cfd/compressible/positivity/EulerPositivity.hpp"
 #include "cfd/compressible/reconstruction/AxisymmetricEulerReconstruction.hpp"
+#include "cfd/compressible/reconstruction/EulerBoundaryReconstruction.hpp"
 #include "cfd/geometry/AxisymmetricGeometry.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <vector>
 
+namespace cfd::verification::lusgs
+{
+class SteadyExperiment;
+}
+
+namespace cfd::verification
+{
+class BoundaryAwareExperiment;
+}
+
+namespace cfd
+{
+class AxisymmetricEulerSolver;
+}
+
 namespace cfd::detail
 {
+using EulerGradientAdjustment = std::function<void(const ConservativeField &, std::span<ConservativeGradient>)>;
+
 struct EulerFieldSummary
 {
     double minimum_density{}, maximum_density{}, minimum_pressure{}, maximum_pressure{};
@@ -42,6 +61,8 @@ struct EulerHllcFallbackPoint
 };
 
 /// One evaluation of the spatial operator, independent of geometry and stage storage.
+class NavierStokesTime;
+
 class EulerSpatialAssembly
 {
   public:
@@ -86,6 +107,16 @@ class EulerSpatialAssembly
         return hllc_fallback_points_;
     }
 
+    [[nodiscard]] std::span<const std::array<EulerOpenTrace, 2>> open_traces() const noexcept
+    {
+        return open_traces_;
+    }
+
+    [[nodiscard]] std::size_t open_trace_storage_bytes() const noexcept
+    {
+        return open_traces_.capacity() * sizeof(open_traces_.front());
+    }
+
     [[nodiscard]] Index fallback_workspace_bytes() const noexcept
     {
         return hllc_fallback_points_.capacity() * sizeof(EulerHllcFallbackPoint);
@@ -101,7 +132,9 @@ class EulerSpatialAssembly
     EulerPositivityDiagnostics positivity_;
     EulerHllcDiagnostics hllc_fallback_;
     std::vector<EulerHllcFallbackPoint> hllc_fallback_points_;
+    std::vector<std::array<EulerOpenTrace, 2>> open_traces_;
     friend class AxisymmetricEulerSpatialOperator;
+    friend class NavierStokesTime;
 };
 
 /// Optional caller-owned snapshot of the actual assembled face and source integrals.
@@ -150,7 +183,8 @@ class AxisymmetricEulerSpatialOperator
                                      EulerStencilExtent extent = EulerStencilExtent::Automatic,
                                      EulerReconstructionLimiterOptions limiter = {},
                                      EulerPositivity positivity = EulerPositivity::None, EulerFluxOptions flux = {},
-                                     bool collect_hllc_fallback_points = false);
+                                     bool collect_hllc_fallback_points = false,
+                                     const EulerBoundaryReconstructionOptions &boundary_reconstruction = {});
     AxisymmetricEulerSpatialOperator(const AxisymmetricEulerSpatialOperator &) = delete;
     AxisymmetricEulerSpatialOperator &operator=(const AxisymmetricEulerSpatialOperator &) = delete;
     AxisymmetricEulerSpatialOperator(AxisymmetricEulerSpatialOperator &&) noexcept;
@@ -158,6 +192,16 @@ class AxisymmetricEulerSpatialOperator
     ~AxisymmetricEulerSpatialOperator();
 
     [[nodiscard]] Index interior_flux_point_count() const;
+
+    /// Optional storage for the actual open trace at the two shared Gauss points.
+    /// Constant Euler states give the same physical trace at both points of a straight edge.
+    /// The caller reads the samples after a successful assembly of this buffer.
+    void prepare_open_traces(EulerSpatialAssembly &output) const;
+
+    void prepare_open_traces()
+    {
+        prepare_open_traces(assembly_);
+    }
 
     /// Preallocate configured fallback location ledgers for both exchangeable assemblies.
     void reserve_fallback_points(EulerSpatialAssembly &alternate, Index points);
@@ -177,8 +221,16 @@ class AxisymmetricEulerSpatialOperator
 
     /// Also records per-face and per-cell integrals. The trace must match this
     /// mesh and its storage must not overlap the additional source span.
+    /// Verification can adjust the fitted coefficients before limiting and
+    /// positivity. The callable is invoked synchronously and never retained.
     void assemble_traced(const ConservativeField &field, EulerSpatialAssemblyTrace &trace,
-                         std::span<const EulerIntegralQuantities> additional_cell_sources = {});
+                         std::span<const EulerIntegralQuantities> additional_cell_sources = {},
+                         const EulerGradientAdjustment &adjustment = {});
+
+    /// Verification views. Constant mode has no reconstruction. Read the
+    /// coefficients only after a successful assembly and before the next one.
+    [[nodiscard]] const AxisymmetricEulerReconstruction *reconstruction() const noexcept;
+    [[nodiscard]] std::span<const ConservativeGradient> reconstructed_gradients() const noexcept;
     [[nodiscard]] EulerFieldSummary summarize(const ConservativeField &field) const;
 
     [[nodiscard]] EulerResidualEvaluation summarize_residual() const
@@ -246,13 +298,20 @@ class AxisymmetricEulerSpatialOperator
     }
 
   private:
+    friend class cfd::AxisymmetricEulerSolver;
+    friend class verification::BoundaryAwareExperiment;
+    friend class verification::lusgs::SteadyExperiment;
     struct LinearWorkspace;
+
+    /// Attach an owned verification functor during preparation of a local steady experiment.
+    void set_verification_gradient_adjustment(EulerGradientAdjustment adjustment);
 
     template <bool Linear, bool Traced>
     void assemble_impl(const ConservativeField &field, EulerSpatialAssembly &output, double *boundary_seconds,
                        std::span<const EulerIntegralQuantities> additional_cell_sources,
                        EulerSpatialAssemblyTrace *trace, double *reconstruction_seconds, double *limiting_seconds,
-                       double *positivity_seconds, double *interior_seconds);
+                       double *positivity_seconds, double *interior_seconds,
+                       const EulerGradientAdjustment *adjustment = nullptr);
 
     BorrowedMesh mesh_;
     AxisymmetricGeometry geometry_;

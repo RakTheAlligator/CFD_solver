@@ -316,9 +316,9 @@ void run(const double mach, const EulerTubeCells shape, const Index nx, const In
          const double cfl, const std::string_view initialization, const Index steps, const double wall,
          const FluxExperimentOptions &comparison)
 {
-    const bool parity{scheme == "C" || scheme == "D"};
+    const bool parity{scheme == "C" || scheme == "D" || scheme == "E"};
     if (!parity && scheme != "A" && scheme != "B")
-        throw std::invalid_argument("Expected scheme A, B, C or D.");
+        throw std::invalid_argument("Expected scheme A, B, C, D or E.");
     if (initialization != "jump" && initialization != "diffuse")
         throw std::invalid_argument("Expected jump or diffuse.");
     if (nx < 4 || nx > 400 || nr < 2 || nr > 40 || steps < check_interval)
@@ -354,12 +354,14 @@ void run(const double mach, const EulerTubeCells shape, const Index nx, const In
     if (parity)
     {
         options.spatial_mode = EulerSpatialMode::PolynomialParity;
-        options.limiter = {.method = ReconstructionLimiter::NishikawaR3,
+        options.limiter = {.method = scheme == "E" ? ReconstructionLimiter::Venkatakrishnan
+                                                   : ReconstructionLimiter::NishikawaR3,
                            .regularization = .5,
                            .bounds = EulerLimiterBounds::VertexNeighbors};
         options.positivity = EulerPositivity::ConservativeContraction;
     }
-    const auto method{scheme == "A" || scheme == "C" ? SteadyMethod::ForwardEuler : SteadyMethod::Scalar};
+    const auto method{scheme == "A" || scheme == "C" || scheme == "E" ? SteadyMethod::ForwardEuler
+                                                                      : SteadyMethod::Scalar};
     std::cout << "case," << mach << ',' << scheme << ',' << cfl << ',' << nx << ',' << nr << ',' << mesh.cell_count()
               << ',' << phase << ',' << initialization << '\n';
     if (comparison.describe)
@@ -434,7 +436,7 @@ int main(const int argc, char **argv)
     {
         if (argc < 10)
             throw std::invalid_argument(
-                "Usage: cfd_axisymmetric_euler_steady_shock MACH TOPOLOGY NX NR A|B|C|D CFL jump|diffuse STEPS WALL "
+                "Usage: cfd_axisymmetric_euler_steady_shock MACH TOPOLOGY NX NR A|B|C|D|E CFL jump|diffuse STEPS WALL "
                 "[--flux rusanov|hllc|hlle|slau2|ausm-plus-up] [--ausm-reference-mach M] "
                 "[--hllc-fallback reject|rusanov|hlle] [--profile-interior-flux "
                 "on|off]");

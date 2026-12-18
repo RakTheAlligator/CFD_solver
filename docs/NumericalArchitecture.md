@@ -335,6 +335,23 @@ rather than replacing the field with clipped values. Boundary-generated
 states and updated cell means are validated by their owners.
 [Positivity scope](EulerConservativePositivity.md)
 
+### Optional wall reconstruction
+
+The experimental `MeanVariance` policy in the compressible reconstruction
+module prepares a compact map for each cell incident to a selected
+SlipWall. The transient options describe a named patch set, and spatial
+preparation checks the actual mesh against the qualified uniform
+axis-touching QUAD tube scope. The preparation uses the existing even
+and odd parity moments and real-cell WLS normal matrices. During
+assembly the map adjusts the momentum slopes before R3 and positivity.
+Fluxes and pressure sources use that same final polynomial. SlipWall,
+the axis treatment and the interior face ledger keep their contracts.
+The verification pilots share the local fit and can select geometries
+outside the user-facing scope for research. The file application handles
+parsing and reporting; the mesh and solver own geometric validation.
+Continuation identifies the scheme and canonical patches in v2.
+[Wall reconstruction integration](EulerBoundaryCompatibleReconstructionIntegration.md)
+
 ### Physical integration, pseudo-time and monitoring
 
 Physical Forward Euler uses a single advancing assembly. SSP-RK2 uses

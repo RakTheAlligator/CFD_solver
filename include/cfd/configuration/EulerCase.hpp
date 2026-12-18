@@ -88,6 +88,7 @@ struct EulerCaseSettings
     std::variant<TransientCaseOptions, EulerLocalSteadyOptions> solver;
     Initialization initialization;
     OutputOptions output;
+    bool uniform_tensor{};
 };
 
 /// The validated configuration owns the settings used for construction and their read-only presentation.
@@ -128,7 +129,7 @@ class EulerCase
 [[nodiscard]] EulerCase read_euler_case(const std::filesystem::path &directory);
 [[nodiscard]] std::vector<Parameter> euler_case_catalogue();
 /// Reuse the built-in mesher, separating its r=0 wall edges before topology construction.
-[[nodiscard]] MeshBuildResult build_euler_case_mesh(const input::MeshInput &options);
+[[nodiscard]] MeshBuildResult build_euler_case_mesh(const input::MeshInput &options, bool uniform_tensor = false);
 [[nodiscard]] EulerBoundaryConditions resolve_euler_boundaries(const Mesh &mesh,
                                                                std::span<const NamedEulerBoundary> conditions);
 

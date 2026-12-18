@@ -112,6 +112,13 @@ bool selected(const std::span<const Parameter> parameters, const std::string_vie
     });
 }
 
+constexpr std::string_view wall_reconstruction_qualification{
+    "MeanVariance is experimental on uniform axis-touching QUAD tubes with selected axial or cylindrical SlipWalls. "
+    "Inclined walls and nonuniform rings are outside the exposed scope. Inclined corner dynamics remain unqualified. "
+    "Weak-Mach amplification persists, and limiting or contraction can break an exact wall trace. "
+    "Closed steady convergence is unqualified. "
+    "See docs/EulerBoundaryCompatibleReconstructionIntegration.md."};
+
 constexpr std::string_view steady_hllc_qualification{
     "Stationary HLLC is experimental with ForwardEulerLocal and no IRS. "
     "See docs/AxisymmetricEulerSteadyHllcIntegration.md for the qualified cases."};
@@ -192,6 +199,8 @@ void print_euler_parameters(std::ostream &out, const std::span<const Parameter> 
         }
         out << '\n';
     }
+    if (catalogue)
+        out << '\n' << wall_reconstruction_qualification << '\n';
 }
 
 void write_euler_config_json(std::ostream &out, const std::span<const Parameter> parameters,
@@ -245,6 +254,13 @@ void write_euler_config_json(std::ostream &out, const std::span<const Parameter>
         if (has_warning)
             out << ',';
         write_json_string(out, scalar_lusgs_qualification);
+        has_warning = true;
+    }
+    if (catalogue || selected(parameters, "boundaryReconstruction/type", "MeanVariance"))
+    {
+        if (has_warning)
+            out << ',';
+        write_json_string(out, wall_reconstruction_qualification);
         has_warning = true;
     }
     if (const auto warning{flux_qualification(parameters)}; !catalogue && !warning.empty())
@@ -324,6 +340,8 @@ void write_euler_summary(std::ostream &out, const EulerCase &configuration, cons
         out << irs_qualification << '\n';
     if (std::ranges::any_of(configuration.parameters(), uses_experimental_scalar_lusgs))
         out << scalar_lusgs_qualification << '\n';
+    if (selected(configuration.parameters(), "boundaryReconstruction/type", "MeanVariance"))
+        out << wall_reconstruction_qualification << '\n';
     if (const auto warning{flux_qualification(configuration.parameters())}; !warning.empty())
         out << warning << '\n';
     print_euler_parameters(out, configuration.parameters(), false, view);

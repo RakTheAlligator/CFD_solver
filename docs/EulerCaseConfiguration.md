@@ -67,7 +67,7 @@ Use number literals in SI, including absolute pressures and temperatures.
 | `system/meshDict` | Existing mesh reader and options for TRI/QUAD rectangles and backward-facing steps. The new axisymmetric application splits geometric wall edges at `r=0` into the `axis` group before topology construction. |
 | `constant/thermophysicalProperties` | `physics` block with equations, geometry, gas, gamma and specific gas constant. Defaults select Euler, Axisymmetric, CaloricallyPerfect, `1.4` and `287.05 J/(kg·K)`. |
 | `constant/boundaryConditions` | One condition in each of `boundaries/axis`, `wall`, `inlet`, `outlet`. |
-| `system/fvSchemes` | `convection` block for numerical flux, fallback, reconstruction, `limiter` and positivity. |
+| `system/fvSchemes` | `convection` block for numerical flux, fallback, reconstruction, `limiter` and positivity. Optional `boundaryReconstruction` for the experimental wall policy. |
 | `system/fvSolution` | `solver/regime`, `timeIntegration` for physical time, or `pseudoTime`, `convergence` and optional `residualSmoothing` for local steady iterations. |
 | `system/controlDict` | `initialization`, `output` and `monitoring`. |
 | `0/initialConditions` | Required for `Uniform`. `uniform` holds density, both velocity components and absolute pressure. A uniform state on an axis-touching mesh requires zero radial velocity. |
@@ -195,6 +195,33 @@ known inactive setting is rejected if explicitly provided. A retained
 `0/initialConditions` file is the intentional exception for a checkpoint
 start. Its inactive entries are recorded with their source, and the
 configuration and report explain why the checkpoint field takes precedence.
+
+## Experimental boundary reconstruction
+
+`boundaryReconstruction { type None; }` is the default and may be omitted.
+`MeanVariance` is independent of `convection/reconstruction` and adjusts
+the AxisParity momentum fit on explicitly named SlipWall patches.
+For example, `boundaryReconstruction { type MeanVariance; patches "inlet outlet wall"; }`
+selects three closed-tube patches. Use `patches wall;` for a single name.
+Duplicates are rejected and unselected patches retain their original fit.
+
+Use a rectangle with `mesh/cellType quadrilateral` and `mesh/uniformTensor true`
+for the uniform axis-touching tube geometry. `mesh/size` controls the
+number of uniform intervals in each direction. Preparation checks actual
+mesh alignment, spacing, patch names and closure types. The geometry is
+pending during `--dry-run`. The patch selection never includes `axis`.
+
+The transient scope requires `AxisParity`, `SSP-RK2` and `Contraction`.
+Use `Rusanov` or `SLAU2` without a slope limiter. `NishikawaR3` with
+`Vertex` is allowed only with `Rusanov`, one selected cylindrical patch
+and Transmissive axial ends. Other fluxes and time methods remain
+unqualified for this combination. Inclines, unequal rings, TRI/hybrid
+meshes and stationary use are outside the exposed scope. The normalized
+weak-Mach wall error still grows with falling Mach on the tested grids.
+Contraction can alter the wall trace. The catalogue and resolved reports
+identify the method as experimental; its formulation and patch set
+belong to exact continuation identity.
+[Integration qualification](EulerBoundaryCompatibleReconstructionIntegration.md)
 
 ## Scalar LU-SGS
 

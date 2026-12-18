@@ -98,52 +98,6 @@ NormalMatrix append_rows(const std::span<const Point2> centers, const Index cell
     return matrix;
 }
 
-struct WeightedCenters
-{
-    Point2 even{}, odd{};
-};
-
-WeightedCenters parity_centers(const Mesh &mesh, const Index cell, const double even_x)
-{
-    const auto offsets{mesh.cell_node_offsets()};
-    const auto ids{mesh.cell_nodes().subspan(offsets[cell], offsets[cell + 1] - offsets[cell])};
-    const auto a{mesh.nodes()[ids.front()]};
-    // Product Gauss-3 under the triangle Duffy map integrates degree four
-    // radial moments exactly, including the linear Jacobian.
-    constexpr long double d{0.387298334620741688517926539978L};
-    constexpr std::array points{.5L - d, .5L, .5L + d}, weights{5.L / 18, 4.L / 9, 5.L / 18};
-    long double m1{}, m2{}, m3{}, m4{}, x2{};
-    for (Index i = 1; i + 1 < ids.size(); ++i)
-    {
-        const auto b{mesh.nodes()[ids[i]]}, c{mesh.nodes()[ids[i + 1]]};
-        const long double bx{static_cast<long double>(b.x) - a.x}, br{static_cast<long double>(b.y) - a.y};
-        const long double cx{static_cast<long double>(c.x) - a.x}, cr{static_cast<long double>(c.y) - a.y};
-        const auto jac{std::abs(bx * cr - br * cx)};
-        for (Index q = 0; q < points.size(); ++q)
-            for (Index k = 0; k < points.size(); ++k)
-            {
-                const auto t{(1 - points[q]) * points[k]};
-                const auto r{a.y + points[q] * br + t * cr};
-                const auto x{points[q] * bx + t * cx};
-                const auto w1{weights[q] * weights[k] * (1 - points[q]) * jac * r};
-                const auto w2{w1 * r};
-                m1 += w1;
-                m2 += w2;
-                m3 += w2 * r;
-                m4 += w2 * r * r;
-                x2 += w2 * x;
-            }
-    }
-    if (!(m1 > 0) || !(m2 > 0))
-        throw std::runtime_error("Invalid parity moment measure in cell " + std::to_string(cell) + ".");
-    const WeightedCenters centers{{even_x, static_cast<double>(m3 / m1)},
-                                  {static_cast<double>(a.x + x2 / m2), static_cast<double>(m4 / m2)}};
-    if (!std::isfinite(centers.odd.x) || !(centers.even.y > 0) || !(centers.odd.y > 0) ||
-        !std::isfinite(centers.even.y) || !std::isfinite(centers.odd.y))
-        throw std::runtime_error("Invalid parity moments in cell " + std::to_string(cell) + ".");
-    return centers;
-}
-
 } // namespace
 
 AxisymmetricEulerReconstruction::AxisymmetricEulerReconstruction(const AxisymmetricGeometry &geometry,
@@ -218,7 +172,7 @@ AxisymmetricEulerReconstruction::AxisymmetricEulerReconstruction(const Axisymmet
         parity_.reserve(mesh.cell_count());
         for (Index cell = 0; cell < mesh.cell_count(); ++cell)
         {
-            const auto [ce, co]{parity_centers(mesh, cell, volume_centers[cell].x)};
+            const auto [ce, co]{axisymmetric_parity_centers(mesh, cell, volume_centers[cell].x)};
             const auto inverse_radius{1 / volume_centers[cell].y};
             if (!std::isfinite(inverse_radius))
                 throw std::runtime_error("Unrepresentable inverse mean radius in cell " + std::to_string(cell) + ".");
@@ -235,6 +189,36 @@ AxisymmetricEulerReconstruction::AxisymmetricEulerReconstruction(const Axisymmet
         for (Index cell = 0; cell < mesh.cell_count(); ++cell)
             if (touches_axis(mesh, cell))
                 axis_cells_.push_back(cell);
+}
+
+EulerParityFit AxisymmetricEulerReconstruction::even_parity_fit(const Index cell) const
+{
+    return parity_fit(cell, false);
+}
+
+EulerParityFit AxisymmetricEulerReconstruction::odd_parity_fit(const Index cell) const
+{
+    return parity_fit(cell, true);
+}
+
+EulerParityFit AxisymmetricEulerReconstruction::parity_fit(const Index cell, const bool odd) const
+{
+    const auto &own{parity_.at(cell)};
+    EulerParityFit fit{odd ? own.odd : own.even, odd ? own.odd_scale : own.even_scale};
+    const auto &offsets{odd ? odd_offsets_ : offsets_};
+    const auto &stencil{odd ? odd_stencil_ : stencil_};
+    for (const auto &entry : std::span{stencil}.subspan(offsets[cell], offsets[cell + 1] - offsets[cell]))
+    {
+        const auto &neighbor{parity_[entry.cell]};
+        const auto other{odd ? neighbor.odd : neighbor.even};
+        const double x{other.x - fit.center.x}, r{(other.y - fit.center.y) / fit.radial_scale};
+        const double length{std::hypot(x, r)};
+        const double nx{x / length}, nr{r / length};
+        fit.xx += nx * nx;
+        fit.xr += nx * nr;
+        fit.rr += nr * nr;
+    }
+    return fit;
 }
 
 void AxisymmetricEulerReconstruction::compute_gradients(const ConservativeField &means,

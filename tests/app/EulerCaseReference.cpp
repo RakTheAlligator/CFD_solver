@@ -181,6 +181,31 @@ void check_application_flux_contexts(const std::filesystem::path &low, const std
     require(!std::ranges::equal(actual_low.state().density(), actual_high.state().density()),
             "The application fixture distinguishes the two configured Mach cutoffs");
 }
+
+void write_wall_seed(const std::filesystem::path &path)
+{
+    const auto built{
+        build_euler_case_mesh({.geometry = RectangleGeometry{1, .5},
+                               .generation_options = {.mesh_size = .12, .cell_type = CellType::Quadrilateral},
+                               .automatic_meshing = {},
+                               .backward_facing_step_meshing = {}},
+                              true)};
+    using BC = EulerBoundaryConditionType;
+    const std::array<NamedEulerBoundary, 4> names{
+        {{"axis", BC::Axis}, {"wall", BC::SlipWall}, {"inlet", BC::SlipWall}, {"outlet", BC::SlipWall}}};
+    const auto bc{resolve_euler_boundaries(built.mesh, names)};
+    const CaloricallyPerfectGas gas{1.4, 287.05};
+    const EulerCheckpointModel model{built.mesh, gas, bc};
+    ConservativeField field{built.mesh.cell_count()};
+    for (Index cell = 0; cell < field.size(); ++cell)
+    {
+        const auto p{built.mesh.cell_centers()[cell]};
+        field.set_state(cell, gas.to_conservative({1.2 + .01 * p.x, 40 * p.x * (1 - p.x),
+                                                   10 * p.y * (1 - 4 * p.y * p.y), 101325 + 350 * p.x}));
+    }
+    const AxisymmetricEulerSolver seed{model.mesh, field, gas, bc};
+    write_euler_checkpoint(path, EulerTransientCheckpointConfiguration{model, {}}, {seed.restart_state()});
+}
 } // namespace
 
 int main(const int argc, char **argv)
@@ -191,6 +216,10 @@ int main(const int argc, char **argv)
                                        "Euler file configuration");
     if (argc != 3)
         return 2;
+    if (std::string_view{argv[1]} == "wall-seed")
+        return cfd::test::finish_tests(
+            cfd::test::run_test("Create the nonuniform wall continuation seed", [&] { write_wall_seed(argv[2]); }),
+            "Euler file configuration");
     const std::span args{argv, static_cast<std::size_t>(argc)};
     const auto built{
         build_euler_case_mesh({.geometry = RectangleGeometry{1, .5},

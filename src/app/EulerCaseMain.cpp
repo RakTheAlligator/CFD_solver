@@ -200,6 +200,21 @@ void metadata(const fs::path &run, const EulerCase &c, const Outcome &result,
                     out << ",\"spatialAssemblies\":" << scalar_history->assemblies
                         << ",\"failedDirections\":" << scalar_history->failed_directions;
         }
+        const auto *transient{std::get_if<TransientCaseOptions>(&c.settings().solver)};
+        if (transient && transient->solver.boundary_reconstruction.type == EulerBoundaryReconstruction::MeanVariance)
+        {
+            out << ",\"boundaryReconstruction\":{\"type\":\"MeanVariance\",\"formulation\":";
+            write_json_string(out, euler_mean_variance_identity);
+            out << ",\"qualification\":\"Experimental\",\"patches\":[";
+            bool first{true};
+            for (const auto &patch : transient->solver.boundary_reconstruction.patches)
+            {
+                if (!std::exchange(first, false))
+                    out << ',';
+                write_json_string(out, patch);
+            }
+            out << "]}";
+        }
         const auto flux{local ? local->flux : std::get<TransientCaseOptions>(c.settings().solver).solver.flux};
         const auto resolved_choice = [&](const std::string_view key) -> const std::string & {
             const auto parameters{c.parameters()};
@@ -647,7 +662,7 @@ int main(const int argc, char **argv)
         const auto config{read_euler_case(args.directory)};
         if (args.action == Action::DryRun)
             return show(args, config, nullptr);
-        const auto built{build_euler_case_mesh(config.settings().mesh)};
+        const auto built{build_euler_case_mesh(config.settings().mesh, config.settings().uniform_tensor)};
         const auto boundaries{resolve_euler_boundaries(built.mesh, config.settings().boundaries)};
         const auto report{mesh_report(built.mesh, boundaries)};
         const EulerCheckpointModel model{built.mesh, config.settings().gas, boundaries};

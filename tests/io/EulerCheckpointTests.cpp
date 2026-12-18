@@ -913,6 +913,20 @@ void test_transient_experimental_resume()
         write_euler_checkpoint(path, config, {continuous.restart_state(), observer.restart_state(), history});
         if (flux.method == Flux::Rusanov)
         {
+            auto unqualified{config};
+            unqualified.solver.limiter.method = ReconstructionLimiter::Venkatakrishnan;
+            const auto rejected{directory.path / "experimental-venkat.chk"};
+            require_throws_with_message<std::invalid_argument>(
+                [&] {
+                    write_euler_checkpoint(rejected, unqualified,
+                                           {continuous.restart_state(), observer.restart_state(), history});
+                },
+                "experimental Venkatakrishnan", "The verification-only limiter must not create v2 checkpoints.");
+            require(!std::filesystem::exists(rejected), "An unsupported limiter published a checkpoint.");
+        }
+
+        if (flux.method == Flux::Rusanov)
+        {
             auto invalid{observer.restart_state()};
             auto previous{invalid.previous.state(0)};
             previous.total_energy_density = 0;

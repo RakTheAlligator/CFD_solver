@@ -824,7 +824,7 @@ int steady_mms(const std::span<char *> args, const EulerCheckpointArguments &che
         throw std::invalid_argument(
             "Usage: cfd_axisymmetric_euler_mms steady annulus|axis N quad|tri|hybrid "
             "constant|linear|parity CFL TOL MAX_ITER WALL_SECONDS exact|perturbed "
-            "[--positivity none|contraction] [--limiter none|nishikawa-r3] "
+            "[--positivity none|contraction] [--limiter none|nishikawa-r3|venkatakrishnan] "
             "[--residual-smoothing none|implicit-jacobi --irs-coefficient EPS --irs-sweeps 2|4] "
             "[--restart FILE | --initialize-from FILE] [--checkpoint NEW_FILE] [--stop-after N] [--timings on|off] "
             "[--steady-method forward-euler|scalar-lusgs|block-lusgs] "
@@ -1131,14 +1131,15 @@ int main(const int argc, char **argv)
         const auto &limiter{controls.limiter};
         if (args.size() < 2 || args.size() > 7 ||
             (std::string_view{args[1]} != "axis" && std::string_view{args[1]} != "annulus"))
-            throw std::invalid_argument("Usage: cfd_axisymmetric_euler_mms annulus|axis [max_N "
-                                        "[quad|tri|hybrid|tri-reversed|hybrid-reversed [min_N [4|8 "
-                                        "[frozen|spatial|exact-boundary|ssprk2|ssprk2-axis|corner-history|"
-                                        "corner-parity|corner-corrected|corner-wide|corner-linear|corner-point|"
-                                        "corner-fixed|limiter-frozen]]]]] [--limiter none|nishikawa-r3] "
-                                        "[--limiter-bounds face|wls|vertex] [--positivity none|contraction] "
-                                        "[--flux rusanov|hllc|ausm-plus-up] [--hllc-fallback reject|rusanov] "
-                                        "[--ausm-reference-mach M] [--ausm-kp Kp] [--ausm-ku Ku]");
+            throw std::invalid_argument(
+                "Usage: cfd_axisymmetric_euler_mms annulus|axis [max_N "
+                "[quad|tri|hybrid|tri-reversed|hybrid-reversed [min_N [4|8 "
+                "[frozen|spatial|exact-boundary|ssprk2|ssprk2-axis|corner-history|"
+                "corner-parity|corner-corrected|corner-wide|corner-linear|corner-point|"
+                "corner-fixed|limiter-frozen]]]]] [--limiter none|nishikawa-r3|venkatakrishnan] "
+                "[--limiter-bounds face|wls|vertex] [--positivity none|contraction] "
+                "[--flux rusanov|hllc|ausm-plus-up] [--hllc-fallback reject|rusanov] "
+                "[--ausm-reference-mach M] [--ausm-kp Kp] [--ausm-ku Ku]");
         const bool axis{std::string_view{args[1]} == "axis"};
         const Index maximum{args.size() >= 3 ? parse_level(args[2]) : levels.back()};
         const std::string_view topology_name{args.size() >= 4 ? args[3] : "quad"};
@@ -1183,9 +1184,9 @@ int main(const int argc, char **argv)
         std::cout << std::scientific << std::setprecision(mode == "standard" ? 10 : 17);
         std::cout << "domain," << args[1] << "\ntopology," << topology_name << '\n';
         if (limiter.method != ReconstructionLimiter::None)
-            std::cout << "limiter,nishikawa-r3," << limiter.regularization << ',' << limiter.reference_length << ','
-                      << limiter.reference_density << ',' << limiter.reference_speed << ','
-                      << euler_limiter_bounds_name(limiter.bounds) << '\n';
+            std::cout << "limiter," << euler_limiter_name(limiter.method) << ',' << limiter.regularization << ','
+                      << limiter.reference_length << ',' << limiter.reference_density << ',' << limiter.reference_speed
+                      << ',' << euler_limiter_bounds_name(limiter.bounds) << '\n';
         if (controls.positivity != EulerPositivity::None)
             std::cout << "positivity,contraction\n";
         if (controls.flux.method == EulerNumericalFlux::Hllc)

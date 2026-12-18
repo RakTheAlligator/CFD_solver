@@ -156,6 +156,11 @@ add_library(
     STATIC
     src/compressible/state/ConservativeField.cpp
     src/compressible/state/CaloricallyPerfectGas.cpp
+    src/compressible/transport/ConstantMolecularTransport.cpp
+    src/compressible/viscous/AxisymmetricViscousAssembly.cpp
+    src/compressible/viscous/AxisymmetricViscousWalls.cpp
+    src/compressible/viscous/AxisymmetricPhysicalGradients.cpp
+    src/compressible/viscous/AxisymmetricViscousConstitutiveLaws.cpp
     src/compressible/fluxes/EulerFlux.cpp
     src/compressible/pseudo_time/EulerLuSgs.cpp
     src/compressible/pseudo_time/EulerScalarLuSgs.cpp
@@ -165,10 +170,12 @@ add_library(
     src/compressible/fluxes/EulerAusmPlusUpFlux.cpp
     src/compressible/reconstruction/AxisymmetricEulerQuadrature.cpp
     src/compressible/reconstruction/AxisymmetricEulerReconstruction.cpp
+    src/compressible/reconstruction/AxisymmetricEulerWallReconstruction.cpp
     src/compressible/limiters/AxisymmetricEulerLimiter.cpp
     src/compressible/positivity/AxisymmetricEulerPositivity.cpp
     src/compressible/spatial/AxisymmetricEulerSpatialOperator.cpp
     src/compressible/solvers/AxisymmetricEulerSolver.cpp
+    src/compressible/solvers/NavierStokesTime.cpp
     src/compressible/solvers/AxisymmetricEulerSteadySolver.cpp
     src/compressible/residual_smoothing/EulerImplicitResidualSmoothing.cpp
     src/compressible/monitoring/EulerLocalSteadyMonitor.cpp
@@ -318,6 +325,47 @@ if(BUILD_VERIFICATION)
 
     cfd_add_verification(cfd_euler_low_mach_wall_dynamics verification/compressible/EulerLowMachWallDynamics.cpp)
     target_link_libraries(cfd_euler_low_mach_wall_dynamics PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_axial_wall_reconstruction verification/compressible/EulerAxialWallReconstruction.cpp)
+    target_link_libraries(cfd_euler_axial_wall_reconstruction PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_geometric_wall_reconstruction verification/compressible/EulerGeometricWallReconstruction.cpp)
+    target_link_libraries(cfd_euler_geometric_wall_reconstruction PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_geometric_wall_dynamics verification/compressible/EulerGeometricWallDynamics.cpp)
+    target_link_libraries(cfd_euler_geometric_wall_dynamics PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_boundary_aware verification/compressible/EulerBoundaryAwareVerification.cpp)
+    target_link_libraries(cfd_euler_boundary_aware PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_boundary_aware_evolution verification/compressible/EulerBoundaryAwareEvolution.cpp)
+    target_link_libraries(cfd_euler_boundary_aware_evolution PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_boundary_corner_qualification verification/compressible/EulerBoundaryCornerQualification.cpp)
+    target_link_libraries(cfd_euler_boundary_corner_qualification PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_boundary_wall_impact verification/compressible/EulerBoundaryWallImpact.cpp)
+    target_link_libraries(cfd_euler_boundary_wall_impact PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_venkatakrishnan verification/compressible/EulerVenkatakrishnanVerification.cpp)
+    target_link_libraries(cfd_euler_venkatakrishnan PRIVATE cfd_compressible)
+    cfd_add_verification(cfd_viscous_assembly_study verification/compressible/ViscousAssemblyStudy.cpp)
+    target_link_libraries(cfd_viscous_assembly_study PRIVATE cfd_compressible)
+    cfd_add_verification(cfd_navier_stokes_explicit_study verification/compressible/NavierStokesExplicitStudy.cpp)
+    target_link_libraries(cfd_navier_stokes_explicit_study PRIVATE cfd_compressible)
+    cfd_add_verification(cfd_viscous_wall_study verification/compressible/ViscousWallStudy.cpp)
+    target_link_libraries(cfd_viscous_wall_study PRIVATE cfd_compressible)
+    cfd_add_verification(cfd_physical_gradient_study verification/compressible/PhysicalGradientStudy.cpp)
+    target_link_libraries(cfd_physical_gradient_study PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_wall_integration verification/compressible/EulerWallIntegration.cpp)
+    target_link_libraries(cfd_euler_wall_integration PRIVATE cfd_compressible)
+
+    cfd_add_verification(cfd_euler_wall_inventory verification/compressible/EulerWallInventory.cpp)
+    target_link_libraries(cfd_euler_wall_inventory PRIVATE cfd_euler_lusgs_experiment)
+
+    cfd_add_verification(cfd_euler_axial_wall_steady verification/compressible/EulerAxialWallSteady.cpp)
+    target_link_libraries(cfd_euler_axial_wall_steady PRIVATE cfd_euler_lusgs_experiment)
 
     cfd_add_verification(cfd_axisymmetric_euler_radial_flux verification/compressible/AxisymmetricEulerRadialFlux.cpp)
     target_link_libraries(cfd_axisymmetric_euler_radial_flux PRIVATE cfd_compressible)
@@ -485,7 +533,7 @@ if(BUILD_TESTING)
     add_executable(cfd_euler_case_reference tests/app/EulerCaseReference.cpp)
     target_link_libraries(cfd_euler_case_reference PRIVATE cfd_euler_configuration)
     cfd_enable_warnings(cfd_euler_case_reference)
-    foreach(suite IN ITEMS core hlle slau2 ausm_plus_up)
+    foreach(suite IN ITEMS core hlle slau2 ausm_plus_up wall_reconstruction)
         add_test(NAME euler_case_workflow_${suite} COMMAND "${Python3_EXECUTABLE}" -B
             "${PROJECT_SOURCE_DIR}/tests/app/EulerCaseWorkflowTests.py"
             $<TARGET_FILE:cfd_euler_case> $<TARGET_FILE:cfd_euler_case_reference> "${PROJECT_SOURCE_DIR}" "${suite}")
@@ -537,6 +585,42 @@ if(BUILD_TESTING)
     target_link_libraries(cfd_compressible_thermodynamics_tests PRIVATE cfd_compressible)
 
     cfd_add_test(
+        cfd_constant_molecular_transport_tests
+        constant_molecular_transport
+        tests/compressible/ConstantMolecularTransportTests.cpp
+    )
+    target_link_libraries(cfd_constant_molecular_transport_tests PRIVATE cfd_compressible)
+
+    cfd_add_test(cfd_axisymmetric_physical_gradient_tests axisymmetric_physical_gradients
+        tests/compressible/AxisymmetricPhysicalGradientTests.cpp)
+    target_link_libraries(cfd_axisymmetric_physical_gradient_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_physical_gradient_tests PRIVATE "${PROJECT_SOURCE_DIR}/verification")
+
+    cfd_add_test(cfd_axisymmetric_viscous_assembly_tests axisymmetric_viscous_assembly
+        tests/compressible/AxisymmetricViscousAssemblyTests.cpp)
+    target_link_libraries(cfd_axisymmetric_viscous_assembly_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_viscous_assembly_tests PRIVATE "${PROJECT_SOURCE_DIR}/verification")
+
+    cfd_add_test(cfd_navier_stokes_open_boundary_tests navier_stokes_open_boundaries
+        tests/compressible/NavierStokesOpenBoundaryTests.cpp)
+    target_link_libraries(cfd_navier_stokes_open_boundary_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_navier_stokes_open_boundary_tests PRIVATE "${PROJECT_SOURCE_DIR}/verification")
+
+    cfd_add_test(cfd_axisymmetric_navier_stokes_time_tests axisymmetric_navier_stokes_time
+        tests/compressible/AxisymmetricNavierStokesTimeTests.cpp)
+    target_link_libraries(cfd_axisymmetric_navier_stokes_time_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_navier_stokes_time_tests PRIVATE "${PROJECT_SOURCE_DIR}/verification")
+
+    cfd_add_test(cfd_axisymmetric_viscous_wall_tests axisymmetric_viscous_walls
+        tests/compressible/AxisymmetricViscousWallTests.cpp)
+    target_link_libraries(cfd_axisymmetric_viscous_wall_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_axisymmetric_viscous_wall_tests PRIVATE "${PROJECT_SOURCE_DIR}/verification")
+
+    cfd_add_test(cfd_axisymmetric_viscous_constitutive_tests axisymmetric_viscous_constitutive
+        tests/compressible/AxisymmetricViscousConstitutiveTests.cpp)
+    target_link_libraries(cfd_axisymmetric_viscous_constitutive_tests PRIVATE cfd_compressible)
+
+    cfd_add_test(
         cfd_euler_flux_tests
         euler_flux
         tests/compressible/EulerFluxTests.cpp
@@ -559,6 +643,19 @@ if(BUILD_TESTING)
         set_tests_properties(euler_low_mach_boundary_budget PROPERTIES LABELS "verification")
         add_test(NAME euler_low_mach_wall_contract COMMAND cfd_euler_low_mach_wall_dynamics local)
         set_tests_properties(euler_low_mach_wall_contract PROPERTIES LABELS "verification")
+        add_test(NAME euler_axial_wall_reconstruction COMMAND cfd_euler_axial_wall_reconstruction local)
+        set_tests_properties(euler_axial_wall_reconstruction PROPERTIES LABELS "verification" TIMEOUT 10)
+        add_test(NAME euler_axial_wall_invariance COMMAND cfd_euler_axial_wall_reconstruction qualify-local)
+        set_tests_properties(euler_axial_wall_invariance PROPERTIES LABELS "verification" TIMEOUT 10)
+        add_test(NAME euler_geometric_wall_reconstruction COMMAND cfd_euler_geometric_wall_reconstruction)
+        add_test(NAME euler_boundary_aware COMMAND cfd_euler_boundary_aware)
+        set_tests_properties(euler_boundary_aware PROPERTIES LABELS "verification" TIMEOUT 10)
+        add_test(NAME euler_boundary_corner_qualification COMMAND cfd_euler_boundary_corner_qualification local)
+        set_tests_properties(euler_boundary_corner_qualification PROPERTIES LABELS "verification" TIMEOUT 10)
+        add_test(NAME euler_venkatakrishnan COMMAND cfd_euler_venkatakrishnan)
+        set_tests_properties(euler_venkatakrishnan PROPERTIES LABELS "verification" TIMEOUT 10)
+        add_test(NAME euler_wall_inventory COMMAND cfd_euler_wall_inventory)
+        set_tests_properties(euler_geometric_wall_reconstruction euler_wall_inventory PROPERTIES LABELS "verification" TIMEOUT 10)
     endif()
 
     cfd_add_test(cfd_euler_slip_wall_flux_tests euler_slip_wall_flux tests/compressible/EulerSlipWallFluxTests.cpp)

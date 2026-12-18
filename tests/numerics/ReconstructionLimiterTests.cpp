@@ -68,6 +68,31 @@ void scales_and_contract()
     require_throws<std::invalid_argument>([] { (void)nishikawa_r3(-1, 1); }, "Impossible negative allowance");
     require_throws<std::invalid_argument>([] { (void)nishikawa_r3(0, 0, -1); }, "Negative regularization");
 }
+
+void venkatakrishnan_contract()
+{
+    using cfd::capped_venkatakrishnan;
+    using cfd::venkatakrishnan;
+    require(venkatakrishnan(0, 0) == 1 && venkatakrishnan(0, -1) == 0 && venkatakrishnan(2, 1) == 1,
+            "Zero-field and transition values");
+    require_near(venkatakrishnan(1, -1), 3. / 4, tolerance, "Y=1 curve, with signed increment");
+    require_near(venkatakrishnan(1, 1, 1), 4. / 5, tolerance, "Unit regularization");
+    require_near(venkatakrishnan(3, 1), 15. / 14, tolerance, "Raw curve amplifies");
+    require(capped_venkatakrishnan(3, 1) == 1, "The slope contraction explicitly caps amplification");
+    require_near(venkatakrishnan(0, 1, 1), 1. / 3, tolerance, "Epsilon relaxes a zero allowance");
+    for (const auto scale :
+         {std::numeric_limits<long double>::denorm_min(), 1.L, std::numeric_limits<long double>::max()})
+        require_near(capped_venkatakrishnan(scale, -scale, scale), 4. / 5, tolerance,
+                     "Uniform rescaling must preserve the coefficient");
+    const auto near{std::nextafter(2.0L, 0.0L)};
+    require(capped_venkatakrishnan(near, 1) <= 1 && capped_venkatakrishnan(2 + 1e-8L, 1) == 1,
+            "No amplification across the one-sided transition");
+    const auto infinity{std::numeric_limits<long double>::infinity()};
+    require_throws<std::invalid_argument>([&] { (void)capped_venkatakrishnan(1, 0, infinity); }, "Nonfinite epsilon");
+    require_throws<std::invalid_argument>([&] { (void)venkatakrishnan(1, infinity); }, "Nonfinite increment");
+    require_throws<std::invalid_argument>([] { (void)venkatakrishnan(-1, 0); }, "Negative allowance");
+    require_throws<std::invalid_argument>([] { (void)capped_venkatakrishnan(0, 0, -1); }, "Negative epsilon");
+}
 } // namespace
 
 int main()
@@ -77,5 +102,6 @@ int main()
     const auto values{run_test("Published R3 values", published_values)};
     const auto properties{run_test("Analytical R3 properties", analytic_properties)};
     const auto contract{run_test("R3 scales and error contract", scales_and_contract)};
-    return finish_tests(values + properties + contract, "Reconstruction limiter");
+    const auto venkat{run_test("Venkatakrishnan analytic values and scale contract", venkatakrishnan_contract)};
+    return finish_tests(values + properties + contract + venkat, "Reconstruction limiter");
 }

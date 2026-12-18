@@ -172,6 +172,18 @@ diagnostics are checked using the same restart constructors as in-memory
 snapshots; consequently exact I/O includes solver construction/validation
 work. Snapshots and file buffers are allocated on explicit I/O calls.
 
+For transient `MeanVariance`, a v2 file appends `WallMeanVariance-1`
+and the canonical set of selected wall patch names to the length-delimited
+numerical block. The formulation and patch selection must match on
+`Restart`. Different input ordering of the same distinct names is
+allowed. The default `None` emits exactly the historical v2 bytes for
+unchanged numerical inputs. Older readers reject the extended numerical
+identity for exact restart and can read the physical field through
+`InitializeFrom` when the mesh, equation of state and boundary conditions
+match. The physical block and accepted-state payload retain their formats.
+The v1 API still requires the historical discretization.
+[Wall reconstruction integration](EulerBoundaryCompatibleReconstructionIntegration.md)
+
 An IRS `LOCAL_STEADY` v2 file appends the tag `IRS-Jacobi-1`, coefficient
 and sweep count to its length-delimited numerical block. The physical
 block and state payload retain their layouts. Older software rejects

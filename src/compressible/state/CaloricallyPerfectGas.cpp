@@ -1,5 +1,6 @@
 #include "cfd/compressible/state/CaloricallyPerfectGas.hpp"
 
+#include "../detail/PositiveProductRatio.hpp"
 #include "detail/EulerInternalEnergy.hpp"
 
 #include <cmath>
@@ -41,6 +42,29 @@ CaloricallyPerfectGas::CaloricallyPerfectGas(const double gamma, const double ga
 {
     if (!std::isfinite(gamma) || !(gamma > 1.0) || !std::isfinite(gas_constant) || !(gas_constant > 0.0))
         throw std::invalid_argument("Perfect gas requires finite gamma > 1 and gas constant R > 0.");
+}
+
+SpecificHeatCapacities CaloricallyPerfectGas::specific_heat_capacities() const
+{
+    const long double gas_constant{gas_constant_}, gamma{gamma_};
+    const long double cv{gas_constant / (gamma - 1.0L)};
+    const SpecificHeatCapacities result{checked_value(cv, "specific heat at constant volume"),
+                                        checked_value(cv + gas_constant, "specific heat at constant pressure")};
+    require_positive(result.at_constant_volume, "specific heat at constant volume");
+    return result;
+}
+
+SpecificEnthalpies CaloricallyPerfectGas::specific_enthalpies(const PrimitiveState &state) const
+{
+    require_positive(state.density, "density");
+    require_positive(state.pressure, "pressure");
+    require_finite_velocities(state);
+    const long double gamma{gamma_}, ux{state.velocity_x}, ur{state.velocity_r};
+    const long double h{detail::positive_product_ratio(gamma, state.pressure, gamma - 1.0L, state.density)};
+    const auto static_enthalpy{checked_value(h, "static enthalpy")};
+    require_positive(static_enthalpy, "static enthalpy");
+    const long double kinetic{(0.5L * ux) * ux + (0.5L * ur) * ur};
+    return {static_enthalpy, checked_value(h + kinetic, "total enthalpy")};
 }
 
 ThermodynamicProperties CaloricallyPerfectGas::properties(const PrimitiveState &state) const
