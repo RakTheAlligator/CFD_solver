@@ -43,6 +43,11 @@ class AxisymmetricEulerQuadrature
         return face_points_.size();
     }
 
+    [[nodiscard]] Index points_per_face() const noexcept
+    {
+        return points_per_face_;
+    }
+
     /// Full-revolution measure 2*pi*r ds; empty for an axis face.
     /// @pre face is a valid Mesh face ID.
     [[nodiscard]] std::span<const WeightedEulerPoint> face_points(Index face) const noexcept;

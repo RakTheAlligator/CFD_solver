@@ -96,7 +96,7 @@ void validate_boundary_geometry(const Mesh &mesh, const EulerBoundaryConditions 
 
 EulerNumericalFluxResult boundary_flux(const ConservativeState &inside, const Vector2 normal,
                                        const EulerBoundaryCondition &condition, const CaloricallyPerfectGas &gas,
-                                       const double group_area)
+                                       const double group_area, EulerOpenTrace *trace = nullptr)
 {
     switch (condition.type())
     {
@@ -110,6 +110,8 @@ EulerNumericalFluxResult boundary_flux(const ConservativeState &inside, const Ve
         break; // Axis faces must have been skipped before requesting any flux.
     case EulerBoundaryConditionType::Farfield: {
         const auto farfield{compute_euler_farfield_boundary_flux(inside, normal, condition, gas)};
+        if (trace)
+            *trace = {farfield.boundary_state, farfield.normal_mach, true};
         return {farfield.flux, farfield.maximum_wave_speed};
     }
     case EulerBoundaryConditionType::TotalConditionsInlet:
@@ -118,6 +120,8 @@ EulerNumericalFluxResult boundary_flux(const ConservativeState &inside, const Ve
     case EulerBoundaryConditionType::PressureOutlet:
     case EulerBoundaryConditionType::SupersonicOutlet: {
         const auto open{compute_euler_characteristic_boundary_flux(inside, normal, condition, gas, group_area)};
+        if (trace)
+            *trace = {open.boundary_state, open.normal_mach, true};
         return {open.flux, open.maximum_wave_speed};
     }
     }
@@ -126,10 +130,10 @@ EulerNumericalFluxResult boundary_flux(const ConservativeState &inside, const Ve
 
 EulerNumericalFluxResult timed_boundary_flux(const ConservativeState &inside, const Vector2 normal,
                                              const EulerBoundaryCondition &condition, const CaloricallyPerfectGas &gas,
-                                             const double group_area, double *seconds)
+                                             const double group_area, double *seconds, EulerOpenTrace *trace = nullptr)
 {
     const auto start{seconds != nullptr ? Clock::now() : Clock::time_point{}};
-    const auto flux{boundary_flux(inside, normal, condition, gas, group_area)};
+    const auto flux{boundary_flux(inside, normal, condition, gas, group_area, trace)};
     if (seconds != nullptr)
         *seconds += std::chrono::duration<double>(Clock::now() - start).count();
     return flux;
@@ -306,6 +310,13 @@ AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(
 AxisymmetricEulerSpatialOperator::AxisymmetricEulerSpatialOperator(AxisymmetricEulerSpatialOperator &&) noexcept =
     default;
 
+void AxisymmetricEulerSpatialOperator::prepare_open_traces(EulerSpatialAssembly &output) const
+{
+    if (linear_ && linear_->quadrature.points_per_face() != 2)
+        throw std::invalid_argument("Open viscous traces require constant states or the two-point Euler face rule.");
+    output.open_traces_.resize(mesh().face_count());
+}
+
 Index AxisymmetricEulerSpatialOperator::interior_flux_point_count() const
 {
     const auto &mesh{mesh_.get()};
@@ -442,6 +453,14 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
         throw std::invalid_argument("Euler assembly output must not alias its input field.");
     if (!additional_cell_sources.empty() && additional_cell_sources.size() != field.size())
         throw std::invalid_argument("Euler additional sources must match Mesh cells.");
+    if (!output.open_traces_.empty())
+    {
+        if (output.open_traces_.size() != mesh.face_count())
+            throw std::invalid_argument("Open trace storage must match the Euler mesh.");
+        if constexpr (Linear)
+            if (linear_->quadrature.points_per_face() != 2)
+                throw std::invalid_argument("Open trace storage requires the two-point Euler face rule.");
+    }
     output.positivity_ = {};
     output.hllc_fallback_ = {};
     output.hllc_fallback_points_.clear();
@@ -512,12 +531,19 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
         const auto area_2d{mesh.face_area_vectors()[face]};
         const double length{mesh.face_lengths()[face]};
         const Vector2 normal{area_2d.x / length, area_2d.y / length};
-        const auto numerical = [&](const ConservativeState &left, const auto &right) {
+        const auto numerical = [&](const ConservativeState &left, const auto &right, const Index q) {
             if (adjacency.is_boundary())
             {
                 const auto group{mesh.face_boundary_ids()[face]};
-                return timed_boundary_flux(left, normal, boundary_conditions_.condition(group), gas_,
-                                           boundary_group_areas_[group], boundary_seconds);
+                auto *open{output.open_traces_.empty() ? nullptr : &output.open_traces_[face].at(q)};
+                if (open)
+                    *open = {};
+                const auto flux{timed_boundary_flux(left, normal, boundary_conditions_.condition(group), gas_,
+                                                    boundary_group_areas_[group], boundary_seconds, open)};
+                if constexpr (!Linear)
+                    if (open)
+                        output.open_traces_[face][1] = *open;
+                return flux;
             }
             if (interior_seconds == nullptr)
                 return interior_flux_(left, right(), normal, gas_);
@@ -548,8 +574,9 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
                 const auto [point, weight]{points[q]};
                 const auto point_flux{with_point_context(
                     [&] {
-                        return numerical(linear_->evaluate(field, adjacency.owner, point),
-                                         [&] { return linear_->evaluate(field, adjacency.neighbor, point); });
+                        return numerical(
+                            linear_->evaluate(field, adjacency.owner, point),
+                            [&] { return linear_->evaluate(field, adjacency.neighbor, point); }, q);
                     },
                     [&] {
                         auto context{"Euler reconstructed flux on face " + std::to_string(face) + ", point " +
@@ -565,7 +592,8 @@ void AxisymmetricEulerSpatialOperator::assemble_impl(
         {
             try
             {
-                add_point(numerical(field.state(adjacency.owner), [&] { return field.state(adjacency.neighbor); }),
+                add_point(numerical(
+                              field.state(adjacency.owner), [&] { return field.state(adjacency.neighbor); }, 0),
                           area, 0);
             }
             catch (const EulerHllcModelError &error)

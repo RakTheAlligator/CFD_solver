@@ -601,6 +601,11 @@ if(BUILD_TESTING)
     target_link_libraries(cfd_axisymmetric_viscous_assembly_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_axisymmetric_viscous_assembly_tests PRIVATE "${PROJECT_SOURCE_DIR}/verification")
 
+    cfd_add_test(cfd_navier_stokes_open_boundary_tests navier_stokes_open_boundaries
+        tests/compressible/NavierStokesOpenBoundaryTests.cpp)
+    target_link_libraries(cfd_navier_stokes_open_boundary_tests PRIVATE cfd_compressible)
+    target_include_directories(cfd_navier_stokes_open_boundary_tests PRIVATE "${PROJECT_SOURCE_DIR}/verification")
+
     cfd_add_test(cfd_axisymmetric_navier_stokes_time_tests axisymmetric_navier_stokes_time
         tests/compressible/AxisymmetricNavierStokesTimeTests.cpp)
     target_link_libraries(cfd_axisymmetric_navier_stokes_time_tests PRIVATE cfd_compressible)

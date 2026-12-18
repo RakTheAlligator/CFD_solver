@@ -25,7 +25,8 @@ std::vector<double> conductance(const AxisymmetricGeometry &geo, const bool mome
     const auto centers{moments.volume_centers()};
     const auto volumes{geo.cell_volumes()};
     std::vector<long double> sums(mesh.cell_count());
-    const long double wall_factor{wall_rule == WallNormalGradient::PolynomialMoments ? 4.0L : 1.0L};
+    const bool projected{wall_rule == WallNormalGradient::ProjectedOwner};
+    const long double wall_factor{wall_rule == WallNormalGradient::PolynomialMoments ? 4.0L : projected ? 2.0L : 1.0L};
     for (Index f = 0; f < mesh.face_count(); ++f)
     {
         const auto area_vector{geo.face_area_vectors()[f]};
@@ -40,7 +41,11 @@ std::vector<double> conductance(const AxisymmetricGeometry &geo, const bool mome
                             area};
         if (!(distance > 0) || !std::isfinite(distance))
             throw std::invalid_argument("Explicit viscous advance requires positive projected cell/face spacing.");
-        const long double gamma{area / distance};
+        const long double obliquity{projected ? std::max(1.0L, std::hypot(static_cast<long double>(q.x) - p.x,
+                                                                          static_cast<long double>(q.y) - p.y) /
+                                                                   distance)
+                                              : 1.0L};
+        const long double gamma{obliquity * area / distance};
         sums[a.owner] += (a.is_boundary() ? wall_factor : 1) * gamma;
         if (!a.is_boundary())
             sums[a.neighbor] += gamma;
@@ -95,7 +100,8 @@ void NavierStokesTime::add(const AxisymmetricEulerSpatialOperator &euler, const 
 {
     auto start{collect_timings_ ? Clock::now() : Clock::time_point{}};
     ViscousAssemblyTimings split{};
-    viscous_.assemble_conservative(field, euler.gas(), {}, collect_timings_ ? &split : nullptr);
+    viscous_.assemble_conservative(field, euler.gas(), {{}, {}, assembly.open_traces()},
+                                   collect_timings_ ? &split : nullptr);
     ++timings_.viscous_assemblies;
     const auto &viscous{viscous_.residual()};
     const auto hoops{viscous_.hoop_sources()};
@@ -138,7 +144,7 @@ void NavierStokesTime::add(const AxisymmetricEulerSpatialOperator &euler, const 
     if (!std::isfinite(combined) || !(combined > 0))
         throw std::runtime_error("Navier-Stokes combined step scale is not representable.");
     const auto diffusive_dt{diffusive > 0 ? cfl_ / diffusive : std::numeric_limits<long double>::infinity()};
-    // Measured margin for the closed Rusanov/NS-5 operator, not a stability theorem.
+    // Empirical step estimate. The local conductance does not bound the full WLS stencil.
     constexpr long double combined_margin{0.85L};
     slot.limit = {finite_value(combined_margin * cfl_ / combined), finite_value(cfl_ / convective),
                   diffusive_dt > std::numeric_limits<double>::max() ? std::numeric_limits<double>::infinity()
@@ -180,6 +186,11 @@ AxisymmetricNavierStokesSolver::AxisymmetricNavierStokesSolver(
         solver_.spatial_, transport, walls, solver_.options_.cfl, solver_.options_.collect_timings, std::move(source));
     if (!solver_.alternate_assembly_)
         solver_.alternate_assembly_.emplace(initial.size());
+    if (solver_.navier_stokes_->has_open_boundaries())
+    {
+        solver_.spatial_.prepare_open_traces();
+        solver_.spatial_.prepare_open_traces(*solver_.alternate_assembly_);
+    }
 }
 
 NavierStokesStepLimit AxisymmetricNavierStokesSolver::evaluate_step_limit()
@@ -207,6 +218,10 @@ NavierStokesTimings AxisymmetricNavierStokesSolver::transport_timings() const no
 
 std::size_t AxisymmetricNavierStokesSolver::transport_workspace_bytes() const noexcept
 {
-    return solver_.navier_stokes_ ? solver_.navier_stokes_->workspace_bytes() : 0;
+    if (!solver_.navier_stokes_)
+        return 0;
+    const auto &alternate{solver_.alternate_assembly_};
+    return solver_.navier_stokes_->workspace_bytes() + solver_.spatial_.assembly().open_trace_storage_bytes() +
+           (alternate ? alternate->open_trace_storage_bytes() : 0);
 }
 } // namespace cfd

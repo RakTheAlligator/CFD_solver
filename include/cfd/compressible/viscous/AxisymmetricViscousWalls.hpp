@@ -3,6 +3,7 @@
 #include "cfd/compressible/viscous/AxisymmetricPhysicalGradients.hpp"
 
 #include <array>
+#include <optional>
 #include <span>
 #include <variant>
 #include <vector>
@@ -36,12 +37,32 @@ struct NoSlipWall
     std::variant<AdiabaticWall, IsothermalWall> thermal;
 };
 
-using ViscousWallPatch = std::variant<ViscousAxis, NoSlipWall>;
+enum class ViscousOpenBoundary : std::uint8_t
+{
+    Inlet,
+    Outlet,
+    Farfield
+};
+
+using ViscousWallPatch = std::variant<ViscousAxis, NoSlipWall, ViscousOpenBoundary>;
+
+struct PhysicalOpenTrace
+{
+    PhysicalPrimitives value;
+    double normal_mach{}; ///< Normal Mach of the actual Euler trace, outward convention.
+};
+
+struct PhysicalBoundarySample
+{
+    PhysicalGradientSample state;
+    bool insulated{};
+};
 
 enum class WallNormalGradient : std::uint8_t
 {
-    OneCell,          ///< Linear Dirichlet formula from a volume mean.
-    PolynomialMoments ///< Three normal layers and three tangential strips.
+    OneCell,           ///< Linear Dirichlet formula from a volume mean.
+    PolynomialMoments, ///< Three normal layers and three tangential strips.
+    ProjectedOwner     ///< Correct the existing owner polynomial along the physical normal.
 };
 
 struct ViscousWallConfiguration
@@ -50,7 +71,7 @@ struct ViscousWallConfiguration
     WallNormalGradient normal_gradient{WallNormalGradient::PolynomialMoments};
 };
 
-/// Prepared stationary wall gradients for complete axis-aligned tensor QUAD grids.
+/// Prepared stationary wall and open gradients on a fixed meridional mesh.
 /// The mesh must stay alive and unchanged. Boundary data and stencils are owned.
 class AxisymmetricViscousWalls
 {
@@ -60,8 +81,15 @@ class AxisymmetricViscousWalls
                              ViscousWallConfiguration configuration);
 
     [[nodiscard]] static PhysicalGradientBasis validate(const Mesh &mesh, ViscousWallConfiguration configuration);
-    void require_impermeable(const EulerBoundaryConditions &convective) const;
+    void require_compatible(const EulerBoundaryConditions &convective) const;
     [[nodiscard]] bool is_wall(Index face) const noexcept;
+    [[nodiscard]] bool is_open(Index face) const noexcept;
+
+    [[nodiscard]] bool has_open() const noexcept
+    {
+        return has_open_;
+    }
+
     [[nodiscard]] std::size_t storage_bytes() const noexcept;
 
     /// A solid-face sample in the prepared quadrature order. The owner sample
@@ -69,6 +97,13 @@ class AxisymmetricViscousWalls
     /// in cell order for this mesh. Stokes hoop strain is zero at a fixed wall.
     [[nodiscard]] PhysicalGradientSample sample(Index face, Index point, std::span<const PhysicalPrimitives> means,
                                                 PhysicalGradientSample owner) const;
+
+    /// Incoming open traces use a normal Dirichlet correction; outgoing traces
+    /// retain tangential gradients and set the three normal derivatives to zero.
+    [[nodiscard]] PhysicalBoundarySample boundary_sample(Index face, Index point, double radius,
+                                                         std::span<const PhysicalPrimitives> means,
+                                                         PhysicalGradientSample owner,
+                                                         const PhysicalOpenTrace *open = nullptr) const;
 
   private:
     struct Weights
@@ -83,12 +118,15 @@ class AxisymmetricViscousWalls
         Vector2 normal;
         std::variant<AdiabaticWall, IsothermalWall> thermal;
         Index count{};
+        double inverse_distance{};
+        std::optional<ViscousOpenBoundary> open;
     };
 
     BorrowedMesh mesh_;
     std::vector<Index> face_to_wall_;
     std::vector<Wall> walls_;
-    std::vector<bool> axes_;
+    std::vector<ViscousWallPatch> patches_;
+    bool has_open_{};
 };
 
 } // namespace cfd

@@ -19,6 +19,14 @@ class EulerBoundaryCompatibilityError : public std::runtime_error
     using std::runtime_error::runtime_error;
 };
 
+/// Optional sample from a successful open-boundary convective evaluation.
+struct EulerOpenTrace
+{
+    ConservativeState conservative;
+    double normal_mach{};
+    bool available{};
+};
+
 enum class EulerBoundaryConditionType : std::uint8_t
 {
     Axis,                 ///< Zero integrated flux; both face endpoints must lie on r=0.

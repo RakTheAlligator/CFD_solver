@@ -107,6 +107,16 @@ class EulerSpatialAssembly
         return hllc_fallback_points_;
     }
 
+    [[nodiscard]] std::span<const std::array<EulerOpenTrace, 2>> open_traces() const noexcept
+    {
+        return open_traces_;
+    }
+
+    [[nodiscard]] std::size_t open_trace_storage_bytes() const noexcept
+    {
+        return open_traces_.capacity() * sizeof(open_traces_.front());
+    }
+
     [[nodiscard]] Index fallback_workspace_bytes() const noexcept
     {
         return hllc_fallback_points_.capacity() * sizeof(EulerHllcFallbackPoint);
@@ -122,6 +132,7 @@ class EulerSpatialAssembly
     EulerPositivityDiagnostics positivity_;
     EulerHllcDiagnostics hllc_fallback_;
     std::vector<EulerHllcFallbackPoint> hllc_fallback_points_;
+    std::vector<std::array<EulerOpenTrace, 2>> open_traces_;
     friend class AxisymmetricEulerSpatialOperator;
     friend class NavierStokesTime;
 };
@@ -181,6 +192,16 @@ class AxisymmetricEulerSpatialOperator
     ~AxisymmetricEulerSpatialOperator();
 
     [[nodiscard]] Index interior_flux_point_count() const;
+
+    /// Optional storage for the actual open trace at the two shared Gauss points.
+    /// Constant Euler states give the same physical trace at both points of a straight edge.
+    /// The caller reads the samples after a successful assembly of this buffer.
+    void prepare_open_traces(EulerSpatialAssembly &output) const;
+
+    void prepare_open_traces()
+    {
+        prepare_open_traces(assembly_);
+    }
 
     /// Preallocate configured fallback location ledgers for both exchangeable assemblies.
     void reserve_fallback_points(EulerSpatialAssembly &alternate, Index points);

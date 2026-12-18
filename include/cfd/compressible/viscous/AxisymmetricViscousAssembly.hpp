@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cfd/compressible/boundary/EulerBoundaryConditions.hpp"
 #include "cfd/compressible/reconstruction/detail/AxisymmetricEulerQuadrature.hpp"
 #include "cfd/compressible/state/ConservativeField.hpp"
 #include "cfd/compressible/transport/ConstantMolecularTransport.hpp"
@@ -57,6 +58,7 @@ struct ViscousBoundarySamples
 {
     std::span<const PhysicalPrimitives> rows;
     std::span<const PhysicalPrimitives> traces;
+    std::span<const std::array<EulerOpenTrace, 2>> open_traces{}; ///< Euler traces of the same state and quadrature.
 };
 
 /// Frozen spatial operator. The original mesh must remain valid.
@@ -70,7 +72,7 @@ class AxisymmetricViscousOperator
     AxisymmetricViscousOperator(const AxisymmetricGeometry &geometry, ConstantMolecularTransport transport,
                                 std::optional<PhysicalGradientBasis> basis = std::nullopt,
                                 std::span<const PhysicalBoundaryRow> boundary_rows = {});
-    /// Closed-wall path. Pass empty sample spans when assembling fitted data.
+    /// Fitted boundary path. Open patches require the matching Euler trace buffer.
     AxisymmetricViscousOperator(const AxisymmetricGeometry &geometry, ConstantMolecularTransport transport,
                                 ViscousWallConfiguration walls);
     ~AxisymmetricViscousOperator();
@@ -109,6 +111,7 @@ class AxisymmetricViscousOperator
     [[nodiscard]] std::span<const ViscousNormalFlux> face_fluxes() const;
     [[nodiscard]] std::span<const double> hoop_sources() const;
     [[nodiscard]] ViscousNormalFlux boundary_flux() const;
+    [[nodiscard]] bool has_open_boundaries() const noexcept;
     void require_compatible_walls(const EulerBoundaryConditions &convective) const;
 
     /// Read the actual wall force and heat from matching successful assemblies.
@@ -117,6 +120,8 @@ class AxisymmetricViscousOperator
 
   private:
     struct Workspace;
+    void assemble_fitted(std::span<const PhysicalPrimitives> means, ViscousBoundarySamples boundary,
+                         const CaloricallyPerfectGas *gas, ViscousAssemblyTimings *timings);
     [[nodiscard]] Workspace &fitted_workspace();
     [[nodiscard]] const Workspace &assembled_workspace() const;
     template <class FaceSample, class CellSample>

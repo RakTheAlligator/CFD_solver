@@ -202,7 +202,8 @@ PhysicalGradientBasis AxisymmetricViscousWalls::validate(const Mesh &mesh, const
     if (cfg.patches.size() != mesh.boundary_groups().size())
         throw std::invalid_argument("Every viscous boundary patch requires an explicit wall or axis law.");
     if (cfg.normal_gradient != WallNormalGradient::OneCell &&
-        cfg.normal_gradient != WallNormalGradient::PolynomialMoments)
+        cfg.normal_gradient != WallNormalGradient::PolynomialMoments &&
+        cfg.normal_gradient != WallNormalGradient::ProjectedOwner)
         throw std::invalid_argument("Unknown viscous wall normal derivative.");
     bool axis{};
     for (Index face = 0; face < mesh.face_count(); ++face)
@@ -217,10 +218,22 @@ PhysicalGradientBasis AxisymmetricViscousWalls::validate(const Mesh &mesh, const
         axis |= on_axis;
     }
     for (const auto &patch : cfg.patches)
+    {
         if (const auto *wall{std::get_if<NoSlipWall>(&patch)})
+        {
             if (const auto *t{std::get_if<IsothermalWall>(&wall->thermal)};
                 t && (!std::isfinite(t->temperature) || t->temperature <= 0))
                 throw std::invalid_argument("Isothermal walls require positive finite absolute temperature.");
+        }
+        if (const auto *open{std::get_if<ViscousOpenBoundary>(&patch)})
+        {
+            if (cfg.normal_gradient != WallNormalGradient::ProjectedOwner)
+                throw std::invalid_argument("Open viscous boundaries require the projected owner gradient.");
+            if (*open != ViscousOpenBoundary::Inlet && *open != ViscousOpenBoundary::Outlet &&
+                *open != ViscousOpenBoundary::Farfield)
+                throw std::invalid_argument("Unknown open viscous boundary.");
+        }
+    }
     return axis ? PhysicalGradientBasis::AxisParity : PhysicalGradientBasis::Affine;
 }
 
@@ -231,17 +244,57 @@ AxisymmetricViscousWalls::AxisymmetricViscousWalls(const AxisymmetricGeometry &g
 {
     const auto &mesh{mesh_.get()};
     const auto basis{validate(mesh, cfg)};
-    axes_.reserve(cfg.patches.size());
-    for (const auto &patch : cfg.patches)
-        axes_.push_back(std::holds_alternative<ViscousAxis>(patch));
+    patches_.assign(cfg.patches.begin(), cfg.patches.end());
+    std::vector<double> corner_temperature(mesh.node_count());
+    const auto set_thermal = [&](const Index face, Wall &wall, const NoSlipWall &law) {
+        wall.thermal = law.thermal;
+        if (const auto *t{std::get_if<IsothermalWall>(&wall.thermal)})
+            for (const auto node : mesh.faces()[face].node_ids)
+            {
+                auto &record{corner_temperature.at(node)};
+                if (record != 0 && record != t->temperature)
+                    throw std::invalid_argument("Different isothermal wall temperatures meet at a corner or seam.");
+                record = t->temperature;
+            }
+    };
+    if (cfg.normal_gradient == WallNormalGradient::ProjectedOwner)
+    {
+        const AxisymmetricReconstructionGeometry moments(geometry);
+        for (Index f = 0; f < mesh.face_count(); ++f)
+        {
+            const auto adj{mesh.face_adjacencies()[f]};
+            if (!adj.is_boundary() || quadrature.face_points(f).empty())
+                continue;
+            const auto &patch{patches_.at(mesh.face_boundary_ids()[f])};
+            Wall wall;
+            const auto a{mesh.face_area_vectors()[f]};
+            const auto length{mesh.face_lengths()[f]};
+            wall.normal = {a.x / length, a.y / length};
+            const auto p{moments.volume_centers()[adj.owner]}, q{mesh.face_centers()[f]};
+            const double distance{std::fma(wall.normal.x, q.x - p.x, wall.normal.y * (q.y - p.y))};
+            if (!(distance > 0) || !std::isfinite(1 / distance))
+                throw std::invalid_argument("Nonpositive or unrepresentable projected viscous boundary distance.");
+            wall.inverse_distance = 1 / distance;
+            if (const auto *open{std::get_if<ViscousOpenBoundary>(&patch)})
+            {
+                wall.open = *open;
+                has_open_ = true;
+            }
+            else
+                set_thermal(f, wall, std::get<NoSlipWall>(patch));
+            face_to_wall_.at(f) = walls_.size();
+            walls_.push_back(wall);
+        }
+        return;
+    }
     const TensorGrid grid(mesh);
     const Index n{cfg.normal_gradient == WallNormalGradient::OneCell ? 1U : 3U};
     if (grid.x.size() <= n || grid.r.size() <= n)
         throw std::invalid_argument("Insufficient tensor cells for the selected viscous wall derivative.");
-    std::vector<double> corner_temperature(mesh.node_count());
     for (Index f = 0; f < mesh.face_count(); ++f)
     {
-        if (!mesh.face_adjacencies()[f].is_boundary() || axes_.at(mesh.face_boundary_ids()[f]))
+        if (!mesh.face_adjacencies()[f].is_boundary() ||
+            std::holds_alternative<ViscousAxis>(patches_.at(mesh.face_boundary_ids()[f])))
             continue;
         const auto &condition{std::get<NoSlipWall>(cfg.patches[mesh.face_boundary_ids()[f]])};
         const auto d{direction(mesh, grid, f)};
@@ -257,15 +310,7 @@ AxisymmetricViscousWalls::AxisymmetricViscousWalls(const AxisymmetricGeometry &g
         const double sign{d.upper ? 1.0 : -1.0};
         wall.normal = d.radial ? Vector2{0, sign} : Vector2{sign, 0};
         wall.count = n * n;
-        wall.thermal = condition.thermal;
-        if (const auto *t{std::get_if<IsothermalWall>(&wall.thermal)})
-            for (const auto node : mesh.faces()[f].node_ids)
-            {
-                auto &record{corner_temperature.at(node)};
-                if (record != 0 && record != t->temperature)
-                    throw std::invalid_argument("Different isothermal wall temperatures meet at a corner or seam.");
-                record = t->temperature;
-            }
+        set_thermal(f, wall, condition);
 
         for (Index j = 0; j < n; ++j)
             for (Index i = 0; i < n; ++i)
@@ -298,23 +343,68 @@ AxisymmetricViscousWalls::AxisymmetricViscousWalls(const AxisymmetricGeometry &g
     }
 }
 
-void AxisymmetricViscousWalls::require_impermeable(const EulerBoundaryConditions &convective) const
+void AxisymmetricViscousWalls::require_compatible(const EulerBoundaryConditions &convective) const
 {
-    if (convective.size() != axes_.size())
+    using BC = EulerBoundaryConditionType;
+    if (convective.size() != patches_.size())
         throw std::invalid_argument("Convective and viscous patch counts differ.");
-    for (Index j = 0; j < axes_.size(); ++j)
-        if (convective[j] != (axes_.at(j) ? EulerBoundaryConditionType::Axis : EulerBoundaryConditionType::SlipWall))
-            throw std::invalid_argument("Viscous NoSlip requires Euler impermeability and a matching Euler Axis.");
+    for (Index j = 0; j < patches_.size(); ++j)
+    {
+        const auto bc{convective[j]};
+        const auto &patch{patches_.at(j)};
+        bool compatible{};
+        if (const auto *open{std::get_if<ViscousOpenBoundary>(&patch)})
+            switch (*open)
+            {
+            case ViscousOpenBoundary::Inlet:
+                compatible = bc == BC::TotalConditionsInlet || bc == BC::SupersonicInlet;
+                break;
+            case ViscousOpenBoundary::Outlet:
+                compatible = bc == BC::PressureOutlet || bc == BC::SupersonicOutlet;
+                break;
+            case ViscousOpenBoundary::Farfield:
+                compatible = bc == BC::Farfield;
+                break;
+            }
+        else
+            compatible = bc == (std::holds_alternative<ViscousAxis>(patch) ? BC::Axis : BC::SlipWall);
+        if (!compatible)
+            throw std::invalid_argument("Incompatible viscous and convective condition on the same patch.");
+    }
+    if (!has_open_)
+        return;
+    const auto &mesh{mesh_.get()};
+    for (Index face = 0; face < mesh.face_count(); ++face)
+    {
+        if (!is_open(face))
+            continue;
+        const auto ids{mesh.faces()[face].node_ids};
+        if (mesh.nodes()[ids[0]].y != 0 && mesh.nodes()[ids[1]].y != 0)
+            continue;
+        const auto &bc{convective.condition(mesh.face_boundary_ids()[face])};
+        if ((bc.type() == BC::TotalConditionsInlet && bc.direction().y != 0) ||
+            ((bc.type() == BC::Farfield || bc.type() == BC::SupersonicInlet) && bc.prescribed_state().velocity_r != 0))
+            throw std::invalid_argument(
+                "Prescribed radial open-boundary flow must be regular where it meets the axis.");
+    }
+}
+
+bool AxisymmetricViscousWalls::is_open(const Index face) const noexcept
+{
+    return face < face_to_wall_.size() && face_to_wall_[face] != invalid_index &&
+           walls_[face_to_wall_[face]].open.has_value();
 }
 
 bool AxisymmetricViscousWalls::is_wall(const Index face) const noexcept
 {
-    return face < face_to_wall_.size() && face_to_wall_[face] != invalid_index;
+    return face < face_to_wall_.size() && face_to_wall_[face] != invalid_index &&
+           !walls_[face_to_wall_[face]].open.has_value();
 }
 
 std::size_t AxisymmetricViscousWalls::storage_bytes() const noexcept
 {
-    return face_to_wall_.capacity() * sizeof(Index) + walls_.capacity() * sizeof(Wall) + axes_.capacity() / 8;
+    return face_to_wall_.capacity() * sizeof(Index) + walls_.capacity() * sizeof(Wall) +
+           patches_.capacity() * sizeof(ViscousWallPatch);
 }
 
 PhysicalGradientSample AxisymmetricViscousWalls::sample(const Index face, const Index point,
@@ -324,6 +414,8 @@ PhysicalGradientSample AxisymmetricViscousWalls::sample(const Index face, const 
     if (means.size() != mesh_.get().cell_count() || !is_wall(face))
         throw std::invalid_argument("Viscous wall sampling requires solid face and compatible primitive means.");
     const auto &wall{walls_.at(face_to_wall_.at(face))};
+    if (wall.inverse_distance > 0)
+        return boundary_sample(face, point, 0, means, owner).state;
     const auto &w{wall.weights.at(point)};
     const auto *temperature{std::get_if<IsothermalWall>(&wall.thermal)};
     double du{}, dv{}, dt{};
@@ -348,6 +440,70 @@ PhysicalGradientSample AxisymmetricViscousWalls::sample(const Index face, const 
     else
         owner.temperature_gradient.x = 0;
     return owner;
+}
+
+PhysicalBoundarySample AxisymmetricViscousWalls::boundary_sample(const Index face, const Index point,
+                                                                 const double radius,
+                                                                 const std::span<const PhysicalPrimitives> means,
+                                                                 PhysicalGradientSample owner,
+                                                                 const PhysicalOpenTrace *trace) const
+{
+    if (means.size() != mesh_.get().cell_count() || face >= face_to_wall_.size() ||
+        face_to_wall_[face] == invalid_index || point >= 2)
+        throw std::invalid_argument("Invalid data or location for viscous boundary sampling.");
+    const auto &wall{walls_.at(face_to_wall_.at(face))};
+    const auto *temperature{std::get_if<IsothermalWall>(&wall.thermal)};
+    if (wall.inverse_distance == 0)
+        return {sample(face, point, means, owner), temperature == nullptr};
+
+    const auto n{wall.normal};
+    const auto normal_part = [&](const Vector2 g) { return std::fma(n.x, g.x, n.y * g.y); };
+    const auto add_normal = [&](const Vector2 g, const double amount) {
+        return Vector2{std::fma(n.x, amount, g.x), std::fma(n.y, amount, g.y)};
+    };
+    auto &g{owner.velocity_gradient};
+    if (wall.open)
+    {
+        if (!trace || !std::isfinite(trace->normal_mach) || !(radius > 0))
+            throw std::invalid_argument("Open viscous sampling requires an admissible, matching Euler trace.");
+        const bool inward{trace->normal_mach < 0};
+        if ((*wall.open == ViscousOpenBoundary::Inlet && !inward) ||
+            (*wall.open == ViscousOpenBoundary::Outlet && inward))
+            throw EulerBoundaryCompatibilityError("Unsupported local flow direction at a viscous inlet or outlet.");
+        if (inward)
+        {
+            const auto p{trace->value};
+            g.axial = add_normal(g.axial, (p.axial_velocity - owner.value.axial_velocity) * wall.inverse_distance);
+            g.radial = add_normal(g.radial, (p.radial_velocity - owner.value.radial_velocity) * wall.inverse_distance);
+            owner.temperature_gradient = add_normal(owner.temperature_gradient,
+                                                    (p.temperature - owner.value.temperature) * wall.inverse_distance);
+            g.radial_velocity_over_radius = p.radial_velocity / radius;
+            owner.value = p;
+        }
+        else
+        {
+            g.axial = add_normal(g.axial, -normal_part(g.axial));
+            g.radial = add_normal(g.radial, -normal_part(g.radial));
+            owner.temperature_gradient =
+                add_normal(owner.temperature_gradient, -normal_part(owner.temperature_gradient));
+        }
+        return {owner, !inward};
+    }
+    g.axial = along(n, normal_part(g.axial) - owner.value.axial_velocity * wall.inverse_distance);
+    g.radial = along(n, normal_part(g.radial) - owner.value.radial_velocity * wall.inverse_distance);
+    g.radial_velocity_over_radius = 0;
+    owner.value.axial_velocity = 0;
+    owner.value.radial_velocity = 0;
+    if (temperature)
+    {
+        owner.temperature_gradient =
+            along(n, normal_part(owner.temperature_gradient) +
+                         (temperature->temperature - owner.value.temperature) * wall.inverse_distance);
+        owner.value.temperature = temperature->temperature;
+    }
+    else
+        owner.temperature_gradient = add_normal(owner.temperature_gradient, -normal_part(owner.temperature_gradient));
+    return {owner, temperature == nullptr};
 }
 
 } // namespace cfd

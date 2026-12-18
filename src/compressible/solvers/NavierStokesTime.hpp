@@ -15,6 +15,12 @@ class NavierStokesTime
                      ViscousWallConfiguration walls, double cfl, bool timings, IntegratedTimeSource source);
 
     [[nodiscard]] std::span<const EulerIntegralQuantities> sources(double time);
+
+    [[nodiscard]] bool has_open_boundaries() const noexcept
+    {
+        return viscous_.has_open_boundaries();
+    }
+
     void add(const AxisymmetricEulerSpatialOperator &euler, const ConservativeField &field,
              EulerSpatialAssembly &assembly, bool alternate);
 

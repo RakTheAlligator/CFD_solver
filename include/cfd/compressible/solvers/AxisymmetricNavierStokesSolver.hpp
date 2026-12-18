@@ -47,9 +47,9 @@ struct NavierStokesTimings
     double viscous_seconds{}, decoding_seconds{}, gradient_seconds{}, step_limit_seconds{};
 };
 
-/// Experimental physical-time advance on closed stationary tensor QUAD meshes.
-/// Active transport uses Rusanov and the NS-5 wall laws. The same transactional
-/// stage engine advances Euler when transport is zero. No continuation API.
+/// Experimental physical-time advance with constant molecular transport and Rusanov.
+/// Tensor QUAD wall laws or the projected construction on mapped TRI/QUAD
+/// can be selected explicitly. The same stage engine advances Euler at zero transport.
 class AxisymmetricNavierStokesSolver
 {
   public:
@@ -92,6 +92,7 @@ class AxisymmetricNavierStokesSolver
     [[nodiscard]] const ConservativeField &evaluate_integrated_rate();
     [[nodiscard]] NavierStokesTimeDiagnostics transport_diagnostics() const noexcept;
     [[nodiscard]] NavierStokesTimings transport_timings() const noexcept;
+    /// Includes both opt-in convective trace buffers used by open viscous boundaries.
     [[nodiscard]] std::size_t transport_workspace_bytes() const noexcept;
 
   private:
