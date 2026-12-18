@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -17,6 +18,9 @@ class BoundaryAwareExperiment;
 
 namespace cfd
 {
+
+class AxisymmetricNavierStokesSolver;
+enum class NavierStokesRejection : std::uint8_t;
 
 enum class EulerTimeIntegrator : std::uint8_t
 {
@@ -133,9 +137,9 @@ class AxisymmetricEulerSolver
 
     AxisymmetricEulerSolver(const AxisymmetricEulerSolver &) = delete;
     AxisymmetricEulerSolver &operator=(const AxisymmetricEulerSolver &) = delete;
-    AxisymmetricEulerSolver(AxisymmetricEulerSolver &&) noexcept = default;
+    AxisymmetricEulerSolver(AxisymmetricEulerSolver &&) noexcept;
     AxisymmetricEulerSolver &operator=(AxisymmetricEulerSolver &&) noexcept = delete;
-    ~AxisymmetricEulerSolver() = default;
+    ~AxisymmetricEulerSolver();
 
     [[nodiscard]] const ConservativeField &state() const noexcept
     {
@@ -207,9 +211,11 @@ class AxisymmetricEulerSolver
 
   private:
     friend class verification::BoundaryAwareExperiment;
+    friend class AxisymmetricNavierStokesSolver;
     [[nodiscard]] const detail::EulerSpatialAssembly &accepted_assembly() const;
-    [[nodiscard]] const detail::EulerSpatialAssembly *assemble_candidate(const ConservativeField &field,
-                                                                         const char *context, std::string &failure);
+    [[nodiscard]] const detail::EulerSpatialAssembly *assemble_candidate(const ConservativeField &field, double time,
+                                                                         const char *context, std::string &failure,
+                                                                         NavierStokesRejection &reason);
     void prepare_spatial_residual();
     double prepare_time_step();
 
@@ -228,6 +234,7 @@ class AxisymmetricEulerSolver
     AxisymmetricEulerTimings timings_;
     std::vector<EulerIntegralQuantities> additional_cell_sources_;
     EulerIntegralQuantities additional_source_rate_;
+    std::unique_ptr<detail::NavierStokesTime> navier_stokes_;
 };
 
 } // namespace cfd

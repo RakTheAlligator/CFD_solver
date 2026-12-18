@@ -1,6 +1,7 @@
 #include "cfd/compressible/solvers/AxisymmetricEulerSolver.hpp"
 
 #include "../detail/EulerFiniteValue.hpp"
+#include "NavierStokesTime.hpp"
 #include "cfd/compressible/boundary/EulerCharacteristicBoundaryFlux.hpp"
 #include "cfd/mesh/Mesh.hpp"
 
@@ -113,6 +114,30 @@ StepRates midpoint_rates(const StepRates &rates, const detail::EulerSpatialAssem
             std::midpoint(rates.radial_source, second.radial_source())};
 }
 
+EulerIntegralQuantities midpoint(const EulerIntegralQuantities a, const EulerIntegralQuantities b)
+{
+    return {std::midpoint(a.mass, b.mass), std::midpoint(a.momentum_x, b.momentum_x),
+            std::midpoint(a.momentum_r, b.momentum_r), std::midpoint(a.energy, b.energy)};
+}
+
+NavierStokesStageRates midpoint(const NavierStokesStageRates a, const NavierStokesStageRates b)
+{
+    return {midpoint(a.convective_outflow, b.convective_outflow),
+            midpoint(a.additional_source, b.additional_source),
+            {{std::midpoint(a.viscous_boundary.traction.x, b.viscous_boundary.traction.x),
+              std::midpoint(a.viscous_boundary.traction.y, b.viscous_boundary.traction.y)},
+             std::midpoint(a.viscous_boundary.work, b.viscous_boundary.work),
+             std::midpoint(a.viscous_boundary.heat_out, b.viscous_boundary.heat_out)},
+            std::midpoint(a.hoop_source, b.hoop_source)};
+}
+
+void add_viscous_outflow(EulerIntegralQuantities &outflow, const ViscousNormalFlux &viscous)
+{
+    outflow.momentum_x = finite_value(static_cast<long double>(outflow.momentum_x) - viscous.traction.x);
+    outflow.momentum_r = finite_value(static_cast<long double>(outflow.momentum_r) - viscous.traction.y);
+    outflow.energy = finite_value(static_cast<long double>(outflow.energy) - viscous.work + viscous.heat_out);
+}
+
 EulerIntegralQuantities balance_error(const EulerIntegralQuantities &before, const EulerIntegralQuantities &after,
                                       const EulerIntegralQuantities &outflow, const double radial_source,
                                       const EulerIntegralQuantities &extra, const double dt)
@@ -212,6 +237,9 @@ AxisymmetricEulerSolver::AxisymmetricEulerSolver(BorrowedMesh mesh_ref, const Co
     result_.cfl = options_.cfl;
 }
 
+AxisymmetricEulerSolver::AxisymmetricEulerSolver(AxisymmetricEulerSolver &&) noexcept = default;
+AxisymmetricEulerSolver::~AxisymmetricEulerSolver() = default;
+
 AxisymmetricEulerRestartState AxisymmetricEulerSolver::restart_state() const
 {
     return {ConservativeField{state()},
@@ -304,8 +332,9 @@ const detail::EulerSpatialAssembly &AxisymmetricEulerSolver::accepted_assembly()
 }
 
 const detail::EulerSpatialAssembly *AxisymmetricEulerSolver::assemble_candidate(const ConservativeField &field,
-                                                                                const char *context,
-                                                                                std::string &failure)
+                                                                                const double time, const char *context,
+                                                                                std::string &failure,
+                                                                                NavierStokesRejection &reason)
 {
     if (!alternate_assembly_.has_value())
         throw std::logic_error("Missing candidate Euler assembly workspace.");
@@ -315,48 +344,66 @@ const detail::EulerSpatialAssembly *AxisymmetricEulerSolver::assemble_candidate(
     double *limiting_seconds{options_.collect_timings ? &timings_.limiting_seconds : nullptr};
     double *positivity_seconds{options_.collect_timings ? &timings_.positivity_seconds : nullptr};
     const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
-    const detail::EulerSpatialAssembly *assembled{};
+    const auto sources{navier_stokes_ ? navier_stokes_->sources(time)
+                                      : std::span<const EulerIntegralQuantities>{additional_cell_sources_}};
+    detail::EulerSpatialAssembly *assembled{};
+    reason = NavierStokesRejection::Assembly;
     try
     {
         if (accepted_in_alternate_assembly_)
         {
-            spatial_.assemble(field, boundary_seconds, additional_cell_sources_, reconstruction_seconds,
-                              limiting_seconds, positivity_seconds);
-            assembled = &spatial_.assembly();
+            spatial_.assemble(field, boundary_seconds, sources, reconstruction_seconds, limiting_seconds,
+                              positivity_seconds);
+            assembled = &spatial_.assembly_;
         }
         else
         {
-            spatial_.assemble_into(field, alternate, boundary_seconds, additional_cell_sources_, reconstruction_seconds,
+            spatial_.assemble_into(field, alternate, boundary_seconds, sources, reconstruction_seconds,
                                    limiting_seconds, positivity_seconds);
             assembled = &alternate;
         }
+        if (navier_stokes_)
+            navier_stokes_->add(spatial_, field, *assembled, !accepted_in_alternate_assembly_);
     }
     catch (const EulerStateAdmissibilityError &error)
     {
+        assembled = nullptr;
+        failure = std::string{context} + ": " + error.what();
+    }
+    catch (const ViscousTemperatureError &error)
+    {
+        assembled = nullptr;
+        reason = NavierStokesRejection::Temperature;
         failure = std::string{context} + ": " + error.what();
     }
     catch (const EulerPositivityReferenceError &error)
     {
+        assembled = nullptr;
         failure = std::string{context} + ": " + error.what();
     }
     catch (const EulerHllcModelError &error)
     {
+        assembled = nullptr;
         failure = std::string{context} + ": " + error.what();
     }
     catch (const EulerHlleModelError &error)
     {
+        assembled = nullptr;
         failure = std::string{context} + ": " + error.what();
     }
     catch (const EulerSlau2ModelError &error)
     {
+        assembled = nullptr;
         failure = std::string{context} + ": " + error.what();
     }
     catch (const EulerAusmPlusUpModelError &error)
     {
+        assembled = nullptr;
         failure = std::string{context} + ": " + error.what();
     }
     catch (const EulerBoundaryCompatibilityError &error)
     {
+        assembled = nullptr;
         failure = std::string{context} + ": " + error.what();
     }
     if (options_.collect_timings)
@@ -370,11 +417,14 @@ void AxisymmetricEulerSolver::prepare_spatial_residual()
     if (!spatial_residual_ready_)
     {
         const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
-        spatial_.assemble(state(), options_.collect_timings ? &timings_.boundary_flux_seconds : nullptr,
-                          additional_cell_sources_,
+        const auto sources{navier_stokes_ ? navier_stokes_->sources(result_.time)
+                                          : std::span<const EulerIntegralQuantities>{additional_cell_sources_}};
+        spatial_.assemble(state(), options_.collect_timings ? &timings_.boundary_flux_seconds : nullptr, sources,
                           options_.collect_timings ? &timings_.reconstruction_seconds : nullptr,
                           options_.collect_timings ? &timings_.limiting_seconds : nullptr,
                           options_.collect_timings ? &timings_.positivity_seconds : nullptr);
+        if (navier_stokes_)
+            navier_stokes_->add(spatial_, state(), spatial_.assembly_, false);
         spatial_residual_ready_ = true;
         if (options_.collect_timings)
             timings_.assembly_seconds += std::chrono::duration<double>(Clock::now() - start).count();
@@ -384,6 +434,8 @@ void AxisymmetricEulerSolver::prepare_spatial_residual()
 double AxisymmetricEulerSolver::prepare_time_step()
 {
     prepare_spatial_residual();
+    if (navier_stokes_)
+        return navier_stokes_->limit(accepted_in_alternate_assembly_).combined;
     if (assembled_time_step_)
         return *assembled_time_step_;
     const auto start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
@@ -425,7 +477,11 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
     if (result_.rejected_steps >= options_.maximum_rejected_steps)
         throw std::runtime_error("Euler maximum rejected-step count reached.");
     const double remaining{final_time - result_.time};
-    double dt{std::min(prepare_time_step(), remaining)};
+    const double limit{prepare_time_step()};
+    // Leave room for the modest change of the active transport bound between RK stages.
+    constexpr double transport_rk_stage_margin{0.95};
+    const double proposal{navier_stokes_ && first_stage_ ? transport_rk_stage_margin * limit : limit};
+    double dt{std::min(proposal, remaining)};
     const auto update_start{options_.collect_timings ? Clock::now() : Clock::time_point{}};
     const double assembly_before_trials{timings_.assembly_seconds};
     auto &candidate{states_.at(1 - current_)};
@@ -437,6 +493,11 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
     {
         if (!(dt > 0.0) || !std::isfinite(dt) || !(result_.time + dt > result_.time))
             throw std::runtime_error("Euler time step cannot advance physical time. " + failure);
+        const double trial_time{dt == remaining ? final_time : result_.time + dt};
+        const bool trial_slot{!accepted_in_alternate_assembly_};
+        NavierStokesRejection rejection{NavierStokesRejection::CellState};
+        auto ns_rates{navier_stokes_ ? navier_stokes_->rates(accepted_in_alternate_assembly_)
+                                     : NavierStokesStageRates{}};
         StepRates rates{accepted.boundary_outflow(), accepted.radial_source()};
         auto positivity{accepted.positivity()};
         auto hllc_fallback{accepted.hllc_fallback()};
@@ -447,18 +508,31 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
             auto &stage{*first_stage_};
             if (!advance_candidate(state(), accepted.residual(), geometry(), spatial_.gas(), dt, stage, failure))
                 failure.insert(0, "SSP-RK2 first stage: ");
-            else if (const auto *second{assemble_candidate(stage, "SSP-RK2 second-stage assembly", failure)})
+            else if (const auto *second{
+                         assemble_candidate(stage, trial_time, "SSP-RK2 second-stage assembly", failure, rejection)})
             {
-                if (dt > cfl_step(geometry().cell_volumes(), second->wave_sums(), options_.cfl))
+                const auto bound{
+                    navier_stokes_ ? navier_stokes_->limit(trial_slot)
+                                   : NavierStokesStepLimit{
+                                         cfl_step(geometry().cell_volumes(), second->wave_sums(), options_.cfl), 0, 0}};
+                if (dt > bound.combined)
+                {
+                    rejection = dt > bound.convective  ? NavierStokesRejection::ConvectiveStep
+                                : dt > bound.diffusive ? NavierStokesRejection::DiffusiveStep
+                                                       : NavierStokesRejection::CombinedStep;
                     failure = "SSP-RK2 second-stage CFL bound exceeded.";
+                }
                 else
                 {
-                    admissible =
-                        advance_candidate(stage, second->residual(), geometry(), spatial_.gas(), dt, candidate, failure,
-                                          &state(), options_.positivity == EulerPositivity::ConservativeContraction);
+                    rejection = NavierStokesRejection::CellState;
+                    admissible = advance_candidate(
+                        stage, second->residual(), geometry(), spatial_.gas(), dt, candidate, failure, &state(),
+                        navier_stokes_ || options_.positivity == EulerPositivity::ConservativeContraction);
                     if (admissible)
                     {
                         rates = midpoint_rates(rates, *second);
+                        if (navier_stokes_)
+                            ns_rates = midpoint(ns_rates, navier_stokes_->rates(trial_slot));
                         positivity.accumulate(second->positivity());
                         hllc_fallback.accumulate(second->hllc_fallback());
                         const auto points{second->hllc_fallback_points()};
@@ -474,7 +548,8 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
                 advance_candidate(state(), accepted.residual(), geometry(), spatial_.gas(), dt, candidate, failure);
         if (admissible)
             admissible = check_trial_assembly
-                             ? assemble_candidate(candidate, "Euler candidate-state assembly", failure) != nullptr
+                             ? assemble_candidate(candidate, trial_time, "Euler candidate-state assembly", failure,
+                                                  rejection) != nullptr
                              : candidate_boundaries_compatible(spatial_, candidate, dt, failure);
         if (admissible)
         {
@@ -485,19 +560,30 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
             next.maximum_density = summary.maximum_density;
             next.minimum_pressure = summary.minimum_pressure;
             next.maximum_pressure = summary.maximum_pressure;
-            next.time = dt == remaining ? final_time : result_.time + dt;
+            next.time = trial_time;
             next.time_step = dt;
             next.cfl = options_.cfl;
             next.accepted_steps = result_.accepted_steps + 1;
             next.rejected_steps = result_.rejected_steps;
             next.boundary_outflow_rate = rates.outflow;
             next.radial_pressure_source_rate = rates.radial_source;
-            next.balance_error = balance_error(result_.integrals, next.integrals, rates.outflow, rates.radial_source,
-                                               additional_source_rate_, dt);
+            if (navier_stokes_)
+            {
+                add_viscous_outflow(next.boundary_outflow_rate, ns_rates.viscous_boundary);
+                next.balance_error =
+                    balance_error(result_.integrals, next.integrals, next.boundary_outflow_rate,
+                                  finite_value(static_cast<long double>(rates.radial_source) + ns_rates.hoop_source),
+                                  ns_rates.additional_source, dt);
+            }
+            else
+                next.balance_error = balance_error(result_.integrals, next.integrals, rates.outflow,
+                                                   rates.radial_source, additional_source_rate_, dt);
             next.positivity = positivity;
             next.hllc_fallback = hllc_fallback;
             current_ = 1 - current_;
             result_ = next;
+            if (navier_stokes_)
+                navier_stokes_->accepted(ns_rates);
             fallback_points_.swap(trial_fallback_points_);
             first_stage_fallback_count_ = first_points.size();
             if (check_trial_assembly)
@@ -511,6 +597,8 @@ const AxisymmetricEulerResult &AxisymmetricEulerSolver::step(const double final_
             return result_;
         }
         ++result_.rejected_steps;
+        if (navier_stokes_)
+            navier_stokes_->rejected(rejection);
         if (result_.rejected_steps >= options_.maximum_rejected_steps)
             throw std::runtime_error("Euler maximum rejected-step count reached. " + failure);
         dt *= 0.5;

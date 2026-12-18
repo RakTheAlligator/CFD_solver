@@ -39,9 +39,10 @@ long double dot(const Vector2 a, const Vector2 b)
 
 void check_trace(const PhysicalPrimitives &trace)
 {
-    if (!std::isfinite(trace.axial_velocity) || !std::isfinite(trace.radial_velocity) ||
-        !std::isfinite(trace.temperature) || !(trace.temperature > 0.0))
-        throw std::invalid_argument("Viscous face trace requires finite velocities and positive finite temperature.");
+    if (!std::isfinite(trace.axial_velocity) || !std::isfinite(trace.radial_velocity))
+        throw std::invalid_argument("Viscous face trace requires finite velocities.");
+    if (!std::isfinite(trace.temperature) || !(trace.temperature > 0.0))
+        throw ViscousTemperatureError("Viscous face trace requires positive finite temperature.");
 }
 
 struct IntegratedFlux

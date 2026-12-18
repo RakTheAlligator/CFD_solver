@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 
 namespace cfd
 {
@@ -17,6 +18,13 @@ namespace detail
 class AxisymmetricEulerSpatialOperator;
 class EulerSpatialAssemblyTrace;
 } // namespace detail
+
+/// A reconstructed physical temperature is inadmissible at a viscous evaluation.
+class ViscousTemperatureError : public std::invalid_argument
+{
+  public:
+    using std::invalid_argument::invalid_argument;
+};
 
 /// Outward normal traction, mechanical power and Fourier heat flux.
 /// The energy component of Fv is work minus heat_out. Mass is identically zero.

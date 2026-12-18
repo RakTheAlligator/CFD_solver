@@ -26,6 +26,11 @@ namespace cfd::verification
 class BoundaryAwareExperiment;
 }
 
+namespace cfd
+{
+class AxisymmetricEulerSolver;
+}
+
 namespace cfd::detail
 {
 using EulerGradientAdjustment = std::function<void(const ConservativeField &, std::span<ConservativeGradient>)>;
@@ -56,6 +61,8 @@ struct EulerHllcFallbackPoint
 };
 
 /// One evaluation of the spatial operator, independent of geometry and stage storage.
+class NavierStokesTime;
+
 class EulerSpatialAssembly
 {
   public:
@@ -116,6 +123,7 @@ class EulerSpatialAssembly
     EulerHllcDiagnostics hllc_fallback_;
     std::vector<EulerHllcFallbackPoint> hllc_fallback_points_;
     friend class AxisymmetricEulerSpatialOperator;
+    friend class NavierStokesTime;
 };
 
 /// Optional caller-owned snapshot of the actual assembled face and source integrals.
@@ -269,6 +277,7 @@ class AxisymmetricEulerSpatialOperator
     }
 
   private:
+    friend class cfd::AxisymmetricEulerSolver;
     friend class verification::BoundaryAwareExperiment;
     friend class verification::lusgs::SteadyExperiment;
     struct LinearWorkspace;
