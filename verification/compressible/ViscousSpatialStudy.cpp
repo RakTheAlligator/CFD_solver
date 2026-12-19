@@ -1,0 +1,890 @@
+#include "support/PrimitiveMeanReconstruction.hpp"
+#include "support/ViscousSpatialCases.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <chrono>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <map>
+#include <numeric>
+#include <tuple>
+
+namespace
+{
+using namespace cfd;
+using namespace cfd::verification;
+using namespace cfd::verification::viscous_spatial;
+using primitive_mean::Method;
+using Clock = std::chrono::steady_clock;
+
+constexpr double pi{std::numbers::pi};
+constexpr auto policy{ViscousTemperatureContract::PositiveTrace};
+constexpr auto wall_gradient{WallNormalGradient::ProjectedOwner};
+using Rate = std::array<double, 3>;
+using Zones = std::array<std::string_view, 8>;
+
+void require(const bool ok, const std::string_view reason)
+{
+    if (!ok)
+        throw std::runtime_error(std::string{reason});
+}
+
+double length(const Vector2 u)
+{
+    return std::hypot(u.x, u.y);
+}
+
+Vector2 subtract(const Vector2 a, const Vector2 b)
+{
+    return {a.x - b.x, a.y - b.y};
+}
+
+Rate components(const ConservativeState u)
+{
+    return {u.momentum_x, u.momentum_r, u.total_energy_density};
+}
+
+Rate outward_viscous(const ViscousNormalFlux f)
+{
+    return {f.traction.x, f.traction.y, f.work - f.heat_out};
+}
+
+struct Norm
+{
+    long double square{}, weight{};
+    double maximum{};
+    Index count{};
+
+    void add(const double error, const double w)
+    {
+        require(std::isfinite(error) && w > 0, "Invalid norm sample.");
+        square += static_cast<long double>(error) * error * w;
+        weight += w;
+        maximum = std::max(maximum, std::abs(error));
+        ++count;
+    }
+};
+
+struct Measures
+{
+    std::map<std::tuple<std::string_view, std::string_view, std::string_view>, Norm> values;
+
+    void add(const std::string_view kind, const Zones &regions, const std::string_view quantity, const double error,
+             const double weight)
+    {
+        for (const auto region : regions)
+            if (!region.empty())
+                values[{kind, region, quantity}].add(error, weight);
+    }
+
+    void write(const Grid &grid, const Index level, const std::string_view method) const
+    {
+        for (const auto &[key, norm] : values)
+        {
+            const auto [kind, region, quantity]{key};
+            std::cout << grid.name << ',' << level << ',' << method << ',' << kind << ',' << region << ',' << quantity
+                      << ',' << norm.count << ',' << norm.weight << ',' << std::sqrt(norm.square / norm.weight) << ','
+                      << norm.maximum << '\n';
+        }
+    }
+};
+
+struct CellReference
+{
+    PhysicalPrimitives mean;
+    Rate residual{};
+    double hoop{};
+    double split_mean_difference{};
+    double split_rate_difference{};
+    double volume_error{};
+};
+
+class Fixture
+{
+  public:
+    Fixture(const Grid settings, const Index n)
+        : grid(settings), mesh(build(grid, n)), geometry(mesh),
+          patches(wall::patches(wall::Profile::Manufactured, !grid.annulus)),
+          op(geometry, transport, {patches, wall_gradient}, policy),
+          gradients(geometry, grid.annulus ? PhysicalGradientBasis::Affine : PhysicalGradientBasis::AxisParity),
+          walls(geometry, op.quadrature(), {patches, wall_gradient}), conservative(mesh.cell_count()),
+          cells(mesh.cell_count()), faces(mesh.face_count()), axis(mesh.cell_count()), solid(axis.size()),
+          corner(axis.size()), mixed(axis.size())
+    {
+        // Bit masks identify vertices shared by two boundary patches, including axis/end intersections.
+        std::vector<unsigned> nodes(mesh.node_count());
+        for (Index face = 0; face < mesh.face_count(); ++face)
+        {
+            const auto adj{mesh.face_adjacencies()[face]};
+            if (adj.is_boundary())
+            {
+                const auto patch{mesh.face_boundary_ids()[face]};
+                if (grid.annulus || patch != 0)
+                    solid[adj.owner] = true;
+                for (const auto node : mesh.faces()[face].node_ids)
+                    nodes.at(node) |= 1U << patch;
+            }
+            else if (mesh.cell_types()[adj.owner] != mesh.cell_types()[adj.neighbor])
+                mixed[adj.owner] = mixed[adj.neighbor] = true;
+
+            for (const auto [point, weight] : op.quadrature().face_points(face))
+                exact_faces.push_back(exact(grid, point).sample);
+            faces[face] = face_reference(face);
+        }
+        const auto offsets{mesh.cell_node_offsets()};
+        for (Index cell = 0; cell < cells.size(); ++cell)
+        {
+            const auto vertices{mesh.cell_nodes().subspan(offsets[cell], offsets[cell + 1] - offsets[cell])};
+            for (const auto node : vertices)
+            {
+                axis[cell] = axis[cell] || mesh.nodes()[node].y == 0;
+                corner[cell] = corner[cell] || std::popcount(nodes.at(node)) > 1;
+            }
+            for (const auto [point, weight] : op.quadrature().source_points(cell))
+                exact_sources.push_back(exact(grid, point).sample);
+            fill_cell(cell, vertices);
+        }
+    }
+
+    [[nodiscard]] Zones cell_regions(const Index cell) const
+    {
+        const auto p{gradients.geometry().volume_centers()[cell]};
+        const double inner{wall_radius(grid, p.x, false)}, outer{wall_radius(grid, p.x, true)};
+        const bool fixed_wall{std::min({p.x, 1 - p.x, outer - p.y, grid.annulus ? p.y - inner : 1.}) < .125};
+        return {"all",
+                !axis[cell] && !solid[cell] && !corner[cell] && !mixed[cell] ? "core" : "",
+                axis[cell] ? "axis-layer" : "",
+                solid[cell] ? "wall-layer" : "",
+                corner[cell] ? "corner" : "",
+                mixed[cell] ? "interface-layer" : "",
+                fixed_wall ? "fixed-wall-band" : "",
+                !grid.annulus && p.y < .125 ? "fixed-axis-band" : ""};
+    }
+
+    [[nodiscard]] Zones face_regions(const Index face) const
+    {
+        const auto a{mesh.face_adjacencies()[face]};
+        if (a.is_boundary())
+        {
+            const auto patch{mesh.face_boundary_ids()[face]};
+            if (patch == 0 && !grid.annulus)
+                return {"axis-line"};
+            return {"wall", patch < 2 ? "isothermal" : "adiabatic", patch == 0 ? "inner-wall" : "",
+                    patch == 1 ? "outer-wall" : "", corner[a.owner] ? "wall-corner" : ""};
+        }
+        const bool near_axis{axis[a.owner] || axis[a.neighbor]};
+        const bool interface{mesh.cell_types()[a.owner] != mesh.cell_types()[a.neighbor]};
+        return {"internal", near_axis ? "near-axis" : "", interface ? "interface" : "",
+                !near_axis && !interface && !solid[a.owner] && !solid[a.neighbor] ? "core-faces" : ""};
+    }
+
+    Grid grid;
+    Mesh mesh;
+    AxisymmetricGeometry geometry;
+    CaloricallyPerfectGas gas{1.5, 1};
+    ConstantMolecularTransport transport{viscosity, conductivity};
+    std::array<ViscousWallPatch, 4> patches;
+    AxisymmetricViscousOperator op;
+    AxisymmetricPhysicalGradients gradients;
+    AxisymmetricViscousWalls walls;
+    ConservativeField conservative;
+    std::vector<CellReference> cells;
+    std::vector<ViscousNormalFlux> faces;
+    std::vector<PhysicalGradientSample> exact_faces, exact_sources;
+    std::vector<bool> axis, solid, corner, mixed;
+
+  private:
+    [[nodiscard]] ViscousNormalFlux face_reference(const Index face) const
+    {
+        const auto ids{mesh.faces()[face].node_ids};
+        const auto a{mesh.nodes()[ids[0]]}, b{mesh.nodes()[ids[1]]};
+        const auto normal{physical::normal(mesh, face)};
+        ViscousNormalFlux result{};
+        for (Index i = 0; i < axisymmetric_quadrature::nodes.size(); ++i)
+        {
+            const auto t{static_cast<double>((1 + axisymmetric_quadrature::nodes.at(i)) / 2)};
+            const Point2 p{std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t)};
+            const auto f{exact_flux(exact(grid, p).sample, normal)};
+            const auto w{static_cast<double>(axisymmetric_quadrature::weights.at(i)) * pi * p.y *
+                         mesh.face_lengths()[face]};
+            result.traction.x += w * f.traction.x;
+            result.traction.y += w * f.traction.y;
+            result.work += w * f.work;
+            result.heat_out += w * f.heat_out;
+        }
+        return result;
+    }
+
+    void fill_cell(const Index cell, const std::span<const Index> vertices)
+    {
+        constexpr std::size_t count{11};
+        const auto integrand = [&](const long double x, const long double r) {
+            const auto q{exact(grid, {static_cast<double>(x), static_cast<double>(r)})};
+            const auto u{q.sample.value};
+            const auto v{viscous::viscous_rate(q, viscosity, conductivity)};
+            const long double rho{q.density};
+            return std::array<long double, count>{
+                rho,
+                rho * u.axial_velocity,
+                rho * u.radial_velocity,
+                rho * (2 * u.temperature +
+                       .5L * (u.axial_velocity * u.axial_velocity + u.radial_velocity * u.radial_velocity)),
+                u.axial_velocity,
+                u.radial_velocity,
+                u.temperature,
+                v.momentum_x,
+                v.momentum_r,
+                v.total_energy_density,
+                exact_hoop(q.sample)};
+        };
+        const auto data{integrate_axisymmetric_cell<count>(mesh, cell, integrand)};
+        const auto v{data.volume_average()};
+        conservative.set_state(cell, {static_cast<double>(v[0]), static_cast<double>(v[1]), static_cast<double>(v[2]),
+                                      static_cast<double>(v[3])});
+        auto &reference{cells.at(cell)};
+        reference.mean = {static_cast<double>(v[4]), static_cast<double>(v[5]), static_cast<double>(v[6])};
+        reference.residual = {static_cast<double>(data.revolved[7]), static_cast<double>(data.revolved[8]),
+                              static_cast<double>(data.revolved[9])};
+        reference.hoop = static_cast<double>(-2 * pi * data.meridional[10]);
+        reference.volume_error =
+            static_cast<double>(std::abs(data.volume - geometry.cell_volumes()[cell]) / data.volume);
+
+        // Independently subdivide via a centroid fan rather than the diagonal used by the main cell rule.
+        std::array<long double, count> divided{};
+        long double sum_volume{};
+        for (Index j = 0; j < vertices.size(); ++j)
+        {
+            const std::array triangle{mesh.cell_centers()[cell], mesh.nodes()[vertices[j]],
+                                      mesh.nodes()[vertices[(j + 1) % vertices.size()]]};
+            const auto piece{integrate_axisymmetric_cell<count>(triangle, integrand)};
+            sum_volume += piece.volume;
+            for (Index k = 0; k < count; ++k)
+                divided.at(k) += piece.revolved.at(k);
+        }
+        for (Index k = 0; k < 10; ++k)
+        {
+            auto &error{k < 7 ? reference.split_mean_difference : reference.split_rate_difference};
+            error = std::max(error, static_cast<double>(std::abs(v.at(k) - divided.at(k) / sum_volume)));
+        }
+    }
+};
+
+/// Reuses one mean array and the additional NS-8B fit for A. H calls the historical EOS decoder.
+class Inputs
+{
+  public:
+    explicit Inputs(const Fixture &fixture)
+        : gas_(fixture.gas), reconstruction_(fixture.geometry, gas_, !fixture.grid.annulus),
+          means_(fixture.mesh.cell_count())
+    {
+    }
+
+    [[nodiscard]] std::span<const PhysicalPrimitives> fill(const Method method, const ConservativeField &u)
+    {
+        if (method == Method::Historical)
+            decode_physical_primitives(u, gas_, means_);
+        else
+        {
+            require(method == Method::Moments, "NS-8C supports only H and A.");
+            reconstruction_.fit(u);
+            reconstruction_.convert(method, u, means_);
+        }
+        return means_;
+    }
+
+  private:
+    CaloricallyPerfectGas gas_;
+    primitive_mean::Reconstruction reconstruction_;
+    std::vector<PhysicalPrimitives> means_;
+};
+
+struct Conservation
+{
+    double local{}, global{}, adiabatic{}, axis_flux{};
+};
+
+Conservation check_scatter(const Fixture &f, const std::span<const ViscousNormalFlux> fluxes,
+                           const std::span<const Rate> assigned, const std::span<const double> hoop)
+{
+    std::vector<std::array<long double, 3>> assembled(f.mesh.cell_count());
+    std::array<long double, 3> net{}, boundary{};
+    Conservation check;
+    for (Index cell = 0; cell < hoop.size(); ++cell)
+    {
+        assembled[cell][1] = hoop[cell];
+        boundary[1] += hoop[cell];
+    }
+    for (Index face = 0; face < fluxes.size(); ++face)
+    {
+        const auto adj{f.mesh.face_adjacencies()[face]};
+        const auto q{outward_viscous(fluxes[face])};
+        for (Index k = 0; k < q.size(); ++k)
+        {
+            assembled[adj.owner].at(k) += q.at(k);
+            if (adj.is_boundary())
+                boundary.at(k) += q.at(k);
+            else
+                assembled[adj.neighbor].at(k) -= q.at(k);
+        }
+        if (adj.is_boundary() && f.mesh.face_boundary_ids()[face] >= 2)
+            check.adiabatic = std::max(check.adiabatic, std::abs(fluxes[face].heat_out));
+        if (f.op.quadrature().face_points(face).empty())
+            check.axis_flux = std::max({check.axis_flux, length(fluxes[face].traction), std::abs(fluxes[face].work),
+                                        std::abs(fluxes[face].heat_out)});
+    }
+    for (Index cell = 0; cell < assigned.size(); ++cell)
+        for (Index k = 0; k < boundary.size(); ++k)
+        {
+            net.at(k) += assigned[cell].at(k);
+            check.local =
+                std::max(check.local, static_cast<double>(std::abs(assembled[cell].at(k) - assigned[cell].at(k)) /
+                                                          f.geometry.cell_volumes()[cell]));
+        }
+    for (Index k = 0; k < net.size(); ++k)
+        check.global = std::max(check.global, static_cast<double>(std::abs(net.at(k) - boundary.at(k))));
+    return check;
+}
+
+void gradient_errors(const Fixture &f, const Index face, const double weight, const PhysicalGradientSample &q,
+                     const PhysicalGradientSample &truth, Measures &table)
+{
+    const Zones zones{f.face_regions(face)};
+    const Vector2 n{physical::normal(f.mesh, face)}, t{-n.y, n.x};
+    const auto grad{subtract(q.temperature_gradient, truth.temperature_gradient)};
+    const auto u{subtract(q.velocity_gradient.axial, truth.velocity_gradient.axial)};
+    const auto v{subtract(q.velocity_gradient.radial, truth.velocity_gradient.radial)};
+    table.add("face", zones, "T-normal", physical::dot(grad, n), weight);
+    table.add("face", zones, "T-tangent", physical::dot(grad, t), weight);
+    table.add("face", zones, "velocity-normal", std::hypot(physical::dot(u, n), physical::dot(v, n)), weight);
+    table.add("face", zones, "velocity-tangent", std::hypot(physical::dot(u, t), physical::dot(v, t)), weight);
+}
+
+void measure_faces(const Fixture &f, const AxisymmetricViscousOperator &op,
+                   const std::span<const PhysicalPrimitives> input, Measures &table,
+                   const std::span<const ViscousNormalFlux> native_reference)
+{
+    std::vector<PhysicalGradientPolynomial> polynomials(input.size());
+    if (!input.empty())
+        f.gradients.fit_into(input, polynomials);
+    for (Index face = 0; face < f.mesh.face_count(); ++face)
+    {
+        const auto adj{f.mesh.face_adjacencies()[face]};
+        const auto points{op.quadrature().face_points(face)};
+        const auto zones{f.face_regions(face)};
+        if (points.empty())
+        {
+            if (!input.empty())
+            {
+                const auto p{f.mesh.face_centers()[face]};
+                const auto q{f.gradients.sample_cell(adj.owner, p, polynomials[adj.owner])};
+                const auto expected{exact(f.grid, p).sample};
+                require(q.value.radial_velocity == 0, "Reconstructed radial trace must vanish on the axis.");
+                table.add("axis", zones, "radial-trace", q.value.radial_velocity, f.mesh.face_lengths()[face]);
+                table.add("axis", zones, "hoop-strain",
+                          q.velocity_gradient.radial_velocity_over_radius -
+                              expected.velocity_gradient.radial_velocity_over_radius,
+                          f.mesh.face_lengths()[face]);
+            }
+            continue;
+        }
+        const auto exact_rate{f.faces[face]}, measured{op.face_fluxes()[face]};
+        const double area{length(f.geometry.face_area_vectors()[face])};
+        table.add("face", zones, "heat", (measured.heat_out - exact_rate.heat_out) / area, area);
+        if (!native_reference.empty())
+            table.add("face", zones, "heat-vs-native", (measured.heat_out - native_reference[face].heat_out) / area,
+                      area);
+        table.add("face", zones, "traction", length(subtract(measured.traction, exact_rate.traction)) / area, area);
+        table.add("face", zones, "work", (measured.work - exact_rate.work) / area, area);
+        if (input.empty())
+            continue;
+        const auto n{physical::normal(f.mesh, face)};
+        for (Index j = 0; j < points.size(); ++j)
+        {
+            const auto [p, w]{points[j]};
+            const auto truth{exact(f.grid, p).sample};
+            const auto owner{f.gradients.sample_cell(adj.owner, p, polynomials[adj.owner])};
+            auto q{owner};
+            if (adj.is_boundary())
+            {
+                q = f.walls.boundary_sample(face, j, p.y, input, owner).state;
+                table.add("face", zones, "uncorrected-T-normal",
+                          physical::dot(subtract(owner.temperature_gradient, truth.temperature_gradient), n), w);
+                table.add("face", zones, "wall-exact-T-mismatch", q.value.temperature - truth.value.temperature, w);
+                table.add("face", zones, "wall-exact-speed",
+                          std::hypot(truth.value.axial_velocity, truth.value.radial_velocity), w);
+            }
+            else
+            {
+                q = f.gradients.sample_internal_face(face, p, polynomials);
+                const auto neighbor{f.gradients.sample_cell(adj.neighbor, p, polynomials[adj.neighbor])};
+                const Vector2 average{(owner.temperature_gradient.x + neighbor.temperature_gradient.x) / 2,
+                                      (owner.temperature_gradient.y + neighbor.temperature_gradient.y) / 2};
+                table.add("face", zones, "uncorrected-T-normal",
+                          physical::dot(subtract(average, truth.temperature_gradient), n), w);
+            }
+            gradient_errors(f, face, w, q, truth, table);
+        }
+    }
+}
+
+void measure(const Fixture &f, const AxisymmetricViscousOperator &op, const Index n, const std::string_view label,
+             const std::span<const PhysicalPrimitives> input = {},
+             const std::span<const ViscousNormalFlux> native_reference = {})
+{
+    Measures table;
+    std::vector<Rate> rates(f.cells.size());
+    for (Index cell = 0; cell < f.cells.size(); ++cell)
+    {
+        const auto zones{f.cell_regions(cell)};
+        const auto volume{f.geometry.cell_volumes()[cell]};
+        const auto r{op.residual().state(cell)};
+        const auto &truth{f.cells[cell]};
+        rates[cell] = components(r);
+        require(r.density == 0, "Viscous mass rate must be zero.");
+        constexpr std::array residual_names{"axial-rate", "radial-rate", "energy-rate"};
+        for (Index k = 0; k < residual_names.size(); ++k)
+            table.add("cell", zones, residual_names.at(k), (rates[cell].at(k) - truth.residual.at(k)) / volume, volume);
+        table.add("cell", zones, "hoop-rate", (op.hoop_sources()[cell] - truth.hoop) / volume, volume);
+        if (!input.empty())
+        {
+            const auto m{input[cell]}, a{truth.mean};
+            table.add("cell", zones, "input-T", m.temperature - a.temperature, volume);
+            table.add("cell", zones, "input-velocity",
+                      std::hypot(m.axial_velocity - a.axial_velocity, m.radial_velocity - a.radial_velocity), volume);
+        }
+    }
+    measure_faces(f, op, input, table, native_reference);
+    const auto proof{check_scatter(f, op.face_fluxes(), rates, op.hoop_sources())};
+    require(proof.local < 5e-10 && proof.global < 1e-12 && proof.axis_flux == 0,
+            "Viscous shared-face signs or balances disagree with independent accumulation.");
+    if (!input.empty())
+        require(proof.adiabatic == 0 && op.boundary_flux().work == 0,
+                "A stationary insulated wall has no heat or work.");
+    table.add("balance", {"all"}, "max-local-scatter", proof.local, 1);
+    table.add("balance", {"all"}, "global", proof.global, 1);
+    table.add("balance", {"all"}, "adiabatic-heat-max", proof.adiabatic, 1);
+    table.add("balance", {"all"}, "axis-flux-max", proof.axis_flux, 1);
+    table.write(f.grid, n, label);
+}
+
+enum class ReferenceSubstitution : std::uint8_t
+{
+    Walls,
+    Interface,
+    Hoop
+};
+
+/// Postprocess the M ledger. The production samples and the assembled residual are left untouched.
+void substitute(const Fixture &f, const Index n, const ReferenceSubstitution location)
+{
+    std::vector<Rate> modified(f.cells.size());
+    for (Index cell = 0; cell < modified.size(); ++cell)
+    {
+        modified[cell] = components(f.op.residual().state(cell));
+        if (location == ReferenceSubstitution::Hoop)
+            modified[cell][1] += f.cells[cell].hoop - f.op.hoop_sources()[cell];
+    }
+    if (location != ReferenceSubstitution::Hoop)
+        for (Index face = 0; face < f.mesh.face_count(); ++face)
+        {
+            const auto adj{f.mesh.face_adjacencies()[face]};
+            const bool replace{location == ReferenceSubstitution::Walls
+                                   ? adj.is_boundary()
+                                   : !adj.is_boundary() &&
+                                         f.mesh.cell_types()[adj.owner] != f.mesh.cell_types()[adj.neighbor]};
+            if (!replace)
+                continue;
+            const auto reference{outward_viscous(f.faces[face])}, current{outward_viscous(f.op.face_fluxes()[face])};
+            for (Index k = 0; k < reference.size(); ++k)
+            {
+                const double change{reference.at(k) - current.at(k)};
+                modified[adj.owner].at(k) += change;
+                if (!adj.is_boundary())
+                    modified[adj.neighbor].at(k) -= change;
+            }
+        }
+    Measures errors;
+    for (Index cell = 0; cell < modified.size(); ++cell)
+    {
+        const auto zones{f.cell_regions(cell)};
+        const double volume{f.geometry.cell_volumes()[cell]};
+        const auto exact_rate{f.cells[cell].residual};
+        errors.add("cell", zones, "energy-rate", (modified[cell][2] - exact_rate[2]) / volume, volume);
+        errors.add("cell", zones, "radial-rate", (modified[cell][1] - exact_rate[1]) / volume, volume);
+    }
+    const auto tag{location == ReferenceSubstitution::Walls       ? "M-exact-walls"
+                   : location == ReferenceSubstitution::Interface ? "M-exact-interface"
+                                                                  : "M-exact-hoop"};
+    errors.write(f.grid, n, tag);
+}
+
+void compare_references(const Fixture &f, const Index n)
+{
+    std::vector<Rate> rates;
+    std::vector<double> hoop;
+    Measures table;
+    for (const auto &cell : f.cells)
+    {
+        rates.push_back(cell.residual);
+        hoop.push_back(cell.hoop);
+        table.add("reference", {"all"}, "subdivision-mean", cell.split_mean_difference, 1);
+        table.add("reference", {"all"}, "subdivision-rate", cell.split_rate_difference, 1);
+        table.add("reference", {"all"}, "volume-relative", cell.volume_error, 1);
+    }
+    const auto proof{check_scatter(f, f.faces, rates, hoop)};
+    require(proof.local < 3e-10 && proof.global < 1e-12,
+            "Independent analytical divergence and boundary integrals disagree.");
+    table.add("reference", {"all"}, "analytic-divergence", proof.local, 1);
+    table.write(f.grid, n, "Qref");
+}
+
+void study()
+{
+    std::cout << "family,N,method,location,region,quantity,count,weight,L2,Linf\n";
+    for (const auto &grid : grids)
+        for (const Index n : {8, 16, 32})
+        {
+            Fixture f{grid, n};
+            compare_references(f, n);
+            AxisymmetricViscousOperator analytical{f.geometry, f.transport, std::nullopt, {}, policy};
+            analytical.assemble_exact(f.exact_faces, f.exact_sources);
+            measure(f, analytical, n, "G");
+            Inputs inputs{f};
+            for (const auto method : {Method::Historical, Method::Moments})
+            {
+                const auto values{inputs.fill(method, f.conservative)};
+                f.op.assemble_primitives(values, {});
+                measure(f, f.op, n, primitive_mean::name(method), values, analytical.face_fluxes());
+            }
+            std::vector<PhysicalPrimitives> exact_means;
+            exact_means.reserve(f.cells.size());
+            for (const auto &cell : f.cells)
+                exact_means.push_back(cell.mean);
+            f.op.assemble_primitives(exact_means, {});
+            measure(f, f.op, n, "M", exact_means, analytical.face_fluxes());
+            if (grid.name == "annulus-quad" || grid.name == "annulus-hybrid-skew" || grid.name == "tube-tri-stretched")
+                substitute(f, n, ReferenceSubstitution::Walls);
+            if (grid.topology == EulerTubeCells::AxialHybrid)
+                substitute(f, n, ReferenceSubstitution::Interface);
+            if (grid.name == "tube-tri-stretched")
+                substitute(f, n, ReferenceSubstitution::Hoop);
+        }
+}
+
+void geometry()
+{
+    std::cout << "family,N,cells,tri,quad,faces,interfaces,h_meridional,h_min,h_max,max_aspect,max_angle_deg,"
+                 "rms_angle_deg,max_wall_chord_deviation,curvature,stretch,skew,min_WLS_rcond\n";
+    for (const auto &grid : grids)
+        for (const Index n : {8, 16, 32})
+        {
+            const auto mesh{build(grid, n)};
+            const AxisymmetricGeometry metric{mesh};
+            const AxisymmetricPhysicalGradients fit{metric, grid.annulus ? PhysicalGradientBasis::Affine
+                                                                         : PhysicalGradientBasis::AxisParity};
+            double area{}, min_h{1}, max_h{}, max_aspect{}, min_condition{1};
+            const auto offsets{mesh.cell_node_offsets()};
+            Index triangles{};
+            for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+            {
+                const double a{mesh.cell_areas()[cell]};
+                area += a;
+                min_h = std::min(min_h, std::sqrt(a));
+                max_h = std::max(max_h, std::sqrt(a));
+                triangles += mesh.cell_types()[cell] == CellType::Triangle;
+                const auto m{fit.metrics()[cell]};
+                min_condition = std::min(min_condition, m.reciprocal_condition);
+                if (!grid.annulus)
+                    min_condition = std::min(min_condition, m.odd_reciprocal_condition);
+                for (const auto face : mesh.cell_faces().subspan(offsets[cell], offsets[cell + 1] - offsets[cell]))
+                {
+                    const auto ds{mesh.face_lengths()[face]};
+                    max_aspect = std::max(max_aspect, ds * ds / a);
+                }
+            }
+            double max_angle{}, angle_square{}, face_area{}, chord{};
+            Index interfaces{};
+            for (Index face = 0; face < mesh.face_count(); ++face)
+            {
+                const auto a{mesh.face_adjacencies()[face]};
+                if (a.is_boundary())
+                {
+                    const auto boundary{mesh.face_boundary_ids()[face]};
+                    if (boundary < 2)
+                    {
+                        const auto m{mesh.face_centers()[face]};
+                        chord = std::max(chord, std::abs(m.y - wall_radius(grid, m.x, boundary == 1)));
+                    }
+                    continue;
+                }
+                interfaces += mesh.cell_types()[a.owner] != mesh.cell_types()[a.neighbor];
+                const auto p{fit.geometry().volume_centers()[a.owner]}, q{fit.geometry().volume_centers()[a.neighbor]};
+                const Vector2 d{q.x - p.x, q.y - p.y};
+                const auto a_f{length(metric.face_area_vectors()[face])};
+                const double cosine{std::abs(physical::dot(physical::normal(mesh, face), d)) / length(d)};
+                const double theta{std::acos(std::min(cosine, 1.0)) * 180 / pi};
+                max_angle = std::max(max_angle, theta);
+                angle_square += a_f * theta * theta;
+                face_area += a_f;
+            }
+            std::cout << grid.name << ',' << n << ',' << mesh.cell_count() << ',' << triangles << ','
+                      << mesh.cell_count() - triangles << ',' << mesh.face_count() << ',' << interfaces << ','
+                      << std::sqrt(area / static_cast<double>(mesh.cell_count())) << ',' << min_h << ',' << max_h << ','
+                      << max_aspect << ',' << max_angle << ',' << std::sqrt(angle_square / face_area) << ',' << chord
+                      << ',' << grid.curvature << ',' << grid.stretch << ',' << grid.skew << ',' << min_condition
+                      << '\n';
+        }
+}
+
+Rate boundary_rate(const Fixture &f)
+{
+    auto q{outward_viscous(f.op.boundary_flux())};
+    const auto hoop{f.op.hoop_sources()};
+    q[1] += std::accumulate(hoop.begin(), hoop.end(), 0.0);
+    for (const auto &cell : f.cells)
+        for (Index k = 0; k < q.size(); ++k)
+            q.at(k) -= cell.residual.at(k);
+    return q;
+}
+
+struct Evolution
+{
+    ConservativeField field;
+    Index steps{};
+    double time{};
+    Rate closure{};
+    std::string_view status{"complete"};
+};
+
+Evolution march(Fixture &f, const Method method, const double end, const Index steps)
+{
+    Inputs inputs{f};
+    Evolution run{f.conservative};
+    ConservativeField stage(f.mesh.cell_count()), candidate(f.mesh.cell_count());
+    std::vector<Rate> first(f.mesh.cell_count());
+    const double dt{end / static_cast<double>(steps)};
+    const auto assemble = [&](const ConservativeField &u) { f.op.assemble_primitives(inputs.fill(method, u), {}); };
+    const auto proposal = [&](ConservativeField &out, const bool combine) {
+        for (Index cell = 0; cell < run.field.size(); ++cell)
+        {
+            auto u{run.field.state(cell)};
+            auto direction{components(f.op.residual().state(cell))};
+            const auto exact_rate{f.cells[cell].residual};
+            for (Index k = 0; k < direction.size(); ++k)
+            {
+                direction.at(k) -= exact_rate.at(k);
+                if (combine)
+                    direction.at(k) = (first[cell].at(k) + direction.at(k)) / 2;
+                else
+                    first[cell].at(k) = direction.at(k);
+            }
+            const double scale{dt / f.geometry.cell_volumes()[cell]};
+            u.momentum_x += scale * direction[0];
+            u.momentum_r += scale * direction[1];
+            u.total_energy_density += scale * direction[2];
+            out.set_state(cell, u);
+        }
+    };
+    std::array<long double, 3> integrated{};
+    try
+    {
+        assemble(run.field);
+        for (; run.steps < steps; ++run.steps)
+        {
+            const auto b0{boundary_rate(f)};
+            proposal(stage, false);
+            assemble(stage);
+            const auto b1{boundary_rate(f)};
+            proposal(candidate, true);
+            assemble(candidate);
+            for (Index cell = 0; cell < candidate.size(); ++cell)
+                run.field.set_state(cell, candidate.state(cell));
+            for (Index k = 0; k < integrated.size(); ++k)
+                integrated.at(k) += static_cast<long double>(dt) * (b0.at(k) + b1.at(k)) / 2;
+            run.time = static_cast<double>(run.steps + 1) * dt;
+        }
+    }
+    catch (const ViscousTemperatureError &)
+    {
+        run.status = "trace-rejected";
+    }
+    catch (const EulerStateAdmissibilityError &)
+    {
+        run.status = "state-rejected";
+    }
+    std::array<long double, 3> change{};
+    for (Index cell = 0; cell < run.field.size(); ++cell)
+    {
+        const auto initial{components(f.conservative.state(cell))}, last{components(run.field.state(cell))};
+        for (Index k = 0; k < change.size(); ++k)
+            change.at(k) += static_cast<long double>(f.geometry.cell_volumes()[cell]) * (last.at(k) - initial.at(k));
+        require(run.field.density()[cell] == f.conservative.density()[cell], "Viscous-only evolution changed density.");
+    }
+    for (Index k = 0; k < change.size(); ++k)
+        run.closure.at(k) = static_cast<double>(change.at(k) - integrated.at(k));
+    require(std::ranges::all_of(run.closure, [](const double q) { return std::abs(q) < 2e-12; }),
+            "The accepted-state viscous trajectory violates its balance.");
+    return run;
+}
+
+void trajectory_errors(const Fixture &f, const Evolution &a, const ConservativeField &b, const Index n,
+                       const std::string_view label, const Index steps)
+{
+    Measures norms;
+    double min_temperature{std::numeric_limits<double>::infinity()}, max_temperature{};
+    for (Index cell = 0; cell < a.field.size(); ++cell)
+    {
+        const auto u{components(a.field.state(cell))}, v{components(b.state(cell))};
+        const auto q{primitive_mean::decode(f.gas, a.field.state(cell))},
+            p{primitive_mean::decode(f.gas, b.state(cell))};
+        min_temperature = std::min(min_temperature, q.temperature);
+        max_temperature = std::max(max_temperature, q.temperature);
+        const auto zones{f.cell_regions(cell)};
+        const auto vol{f.geometry.cell_volumes()[cell]};
+        norms.add("trajectory", zones, "temperature", q.temperature - p.temperature, vol);
+        norms.add("trajectory", zones, "energy", u[2] - v[2], vol);
+        norms.add("trajectory", zones, "momentum", std::hypot(u[0] - v[0], u[1] - v[1]), vol);
+    }
+    for (const auto &[key, norm] : norms.values)
+    {
+        const auto &[location, region, field]{key};
+        const double balance{std::max({std::abs(a.closure[0]), std::abs(a.closure[1]), std::abs(a.closure[2])})};
+        std::cout << f.grid.name << ',' << n << ',' << label << ',' << region << ',' << field << ',' << steps << ','
+                  << a.steps << ',' << (a.status == "complete" ? 0 : 1) << ',' << a.status << ',' << a.time << ','
+                  << std::sqrt(norm.square / norm.weight) << ',' << norm.maximum << ',' << min_temperature << ','
+                  << max_temperature << ',' << balance << '\n';
+    }
+}
+
+void trajectories()
+{
+    std::cout
+        << "family,N,comparison,region,quantity,requested,steps,rejections,status,time,L2,Linf,Tmin,Tmax,balance\n";
+    constexpr Index n{16};
+    constexpr double end{.0002};
+    for (const auto &grid : grids)
+    {
+        if (grid.name != "annulus-quad" && grid.name != "tube-tri-stretched" && grid.name != "annulus-hybrid-skew")
+            continue;
+        Fixture f{grid, n};
+        const Index steps{grid.name == "tube-tri-stretched" ? 16U : 8U};
+        const auto h0{march(f, Method::Historical, end, steps)}, h1{march(f, Method::Historical, end, 2 * steps)};
+        const auto a0{march(f, Method::Moments, end, steps)}, a1{march(f, Method::Moments, end, 2 * steps)};
+        trajectory_errors(f, h1, f.conservative, n, "H-exact", 2 * steps);
+        trajectory_errors(f, a1, f.conservative, n, "A-exact", 2 * steps);
+        if (h0.steps == steps && h1.steps == 2 * steps)
+            trajectory_errors(f, h1, h0.field, n, "H-step", 2 * steps);
+        if (a0.steps == steps && a1.steps == 2 * steps)
+            trajectory_errors(f, a1, a0.field, n, "A-step", 2 * steps);
+        if (a1.steps == 2 * steps && h1.steps == 2 * steps)
+            trajectory_errors(f, a1, h1.field, n, "A-H", 2 * steps);
+    }
+}
+
+void costs()
+{
+    constexpr Index n{32};
+    constexpr Index repetitions{20};
+    const auto &grid{grids.back()};
+    Fixture f{grid, n};
+    Inputs inputs{f};
+    for (const auto method : {Method::Historical, Method::Moments})
+        f.op.assemble_primitives(inputs.fill(method, f.conservative), {});
+    std::cout << "batch,method,cells,faces,ms_per_call,observable\n";
+    for (Index k = 0; k < 9; ++k)
+        for (const auto method : k % 2 == 0 ? std::array{Method::Historical, Method::Moments}
+                                            : std::array{Method::Moments, Method::Historical})
+        {
+            double observable{};
+            const auto start{Clock::now()};
+            for (Index j = 0; j < repetitions; ++j)
+            {
+                f.op.assemble_primitives(inputs.fill(method, f.conservative), {});
+                observable += f.op.boundary_flux().heat_out;
+            }
+            const auto elapsed{std::chrono::duration<double, std::milli>(Clock::now() - start).count()};
+            std::cout << k << ',' << primitive_mean::name(method) << ',' << f.mesh.cell_count() << ','
+                      << f.mesh.face_count() << ',' << elapsed / repetitions << ',' << observable << '\n';
+        }
+}
+
+void symbolic_samples()
+{
+    std::cout << "x,r,rho,u,v,T,ux,ur,vx,vr,hoop,Tx,Tr,visc_x,visc_r,visc_E\n";
+    for (const auto x : {.13, .32, .59, .81})
+        for (const auto r : {.31, .45, .78, 1.19})
+        {
+            const auto q{curved({x, r}, .16)};
+            const auto &s{q.sample};
+            const auto &d{s.velocity_gradient};
+            const auto y{viscous::viscous_rate(q, viscosity, conductivity)};
+            std::cout << x << ',' << r << ',' << q.density << ',' << s.value.axial_velocity << ','
+                      << s.value.radial_velocity << ',' << s.value.temperature << ',' << d.axial.x << ',' << d.axial.y
+                      << ',' << d.radial.x << ',' << d.radial.y << ',' << d.radial_velocity_over_radius << ','
+                      << s.temperature_gradient.x << ',' << s.temperature_gradient.y << ',' << y.momentum_x << ','
+                      << y.momentum_r << ',' << y.total_energy_density << '\n';
+        }
+}
+
+void controls()
+{
+    for (const auto &grid : {grids.front(), grids.back()})
+    {
+        constexpr Index n{6};
+        Fixture f{grid, n};
+        compare_references(f, n);
+        for (const auto &cell : f.cells)
+            require(cell.split_mean_difference < 3e-13 && cell.split_rate_difference < 3e-13 &&
+                        cell.volume_error < 2e-14,
+                    "Independent quadrature subdivision or revolved volume mismatch.");
+        Inputs inputs{f};
+        for (const auto method : {Method::Historical, Method::Moments})
+        {
+            const auto input{inputs.fill(method, f.conservative)};
+            f.op.assemble_primitives(input, {});
+            measure(f, f.op, n, primitive_mean::name(method), input);
+            require(std::abs(f.op.boundary_flux().heat_out) > 1e-4, "Manufactured walls need a resolvable heat flux.");
+            if (method == Method::Historical)
+            {
+                const auto rates{f.op.residual()};
+                const auto faces{f.op.face_fluxes()};
+                const std::vector<ViscousNormalFlux> fitted(faces.begin(), faces.end());
+                f.op.assemble_conservative(f.conservative, f.gas, {});
+                require(std::ranges::equal(fitted, f.op.face_fluxes()),
+                        "Historical face flux differs from production.");
+                for (Index cell = 0; cell < rates.size(); ++cell)
+                    require(components(rates.state(cell)) == components(f.op.residual().state(cell)),
+                            "Historical cell rate differs from production.");
+            }
+        }
+    }
+}
+} // namespace
+
+int main(const int argc, char **argv)
+try
+{
+    std::cout << std::setprecision(16);
+    const std::string_view command{argc == 2 ? argv[1] : ""};
+    if (command == "study")
+        study();
+    else if (command == "geometry")
+        geometry();
+    else if (command == "time")
+        trajectories();
+    else if (command == "costs")
+        costs();
+    else if (command == "symbolic-samples")
+        symbolic_samples();
+    else if (command == "controls")
+        controls();
+    else
+        throw std::invalid_argument("Select controls, study, geometry, time, costs or symbolic-samples.");
+}
+catch (const std::exception &error)
+{
+    std::cerr << "Viscous spatial study: " << error.what() << '\n';
+    return 1;
+}
