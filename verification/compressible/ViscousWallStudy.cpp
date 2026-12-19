@@ -1,4 +1,5 @@
 #include "cfd/compressible/spatial/detail/AxisymmetricEulerSpatialOperator.hpp"
+#include "support/PrimitiveMeanReconstruction.hpp"
 #include "support/ViscousWallCases.hpp"
 
 #include <algorithm>
@@ -368,6 +369,149 @@ void mean_identity(const CaseData &c)
     }
 }
 
+void primitive_fit_errors(const CaseData &c, const AxisymmetricViscousOperator &op, const std::string_view label,
+                          const std::span<const PhysicalPrimitives> means)
+{
+    const AxisymmetricPhysicalGradients gradients(c.geometry, c.basis());
+    std::vector<PhysicalGradientPolynomial> polynomials(means.size());
+    gradients.fit_into(means, polynomials);
+    constexpr std::array names{"mean-ux", "mean-ur", "mean-T", "point-T",
+                               "grad-ux", "grad-ur", "grad-T", "hoop-strain"};
+    constexpr std::array places{"all", "interior", "first-ring", "wall", "corner"};
+    std::array<std::array<Norm, names.size()>, places.size()> cell_errors{};
+    const auto distance = [](const Vector2 a, const Vector2 b) { return std::hypot(a.x - b.x, a.y - b.y); };
+    for (Index cell = 0; cell < c.mesh.cell_count(); ++cell)
+    {
+        const auto center{gradients.geometry().volume_centers()[cell]};
+        const auto q{gradients.sample_cell(cell, center, polynomials[cell])}, exact{c.local(center).sample};
+        const auto w{means[cell]}, m{c.data.means[cell]};
+        const auto u{q.velocity_gradient}, v{exact.velocity_gradient};
+        const std::array errors{w.axial_velocity - m.axial_velocity,
+                                w.radial_velocity - m.radial_velocity,
+                                w.temperature - m.temperature,
+                                q.value.temperature - exact.value.temperature,
+                                distance(u.axial, v.axial),
+                                distance(u.radial, v.radial),
+                                distance(q.temperature_gradient, exact.temperature_gradient),
+                                u.radial_velocity_over_radius - v.radial_velocity_over_radius};
+        for (const auto i : {Index{}, static_cast<Index>(region(c.mesh, cell))})
+            for (Index k = 0; k < errors.size(); ++k)
+                cell_errors.at(i).at(k).add(errors.at(k), c.geometry.cell_volumes()[cell]);
+    }
+    for (Index i = 0; i < places.size(); ++i)
+        for (Index k = 0; k < names.size(); ++k)
+            emit(c.run, "cell-fit", label, places.at(i), names.at(k), cell_errors.at(i).at(k));
+
+    constexpr std::array face_names{"point-T", "full-grad-T", "normal-T",   "uncorrected-normal-T",
+                                    "stress",  "traction",    "hoop-stress"};
+    std::array<std::array<Norm, face_names.size()>, 2> face_errors{};
+    const ConstantMolecularTransport properties{c.mu, conductivity};
+    for (Index face = 0; face < c.mesh.face_count(); ++face)
+    {
+        const auto a{c.mesh.face_adjacencies()[face]};
+        if (a.is_boundary())
+            continue;
+        const auto n{physical::normal(c.mesh, face)};
+        const bool near_axis{region(c.mesh, a.owner) == Region::FirstRing ||
+                             region(c.mesh, a.neighbor) == Region::FirstRing};
+        for (const auto [point, weight] : op.quadrature().face_points(face))
+        {
+            const auto v{c.local(point).sample};
+            const auto u{gradients.sample_internal_face(face, point, polynomials)};
+            const auto p{gradients.sample_cell(a.owner, point, polynomials[a.owner])};
+            const auto q{gradients.sample_cell(a.neighbor, point, polynomials[a.neighbor])};
+            const auto normal = [&](const PhysicalGradientSample &s) {
+                return physical::dot(s.temperature_gradient, n);
+            };
+            const auto su{stokes_stress(u.velocity_gradient, properties)},
+                sv{stokes_stress(v.velocity_gradient, properties)};
+            const auto du{su.axial_normal - sv.axial_normal}, dr{su.radial_normal - sv.radial_normal};
+            const auto ds{su.axial_radial - sv.axial_radial}, dh{su.hoop_normal - sv.hoop_normal};
+            const std::array errors{u.value.temperature - v.value.temperature,
+                                    distance(u.temperature_gradient, v.temperature_gradient),
+                                    normal(u) - normal(v),
+                                    (normal(p) + normal(q)) / 2 - normal(v),
+                                    std::hypot(std::hypot(du, dr), std::hypot(dh, std::sqrt(2.) * ds)),
+                                    std::hypot(du * n.x + ds * n.y, ds * n.x + dr * n.y),
+                                    dh};
+            for (Index k = 0; k < errors.size(); ++k)
+            {
+                face_errors[0].at(k).add(errors.at(k), weight);
+                if (near_axis)
+                    face_errors[1].at(k).add(errors.at(k), weight);
+            }
+        }
+    }
+    for (Index i = 0; i < face_errors.size(); ++i)
+        for (Index k = 0; k < face_names.size(); ++k)
+            emit(c.run, "face-fit", label, i == 0 ? "inner-faces" : "near-axis-faces", face_names.at(k),
+                 face_errors.at(i).at(k));
+
+    Norm hoop;
+    for (Index cell = 0; cell < c.mesh.cell_count(); ++cell)
+    {
+        const double volume{c.geometry.cell_volumes()[cell]};
+        hoop.add((op.hoop_sources()[cell] - c.exact.hoop_sources()[cell]) / volume, volume);
+    }
+    emit(c.run, "same-quadrature", label, "all", "hoop-source", hoop);
+}
+
+void primitive_means(const Run run)
+{
+    CaseData c(run);
+    c.exact.assemble_exact(c.data.exact_faces, c.data.exact_sources);
+    errors(c, c.exact, "exact", "G", {});
+    const bool projected{run.stretch != 0};
+    const ViscousWallConfiguration cfg{c.laws, projected ? WallNormalGradient::ProjectedOwner
+                                                         : WallNormalGradient::PolynomialMoments};
+    AxisymmetricViscousOperator op(c.geometry, {c.mu, conductivity}, cfg);
+    const AxisymmetricViscousWalls wall(c.geometry, op.quadrature(), cfg);
+    primitive_mean::Reconstruction reconstruct{c.geometry, {1.5, 1}, run.tube};
+    reconstruct.fit(c.data.conservative);
+    std::vector<PhysicalPrimitives> data(c.mesh.cell_count()), favre(data.size());
+    for (Index cell = 0; cell < c.mesh.cell_count(); ++cell)
+    {
+        const auto temperature{integrate_axisymmetric_cell<1>(
+                                   c.mesh, cell,
+                                   [&](const long double x, const long double r) {
+                                       const auto q{c.local({static_cast<double>(x), static_cast<double>(r)})};
+                                       return std::array<long double, 1>{q.density * q.sample.value.temperature};
+                                   })
+                                   .volume_average()
+                                   .front()};
+        favre[cell] = {c.decoded[cell].axial_velocity, c.decoded[cell].radial_velocity,
+                       static_cast<double>(temperature / c.data.conservative.density()[cell])};
+    }
+    const auto measure = [&](const std::string_view name, const std::span<const PhysicalPrimitives> means) {
+        op.assemble_primitives(means, {});
+        errors(c, op, projected ? "projected-owner" : "moments", name, means, &wall);
+        primitive_fit_errors(c, op, name, means);
+    };
+    measure("P", c.data.centers);
+    measure("M", c.data.means);
+    measure("F", favre);
+    measure("C-decoded", c.decoded);
+    for (const auto method : primitive_mean::methods)
+    {
+        reconstruct.convert(method, c.data.conservative, data);
+        measure(primitive_mean::name(method), data);
+    }
+    mean_identity(c);
+}
+
+void primitive_study()
+{
+    std::cout << "family,N,method,data,region,quantity,L1,L2,Linf\n";
+    for (const Index n : {16, 32})
+        frozen({"annulus-wls-witness", n, Profile::Manufactured, false, true});
+    for (const Index n : {8, 16, 32, 64})
+        primitive_means({"annulus-mms", n, Profile::Manufactured, false, true});
+    for (const Index n : {8, 16, 32})
+        primitive_means({"tube-mms", n, Profile::Manufactured, true, true});
+    primitive_means({"tube-stretched", 16, Profile::Manufactured, true, true, 1.0});
+    primitive_means({"annulus-log", 16, Profile::LogHeat, false, false});
+}
+
 void study()
 {
     std::cout << "family,N,method,data,region,quantity,L1,L2,Linf\n";
@@ -457,6 +601,8 @@ try
     const std::string_view command{argv[1]};
     if (command == "study")
         study();
+    else if (command == "primitive-means")
+        primitive_study();
     else if (command == "costs")
         costs();
     else

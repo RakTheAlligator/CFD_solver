@@ -1,4 +1,5 @@
 #include "support/PhysicalGradientCases.hpp"
+#include "support/PrimitiveMeanReconstruction.hpp"
 
 #include "cfd/compressible/transport/ConstantMolecularTransport.hpp"
 #include "cfd/geometry/FiniteVolumeFaceGeometry.hpp"
@@ -56,11 +57,12 @@ enum class Region : std::uint8_t
     InternalFaces,
     NearAxisFaces,
     Walls,
-    AxisLine
+    AxisLine,
+    MixedInterface
 };
 
 constexpr std::array region_names{"cells",           "axis-cells", "corner-cells", "internal-faces",
-                                  "near-axis-faces", "wall-faces", "axis-line"};
+                                  "near-axis-faces", "wall-faces", "axis-line",    "tri-quad-interfaces"};
 constexpr std::array quantity_names{"grad-ux",   "grad-ur",  "grad-T", "hoop-rate", "normal-ux",
                                     "normal-ur", "normal-T", "stress", "heat"};
 using NormTable = std::array<std::array<Norm, quantity_names.size()>, region_names.size()>;
@@ -127,7 +129,9 @@ std::string_view input_name(const Input input)
 
 void study_sample(const Family &family, const Index level, const Mesh &mesh, const AxisymmetricGeometry &geometry,
                   const AxisymmetricPhysicalGradients &gradient, const std::span<const PhysicalBoundaryRow> rows,
-                  const Profile profile, const Input input, const std::string_view weights)
+                  const Profile profile, const Input input, const std::string_view weights,
+                  const std::span<const PhysicalPrimitives> experimental = {},
+                  const std::string_view experimental_name = {}, const bool mixed_interfaces = false)
 {
     const auto boundary_data{boundary_values(mesh, gradient, rows, profile)};
     const auto centers{gradient.geometry().volume_centers()};
@@ -143,7 +147,9 @@ void study_sample(const Family &family, const Index level, const Mesh &mesh, con
     for (Index cell = 0; cell < mesh.cell_count(); ++cell)
     {
         const auto mean{analytical_mean(mesh, cell, profile)};
-        if (input == Input::ExactPrimitive)
+        if (!experimental.empty())
+            means[cell] = experimental[cell];
+        else if (input == Input::ExactPrimitive)
             means[cell] = mean;
         else if (input == Input::PlanarCenter)
             means[cell] = exact(mesh.cell_centers()[cell], profile).value;
@@ -199,6 +205,8 @@ void study_sample(const Family &family, const Index level, const Mesh &mesh, con
             record_errors(table, Region::InternalFaces, area, q, ref, n);
             if (axis && (axis_contact[owner] || axis_contact[neighbor]))
                 record_errors(table, Region::NearAxisFaces, area, q, ref, n);
+            if (mixed_interfaces && mesh.cell_types()[owner] != mesh.cell_types()[neighbor])
+                record_errors(table, Region::MixedInterface, area, q, ref, n);
         }
     }
     double volume{}, min_even{1}, min_odd{1};
@@ -220,8 +228,9 @@ void study_sample(const Family &family, const Index level, const Mesh &mesh, con
             const auto e{table.at(i).at(j)};
             if (e.weight == 0 || (i <= static_cast<std::size_t>(Region::CornerCells) && j >= 4 && j <= 6))
                 continue;
-            std::cout << family.name << ',' << level << ',' << label << ',' << input_name(input) << ',' << weights
-                      << ',' << region_names.at(i) << ',' << quantity_names.at(j) << ',' << e.sum / e.weight << ','
+            std::cout << family.name << ',' << level << ',' << label << ','
+                      << (experimental.empty() ? input_name(input) : experimental_name) << ',' << weights << ','
+                      << region_names.at(i) << ',' << quantity_names.at(j) << ',' << e.sum / e.weight << ','
                       << std::sqrt(e.square / e.weight) << ',' << e.maximum << ',' << e.weight << ','
                       << std::sqrt(conversion_square / volume) << ',' << min_even << ',' << min_odd << ',' << expanded
                       << '\n';
@@ -252,6 +261,44 @@ void study()
                     study_sample(family, n, mesh, geometry, gradient, rows, Profile::Smooth, input, label);
             }
         }
+}
+
+void primitive_study()
+{
+    using namespace cfd::verification::primitive_mean;
+    std::cout << "family,N,profile,input,weights,region,quantity,L1,L2,Linf,weight,primitive_input_L2,rcond,odd_rcond,"
+                 "expanded\n";
+    for (const auto &family : families)
+    {
+        if (family.name != "skew-quad" && family.name != "axis-hybrid" && family.name != "stretched-curved-tri")
+            continue;
+        const bool parity{family.grid.inner_radius == 0};
+        const auto basis{parity ? PhysicalGradientBasis::AxisParity : PhysicalGradientBasis::Affine};
+        for (const Index n : {8, 16, 32})
+        {
+            const auto mesh{make_mesh(n, family.grid)};
+            const AxisymmetricGeometry geometry{mesh};
+            const auto rows{boundary_rows(geometry, PhysicalBoundaryRow::Value)};
+            const AxisymmetricPhysicalGradients gradient{geometry, basis, PhysicalGradientWeight::InverseDistance,
+                                                         rows};
+            constexpr auto profile{Profile::Smooth};
+            constexpr auto weight{"inverse-length"};
+            for (const auto input : {Input::ExactPrimitive, Input::ConservativeProxy})
+                study_sample(family, n, mesh, geometry, gradient, rows, profile, input, weight, {}, {}, true);
+            Reconstruction reconstruct{geometry, {1.5, 1}, parity};
+            ConservativeField state{mesh.cell_count()};
+            std::vector<PhysicalPrimitives> data(mesh.cell_count());
+            for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+                set_exact_conservative_mean(mesh, cell, profile, state);
+            reconstruct.fit(state);
+            for (const auto method : {Method::Moments, Method::ConservativeQuadrature, Method::PrimitiveMoments})
+            {
+                reconstruct.convert(method, state, data);
+                study_sample(family, n, mesh, geometry, gradient, rows, profile, Input::ExactPrimitive, weight, data,
+                             name(method), true);
+            }
+        }
+    }
 }
 
 enum class ScalarProfile : std::uint8_t
@@ -388,8 +435,10 @@ int main(int argc, char **argv)
             study();
         else if (mode == "diffusion")
             diffusion();
+        else if (mode == "primitive-means")
+            primitive_study();
         else
-            throw std::invalid_argument("Select study or diffusion.");
+            throw std::invalid_argument("Select study, diffusion or primitive-means.");
     }
     catch (const std::exception &error)
     {
