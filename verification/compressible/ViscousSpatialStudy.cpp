@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <cstdint>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -760,6 +761,463 @@ void wall_plateau()
         }
 }
 
+using WallNormals = std::array<double, 2>;
+
+WallNormals isothermal_normals(const Fixture &f, const Index face, const std::span<const PhysicalPrimitives> means,
+                               const PhysicalGradientPolynomial &owner_fit)
+{
+    const auto adj{f.mesh.face_adjacencies()[face]};
+    const auto n{physical::normal(f.mesh, face)};
+    const auto points{f.op.quadrature().face_points(face)};
+    require(points.size() == 2 && f.walls.is_wall(face), "Two-point isothermal witness requires a solid face.");
+    WallNormals result{};
+    for (Index q = 0; q < points.size(); ++q)
+    {
+        const auto p{points[q].point};
+        const auto owner{f.gradients.sample_cell(adj.owner, p, owner_fit)};
+        const auto wall{f.walls.boundary_sample(face, q, p.y, means, owner)};
+        require(!wall.insulated && wall.state.value.temperature == 3,
+                "The witness requires the original Dirichlet law.");
+        result.at(q) = physical::dot(wall.state.temperature_gradient, n);
+    }
+    return result;
+}
+
+bool isothermal_face(const Fixture &f, const Index face)
+{
+    return f.mesh.face_adjacencies()[face].is_boundary() && f.walls.is_wall(face) &&
+           f.mesh.face_boundary_ids()[face] < 2;
+}
+
+double wall_heat(const Fixture &f, const Index face, const WallNormals g)
+{
+    const auto points{f.op.quadrature().face_points(face)};
+    return -conductivity * (g[0] * points[0].weight + g[1] * points[1].weight);
+}
+
+/// Two positive perturbations check the local affine action on the admitted
+/// branch. Store the support at the two points even if it cancels in the face sum.
+void wall_impulses(const Fixture &f, const Index divisions)
+{
+    const WallTable table{f.grid.name, "impulse", divisions};
+    std::vector<PhysicalPrimitives> means(f.cells.size(), {0, 0, 3});
+    std::vector<PhysicalGradientPolynomial> fit(means.size());
+    f.gradients.fit_into(means, fit);
+    for (Index face = 0; face < f.mesh.face_count(); ++face)
+        if (isothermal_face(f, face))
+        {
+            const auto owner{f.mesh.face_adjacencies()[face].owner};
+            require(isothermal_normals(f, face, means, fit[owner]) == WallNormals{}, "Constant thermal wall flux.");
+        }
+    for (unsigned scale : {16U, 32U})
+        for (Index cell = 0; cell < means.size(); ++cell)
+        {
+            means[cell].temperature += 1. / scale;
+            f.gradients.fit_into(means, fit);
+            for (Index face = 0; face < f.mesh.face_count(); ++face)
+            {
+                if (!isothermal_face(f, face))
+                    continue;
+                const auto owner{f.mesh.face_adjacencies()[face].owner};
+                auto g{isothermal_normals(f, face, means, fit[owner])};
+                for (auto &v : g)
+                    v *= scale;
+                if (g == WallNormals{})
+                    continue;
+                const auto label{scale == 16 ? "impulse-16" : "impulse-32"};
+                // The weight column stores the cell ID plus one for these rows.
+                table.row(label, face, "stencil", "g0", cell + 1, g[0]);
+                table.row(label, face, "stencil", "g1", cell + 1, g[1]);
+                table.row(label, face, "stencil", "Q", cell + 1, wall_heat(f, face, g));
+            }
+            means[cell].temperature = 3;
+        }
+}
+
+struct TubeTrace
+{
+    int radial_power;
+
+    [[nodiscard]] static double envelope(const double x)
+    {
+        return .1 * (1 + .4 * std::cos(2 * pi * x));
+    }
+
+    [[nodiscard]] static double envelope_mean(const double a, const double b)
+    {
+        return .1 + .04 * (std::sin(2 * pi * b) - std::sin(2 * pi * a)) / (2 * pi * (b - a));
+    }
+
+    [[nodiscard]] double radial_derivative(const double x) const
+    {
+        return -radial_power * envelope(x);
+    }
+
+    [[nodiscard]] double mean_radial_derivative(const double a, const double b) const
+    {
+        return -radial_power * envelope_mean(a, b);
+    }
+
+    void means(const Fixture &f, std::span<PhysicalPrimitives> values, const bool historical) const
+    {
+        const auto offsets{f.mesh.cell_node_offsets()};
+        ConservativeField state(values.size());
+        for (Index cell = 0; cell < values.size(); ++cell)
+        {
+            const auto ids{f.mesh.cell_nodes().subspan(offsets[cell], offsets[cell + 1] - offsets[cell])};
+            const auto a{f.mesh.nodes()[ids[0]]}, c{f.mesh.nodes()[ids[2]]};
+            const double moment{2 * (std::pow(c.y, radial_power + 2) - std::pow(a.y, radial_power + 2)) /
+                                ((radial_power + 2) * (c.y * c.y - a.y * a.y))};
+            const double t{3 + envelope_mean(a.x, c.x) * (1 - moment)};
+            values[cell] = {0, 0, t};
+            state.set_state(cell, f.gas.to_conservative({1, 0, 0, t}));
+        }
+        // With rho=1 and zero velocities, pressure is T for the fixture gas.
+        if (historical)
+            decode_physical_primitives(state, f.gas, values);
+    }
+};
+
+void wall_identity_case(Fixture &f, const Index divisions, const std::optional<TubeTrace> tube = std::nullopt)
+{
+    std::vector<PhysicalPrimitives> means(f.cells.size());
+    std::vector<PhysicalGradientPolynomial> fit(f.cells.size());
+    const auto offsets{f.mesh.cell_node_offsets()};
+    for (const bool historical : {false, true})
+    {
+        const WallTable table{f.grid.name, historical ? "H" : "M", divisions};
+        if (tube)
+            tube->means(f, means, historical);
+        else if (historical)
+            decode_physical_primitives(f.conservative, f.gas, means);
+        else
+            for (Index cell = 0; cell < means.size(); ++cell)
+                means[cell] = f.cells[cell].mean;
+        f.op.assemble_primitives(means, {});
+        f.gradients.fit_into(means, fit);
+        for (Index cell = 0; cell < means.size(); ++cell)
+        {
+            const auto v{f.geometry.cell_volumes()[cell]};
+            const auto p{f.gradients.geometry().volume_centers()[cell]};
+            const auto r2{integrate_axisymmetric_cell<1>(f.mesh, cell, [](long double, long double r) {
+                              return std::array{r * r};
+                          }).volume_average()[0]};
+            table.row("cell", cell, "data", "temperature", v, means[cell].temperature);
+            table.row("cell", cell, "data", "mean-x", v, p.x);
+            table.row("cell", cell, "data", "mean-r", v, p.y);
+            table.row("cell", cell, "data", "mean-rr", v, r2);
+            const auto ids{f.mesh.cell_nodes().subspan(offsets[cell], offsets[cell + 1] - offsets[cell])};
+            for (Index j = 0; j < ids.size(); ++j)
+            {
+                const auto q{f.mesh.nodes()[ids[j]]};
+                table.row("node-x", cell, "data", "vertex", j + 1, q.x);
+                table.row("node-r", cell, "data", "vertex", j + 1, q.y);
+            }
+        }
+        long double rate_sum{}, heat_sum{};
+        for (Index cell = 0; cell < means.size(); ++cell)
+            rate_sum += f.op.residual().state(cell).total_energy_density;
+        for (Index face = 0; face < f.mesh.face_count(); ++face)
+        {
+            if (!f.walls.is_wall(face))
+                continue;
+            const auto flux{f.op.face_fluxes()[face]};
+            require(flux.work == 0, "A stationary wall must have zero work.");
+            heat_sum += flux.heat_out;
+            if (!isothermal_face(f, face))
+            {
+                require(flux.heat_out == 0, "An adiabatic wall must have zero heat.");
+                continue;
+            }
+            const auto cell{f.mesh.face_adjacencies()[face].owner};
+            const auto n{physical::normal(f.mesh, face)};
+            const auto points{f.op.quadrature().face_points(face)};
+            const double area{length(f.geometry.face_area_vectors()[face])};
+            const std::string_view patch{f.mesh.face_boundary_ids()[face] == 0 ? "inner" : "outer"};
+            const auto g{isothermal_normals(f, face, means, fit[cell])};
+            const auto ids{f.mesh.faces()[face].node_ids};
+            const auto a{f.mesh.nodes()[ids[0]]}, b{f.mesh.nodes()[ids[1]]};
+            const double analytic_heat{tube ? -conductivity * area * tube->mean_radial_derivative(a.x, b.x)
+                                            : f.faces[face].heat_out};
+            const auto qh{f.op.face_fluxes()[face].heat_out};
+            const double volume{f.geometry.cell_volumes()[cell]};
+            require(std::abs(wall_heat(f, face, g) - qh) < 3e-14, "Recovered heat differs from the production ledger.");
+            const auto face_value = [&](const std::string_view what, const double value) {
+                table.row("face", face, patch, what, area, value);
+            };
+            face_value("owner", static_cast<double>(cell));
+            face_value("nx", n.x);
+            face_value("nr", n.y);
+            face_value("length", f.mesh.face_lengths()[face]);
+            face_value("distance",
+                       physical::dot(n, {points[0].point.x - f.gradients.geometry().volume_centers()[cell].x,
+                                         points[0].point.y - f.gradients.geometry().volume_centers()[cell].y}));
+            face_value("owner-volume", volume);
+            face_value("Q-historical", qh);
+            face_value("Q-reference", analytic_heat);
+            face_value("R-wall-integrated", -qh);
+            face_value("R-wall-normalized", -qh / volume);
+            face_value("R-wall-error-normalized", (analytic_heat - qh) / volume);
+            if (!tube)
+            {
+                const auto rate{f.op.residual().state(cell).total_energy_density};
+                face_value("R-cell-normalized", rate / volume);
+                face_value("R-cell-reference", f.cells[cell].residual[2] / volume);
+            }
+            for (Index j = 0; j < points.size(); ++j)
+            {
+                const auto p{points[j].point};
+                const auto q{tube ? tube->radial_derivative(p.x)
+                                  : physical::dot(exact(f.grid, p).sample.temperature_gradient, n)};
+                const auto region{j == 0 ? "q0" : "q1"};
+                table.row("point", face, region, "x", points[j].weight, p.x);
+                table.row("point", face, region, "r", points[j].weight, p.y);
+                table.row("point", face, region, "historical-normal", points[j].weight, g.at(j));
+                table.row("point", face, region, "reference-normal", points[j].weight, q);
+            }
+        }
+        require(std::abs(rate_sum + heat_sum) < 3e-14L, "Wall identity fixture energy balance.");
+        table.row("balance", 0, "domain", "energy", 1, rate_sum + heat_sum);
+    }
+}
+
+void wall_identity()
+{
+    std::cout << "family,N,input,location,entity,region,quantity,weight,value\n";
+    for (const auto &grid : {grids.front(), grids.at(4)})
+    {
+        Fixture f{grid, 8};
+        wall_identity_case(f, 8);
+        wall_impulses(f, 8);
+    }
+    Fixture fine{grids.at(4), 32};
+    wall_identity_case(fine, 32);
+    constexpr Grid stretched{"tube-trace-stretched", EulerTubeCells::Quad, 0, 1.7};
+    Fixture f{stretched, 8};
+    wall_identity_case(f, 8, TubeTrace{2});
+    constexpr Grid higher{"tube-quartic-stretched", EulerTubeCells::Quad, 0, 1.7};
+    Fixture g{higher, 8};
+    wall_identity_case(g, 8, TubeTrace{4});
+}
+
+void wall_thermal_geometry()
+{
+    std::cout << "family,N,input,location,entity,region,quantity,weight,value\n";
+    constexpr Index n{6};
+    Fixture f{grids.at(4), n};
+    wall_identity_case(f, n);
+    wall_impulses(f, n);
+}
+
+enum class FluxPart : std::uint8_t
+{
+    RingRing,
+    RingCross,
+    RingEnd,
+    Band,
+    Transition,
+    Halo,
+    Other,
+    Wall,
+    Hoop,
+    Count
+};
+
+constexpr unsigned bit(const FluxPart part)
+{
+    return 1U << static_cast<unsigned>(part);
+}
+
+struct LedgerReplacement
+{
+    std::string_view name;
+    unsigned parts{};
+};
+
+constexpr auto near_axis_faces{bit(FluxPart::RingRing) | bit(FluxPart::RingCross) | bit(FluxPart::RingEnd)};
+constexpr auto exact_parts{bit(FluxPart::Count) - 1};
+constexpr std::array axis_replacements{
+    LedgerReplacement{"historical", 0},
+    LedgerReplacement{"exact-hoop", bit(FluxPart::Hoop)},
+    LedgerReplacement{"exact-ring-ring", bit(FluxPart::RingRing)},
+    LedgerReplacement{"exact-ring-cross", bit(FluxPart::RingCross)},
+    LedgerReplacement{"exact-ring-end", bit(FluxPart::RingEnd)},
+    LedgerReplacement{"exact-ring-faces", near_axis_faces},
+    LedgerReplacement{"exact-ring-plus-hoop", near_axis_faces | bit(FluxPart::Hoop)},
+    LedgerReplacement{"exact-band-plus-hoop", near_axis_faces | bit(FluxPart::Band) | bit(FluxPart::Hoop)},
+    LedgerReplacement{"exact-all", exact_parts},
+};
+constexpr std::array hybrid_replacements{
+    LedgerReplacement{"historical", 0},
+    LedgerReplacement{"exact-transition", bit(FluxPart::Transition)},
+    LedgerReplacement{"exact-interface-halo", bit(FluxPart::Halo)},
+    LedgerReplacement{"exact-other-internal", bit(FluxPart::Other)},
+    LedgerReplacement{"exact-walls", bit(FluxPart::Wall)},
+    LedgerReplacement{"exact-all-internal", bit(FluxPart::Transition) | bit(FluxPart::Halo) | bit(FluxPart::Other)},
+    LedgerReplacement{"exact-all", exact_parts},
+};
+
+FluxPart classify_flux(const Fixture &f, const Index face, const bool axis_study)
+{
+    const auto adj{f.mesh.face_adjacencies()[face]};
+    const auto owner{adj.owner};
+    const auto &centers{f.gradients.geometry().volume_centers()};
+    if (adj.is_boundary())
+    {
+        if (axis_study && f.axis[owner])
+            return FluxPart::RingEnd;
+        if (axis_study && centers[owner].y < .125)
+            return FluxPart::Band;
+        return FluxPart::Wall;
+    }
+    const auto neighbor{adj.neighbor};
+    if (axis_study)
+    {
+        if (f.axis[owner] && f.axis[neighbor])
+            return FluxPart::RingRing;
+        if (f.axis[owner] || f.axis[neighbor])
+            return FluxPart::RingCross;
+        if (std::min(centers[owner].y, centers[neighbor].y) < .125)
+            return FluxPart::Band;
+    }
+    else
+    {
+        if (f.mesh.cell_types()[owner] != f.mesh.cell_types()[neighbor])
+            return FluxPart::Transition;
+        if (f.mixed[owner] || f.mixed[neighbor])
+            return FluxPart::Halo;
+    }
+    return FluxPart::Other;
+}
+
+void check_axis_trace(const Fixture &f, const std::span<const PhysicalPrimitives> means)
+{
+    std::vector<PhysicalGradientPolynomial> fit(means.size());
+    f.gradients.fit_into(means, fit);
+    for (Index face = 0; face < f.mesh.face_count(); ++face)
+    {
+        const auto adj{f.mesh.face_adjacencies()[face]};
+        if (!adj.is_boundary() || f.mesh.face_boundary_ids()[face] != 0)
+            continue;
+        const auto p{f.mesh.face_centers()[face]};
+        const auto exact_axis{exact(f.grid, p).sample};
+        const auto discrete_axis{f.gradients.sample_cell(adj.owner, p, fit[adj.owner])};
+        const auto plus{exact(f.grid, {p.x, .03125}).sample}, minus{exact(f.grid, {p.x, -.03125}).sample};
+        require(p.y == 0 && exact_axis.value.radial_velocity == 0 && discrete_axis.value.radial_velocity == 0 &&
+                    exact_axis.temperature_gradient.y == 0 && discrete_axis.temperature_gradient.y == 0 &&
+                    exact_axis.velocity_gradient.axial.y == 0 && discrete_axis.velocity_gradient.axial.y == 0 &&
+                    exact_axis.velocity_gradient.radial_velocity_over_radius == exact_axis.velocity_gradient.radial.y &&
+                    discrete_axis.velocity_gradient.radial_velocity_over_radius ==
+                        discrete_axis.velocity_gradient.radial.y &&
+                    plus.value.temperature == minus.value.temperature &&
+                    plus.value.axial_velocity == minus.value.axial_velocity &&
+                    plus.value.radial_velocity == -minus.value.radial_velocity &&
+                    f.op.quadrature().face_points(face).empty() && f.faces[face] == ViscousNormalFlux{} &&
+                    f.op.face_fluxes()[face] == ViscousNormalFlux{},
+                "Axis trace, parity, hoop limit or zero measure failed.");
+    }
+}
+
+void local_ledger(Fixture &f, const Index divisions, const bool axis_study, const bool historical)
+{
+    std::vector<PhysicalPrimitives> means(f.cells.size());
+    if (historical)
+        decode_physical_primitives(f.conservative, f.gas, means);
+    else
+        for (Index cell = 0; cell < means.size(); ++cell)
+            means[cell] = f.cells[cell].mean;
+    f.op.assemble_primitives(means, {});
+    if (axis_study)
+        check_axis_trace(f, means);
+
+    constexpr auto count{static_cast<std::size_t>(FluxPart::Count)};
+    using LocalRate = std::array<long double, 2>;
+    std::vector<std::array<LocalRate, count>> changes(f.cells.size());
+    std::array<LocalRate, count> boundary{};
+    for (Index face = 0; face < f.mesh.face_count(); ++face)
+    {
+        const auto adj{f.mesh.face_adjacencies()[face]};
+        const auto part{static_cast<std::size_t>(classify_flux(f, face, axis_study))};
+        const auto ref{outward_viscous(f.faces[face])}, observed{outward_viscous(f.op.face_fluxes()[face])};
+        for (Index k = 0; k < LocalRate{}.size(); ++k)
+        {
+            const long double delta{static_cast<long double>(ref.at(k + 1)) - observed.at(k + 1)};
+            changes[adj.owner].at(part).at(k) += delta;
+            if (adj.is_boundary())
+                boundary.at(part).at(k) += delta;
+            else
+                changes[adj.neighbor].at(part).at(k) -= delta;
+        }
+    }
+    const auto h{static_cast<std::size_t>(FluxPart::Hoop)};
+    for (Index cell = 0; cell < f.cells.size(); ++cell)
+    {
+        const auto source{static_cast<long double>(f.cells[cell].hoop) - f.op.hoop_sources()[cell]};
+        changes[cell].at(h)[0] = source;
+        boundary.at(h)[0] += source;
+    }
+
+    std::array<LocalRate, count> accumulated{};
+    const auto modes{axis_study ? std::span<const LedgerReplacement>{axis_replacements}
+                                : std::span<const LedgerReplacement>{hybrid_replacements}};
+    const WallTable table{f.grid.name, historical ? "H" : "M", divisions};
+    long double witness_error{};
+    for (Index cell = 0; cell < f.cells.size(); ++cell)
+    {
+        const auto &truth{f.cells[cell]};
+        require(truth.volume_error < 2e-14 && truth.split_rate_difference < 3e-13,
+                "The local reference and revolved volume must agree after independent subdivision.");
+        const auto volume{f.geometry.cell_volumes()[cell]};
+        const auto observed{components(f.op.residual().state(cell))};
+        const auto zones{f.cell_regions(cell)};
+        for (Index k = 0; k < LocalRate{}.size(); ++k)
+        {
+            for (std::size_t j = 0; j < count; ++j)
+                accumulated.at(j).at(k) += changes[cell].at(j).at(k);
+            for (const auto [label, parts] : modes)
+            {
+                long double error{static_cast<long double>(observed.at(k + 1)) - truth.residual.at(k + 1)};
+                for (std::size_t j = 0; j < count; ++j)
+                    if ((parts & (1U << j)) != 0)
+                        error += changes[cell].at(j).at(k);
+                if (parts == exact_parts)
+                    witness_error = std::max(witness_error, std::abs(error / volume));
+                for (const auto region : zones)
+                    if (region == "axis-layer" || region == "fixed-axis-band" || region == "interface-layer" ||
+                        region == "core" || region == "wall-layer" || region == "corner")
+                        table.row(k == 0 ? "radial" : "energy", cell, region, label, volume, error / volume);
+            }
+        }
+        const auto center{f.gradients.geometry().volume_centers()[cell]};
+        table.row("cell", cell, "geometry", "x", volume, center.x);
+        table.row("cell", cell, "geometry", "r", volume, center.y);
+    }
+    require(witness_error < 3e-10L, "Analytical faces and source do not close against the independent cell rates.");
+    constexpr std::array labels{"ring-ring",      "ring-cross",     "ring-end",   "band", "transition",
+                                "interface-halo", "other-internal", "other-wall", "hoop"};
+    for (std::size_t j = 0; j < count; ++j)
+        for (Index k = 0; k < LocalRate{}.size(); ++k)
+        {
+            const auto defect{accumulated.at(j).at(k) - boundary.at(j).at(k)};
+            require(std::abs(defect) < 3e-14, "Shared internal flux replacements must cancel over the domain.");
+            table.row(k == 0 ? "radial-balance" : "energy-balance", j, "domain", labels.at(j), 1, defect);
+        }
+}
+
+void exit_regions()
+{
+    std::cout << "family,N,input,location,entity,region,quantity,weight,value\n";
+    constexpr Grid deformed_quad{"annulus-quad-skew", EulerTubeCells::Quad, .16, 0, .14, true};
+    for (const auto &grid : {grids.at(1), grids.at(3), grids.at(2), grids.at(6), grids.at(7), deformed_quad})
+        for (const Index n : {8, 16, 32})
+        {
+            Fixture f{grid, n};
+            const bool axis_study{grid.topology == EulerTubeCells::Triangle};
+            for (const bool historical : {false, true})
+                local_ledger(f, n, axis_study, historical);
+        }
+}
+
 void study()
 {
     std::cout << "family,N,method,location,region,quantity,count,weight,L2,Linf\n";
@@ -1090,6 +1548,12 @@ try
     const std::string_view command{argc == 2 ? argv[1] : ""};
     if (command == "study")
         study();
+    else if (command == "exit-regions")
+        exit_regions();
+    else if (command == "wall-thermal-geometry")
+        wall_thermal_geometry();
+    else if (command == "wall-identity")
+        wall_identity();
     else if (command == "wall-plateau")
         wall_plateau();
     else if (command == "geometry")
@@ -1103,7 +1567,9 @@ try
     else if (command == "controls")
         controls();
     else
-        throw std::invalid_argument("Select controls, study, wall-plateau, geometry, time, costs or symbolic-samples.");
+        throw std::invalid_argument(
+            "Select controls, study, wall-plateau, wall-identity, wall-thermal-geometry, exit-regions, geometry, "
+            "time, costs or symbolic-samples.");
 }
 catch (const std::exception &error)
 {
