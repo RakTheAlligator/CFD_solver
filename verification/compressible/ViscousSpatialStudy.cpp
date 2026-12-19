@@ -1,5 +1,5 @@
 #include "support/PrimitiveMeanReconstruction.hpp"
-#include "support/ViscousSpatialCases.hpp"
+#include "support/ViscousWallPlateau.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -540,6 +540,226 @@ void compare_references(const Fixture &f, const Index n)
     table.write(f.grid, n, "Qref");
 }
 
+constexpr std::array wall_comparisons{"analytic-native-heat", "analytic-discrete-heat", "analytic-discrete-full",
+                                      "analytic-chord-trace-heat", "prototype-heat"};
+using WallComparisons = std::array<long double, wall_comparisons.size()>;
+
+struct WallTable
+{
+    std::string_view family, input;
+    Index divisions;
+
+    void row(const std::string_view location, const Index id, const std::string_view region,
+             const std::string_view quantity, const long double weight, const long double value) const
+    {
+        require(weight > 0 && std::isfinite(value), "Nonfinite or unweighted wall diagnostic.");
+        std::cout << family << ',' << divisions << ',' << input << ',' << location << ',' << id << ',' << region << ','
+                  << quantity << ',' << weight << ',' << value << '\n';
+    }
+};
+
+WallComparisons wall_face(const Fixture &f, const Index face, const std::span<const PhysicalPrimitives> means,
+                          const PhysicalGradientPolynomial &owner_fit, const WallTable &table)
+{
+    using namespace viscous_wall_plateau;
+    const auto adj{f.mesh.face_adjacencies()[face]};
+    const auto patch{f.mesh.face_boundary_ids()[face]};
+    const bool isothermal{patch < 2};
+    const std::string_view region{patch == 0 ? "inner" : patch == 1 ? "outer" : "adiabatic"};
+    const auto n{physical::normal(f.mesh, face)};
+    const auto center{f.gradients.geometry().volume_centers()[adj.owner]};
+    const auto middle{f.mesh.face_centers()[face]};
+    const double distance{std::fma(n.x, middle.x - center.x, n.y * (middle.y - center.y))};
+    const auto &condition{std::get<NoSlipWall>(f.patches.at(patch))};
+    const double wall_t{isothermal ? std::get<IsothermalWall>(condition.thermal).temperature : 0};
+    require(distance > 0, "Wall plateau requires a positive projected distance.");
+    const double area{length(f.geometry.face_area_vectors()[face])};
+    const auto ids{f.mesh.faces()[face].node_ids};
+    const auto a{f.mesh.nodes()[ids[0]]}, b{f.mesh.nodes()[ids[1]]};
+    const auto measured{f.op.face_fluxes()[face]};
+    const auto reference{chord(f.grid, a, b, n, 4)}, coarse{chord(f.grid, a, b, n, 1)};
+    const auto physical_reference{f.grid.annulus && isothermal ? arc(f.grid, a, b, patch == 1, 4)
+                                                               : ArcIntegral{reference}};
+    const auto physical_coarse{f.grid.annulus && isothermal ? arc(f.grid, a, b, patch == 1, 1) : ArcIntegral{coarse}};
+    std::optional<QuadraticNormalFit> prototype;
+    if (isothermal)
+        prototype.emplace(f.mesh, adj.owner, a, b, n);
+    long double native_heat{}, trace_heat{}, sampled_heat{}, prototype_heat{};
+    const auto points{f.op.quadrature().face_points(face)};
+    for (Index q = 0; q < points.size(); ++q)
+    {
+        const auto [p, weight]{points[q]};
+        const auto owner{f.gradients.sample_cell(adj.owner, p, owner_fit)};
+        const auto state{f.walls.boundary_sample(face, q, p.y, means, owner)};
+        const auto truth{exact(f.grid, p).sample};
+        const double g{physical::dot(state.state.temperature_gradient, n)};
+        const double exact_g{physical::dot(truth.temperature_gradient, n)};
+        const double trace_g{isothermal ? g + (truth.value.temperature - wall_t) / distance : g};
+        require(state.insulated == !isothermal, "Unexpected wall projection or thermal mode.");
+        const Vector2 tangent{-n.y, n.x};
+        const double prototype_g{
+            prototype ? prototype->derivative(p, wall_t, physical::dot(tangent, owner.temperature_gradient), means)
+                      : 0};
+        sampled_heat += isothermal ? -conductivity * g * weight : 0;
+        native_heat += -conductivity * exact_g * weight;
+        trace_heat += isothermal ? -conductivity * trace_g * weight : 0;
+        prototype_heat -= conductivity * prototype_g * weight;
+        const auto point = [&](const std::string_view quantity, const double value) {
+            table.row("point", face, region, quantity, weight, value);
+        };
+        point("x", p.x);
+        point("r", p.y);
+        point("historical-normal", g);
+        point("analytic-normal", exact_g);
+        point("analytic-chord-trace-normal", trace_g);
+        point("prototype-normal", prototype_g);
+        point("projected-distance", distance);
+        if (isothermal)
+            point("analytic-chord-temperature-minus-wall", truth.value.temperature - wall_t);
+    }
+
+    require(std::abs(sampled_heat - measured.heat_out) < 3e-14 && measured.work == 0 &&
+                (isothermal || measured.heat_out == 0),
+            "The sampled closure must reproduce the historical heat and enforce zero stationary work.");
+    require(std::abs(reference.area - area) < 3e-13 && std::abs(reference.heat_out - f.faces[face].heat_out) < 3e-14 &&
+                std::abs(reference.work - f.faces[face].work) < 3e-14,
+            "The independent chord rule must reproduce the NS-8C wall integral.");
+    const auto curved{physical_reference.wall};
+    const auto cap_rate{curved.work - curved.heat_out - (reference.work - reference.heat_out)};
+    require(std::abs(cap_rate - physical_reference.cap_energy) < 3e-14,
+            "The arc-minus-chord flux must balance the analytical rate in the swept cap.");
+    const auto record = [&](const std::string_view quantity, const long double value) {
+        table.row("face", face, region, quantity, area, value);
+    };
+    record("normal-x", n.x);
+    record("normal-r", n.y);
+    record("historical-heat", measured.heat_out);
+    record("analytic-native-heat", native_heat);
+    record("analytic-discrete-heat", reference.heat_out);
+    record("analytic-physical-heat", curved.heat_out);
+    record("analytic-chord-trace-heat", trace_heat);
+    record("prototype-heat", prototype_heat);
+    record("analytic-discrete-work", reference.work);
+    record("analytic-physical-work", curved.work);
+    record("physical-area", curved.area);
+    record("discrete-quadrature-change", reference.heat_out - coarse.heat_out);
+    record("discrete-work-quadrature-change", reference.work - coarse.work);
+    record("physical-quadrature-change", curved.heat_out - physical_coarse.wall.heat_out);
+    record("cap-rate-quadrature-change", physical_reference.cap_energy - physical_coarse.cap_energy);
+    record("cap-rate-balance", cap_rate - physical_reference.cap_energy);
+    record("cap-rate", physical_reference.cap_energy);
+    record("cap-volume", physical_reference.cap_volume);
+    require(std::abs(reference.heat_out - coarse.heat_out) < 3e-14 &&
+                std::abs(curved.heat_out - physical_coarse.wall.heat_out) < 3e-14 &&
+                std::abs(physical_reference.cap_energy - physical_coarse.cap_energy) < 3e-14,
+            "High-order wall or cap quadrature is unconverged.");
+    if (isothermal)
+    {
+        const auto volume{f.geometry.cell_volumes()[adj.owner]};
+        const auto exact_rate{f.cells[adj.owner].residual[2]};
+        record("owner-volume-discrete", volume);
+        record("owner-volume-physical", volume + physical_reference.cap_volume);
+        record("owner-exact-rate-discrete", exact_rate / volume);
+        record("owner-exact-rate-physical",
+               (exact_rate + physical_reference.cap_energy) / (volume + physical_reference.cap_volume));
+    }
+    require(isothermal || prototype_heat == 0, "Prototype must retain exactly zero adiabatic heat.");
+    return {measured.heat_out - native_heat, measured.heat_out - reference.heat_out,
+            measured.heat_out + reference.work - reference.heat_out, measured.heat_out - trace_heat,
+            measured.heat_out - prototype_heat};
+}
+
+void wall_plateau_case(Fixture &f, const std::span<const PhysicalPrimitives> means, const WallTable &table)
+{
+    f.op.assemble_primitives(means, {});
+    std::vector<PhysicalGradientPolynomial> polynomials(means.size());
+    f.gradients.fit_into(means, polynomials);
+    std::vector<WallComparisons> changes(means.size());
+    std::vector<bool> isot(f.mesh.cell_count());
+    long double face_heat{}, prototype_face_heat{};
+    for (Index face = 0; face < f.mesh.face_count(); ++face)
+    {
+        const auto adj{f.mesh.face_adjacencies()[face]};
+        if (!adj.is_boundary() || !f.walls.is_wall(face))
+            continue;
+        const auto d{wall_face(f, face, means, polynomials[adj.owner], table)};
+        for (Index j = 0; j < d.size(); ++j)
+            changes[adj.owner].at(j) += d.at(j);
+        isot[adj.owner] = isot[adj.owner] || f.mesh.face_boundary_ids()[face] < 2;
+        face_heat += f.op.face_fluxes()[face].heat_out;
+        prototype_face_heat += f.op.face_fluxes()[face].heat_out - d.back();
+    }
+    long double cell_energy{}, prototype_energy{};
+    for (Index cell = 0; cell < means.size(); ++cell)
+    {
+        const auto volume{f.geometry.cell_volumes()[cell]};
+        const auto rate{f.op.residual().state(cell).total_energy_density};
+        const auto error{rate - f.cells[cell].residual[2]};
+        cell_energy += rate;
+        prototype_energy += rate + changes[cell].back();
+        const auto zones{f.cell_regions(cell)};
+        for (const auto region : {"wall-layer", "fixed-wall-band", "isothermal-layer"})
+        {
+            if (std::string_view{region} == "isothermal-layer" ? !isot[cell]
+                                                               : std::ranges::find(zones, region) == zones.end())
+                continue;
+            table.row("cell", cell, region, "historical", volume, error / volume);
+            for (Index j = 0; j < wall_comparisons.size(); ++j)
+                table.row("cell", cell, region, wall_comparisons.at(j), volume, (error + changes[cell].at(j)) / volume);
+        }
+    }
+    require(std::abs(face_heat - f.op.boundary_flux().heat_out) < 2e-14 && std::abs(cell_energy + face_heat) < 2e-14,
+            "The historical global energy rate must balance the integrated wall heat.");
+    table.row("balance", 0, "domain", "historical", 1, cell_energy + face_heat);
+    require(std::abs(prototype_energy + prototype_face_heat) < 2e-14,
+            "The prototype global energy rate must balance the integrated wall heat.");
+    table.row("balance", 0, "domain", "prototype", 1, prototype_energy + prototype_face_heat);
+}
+
+void check_wall_quadratic_fit()
+{
+    const auto mesh{viscous_spatial::build(grids.front(), 4)};
+    std::vector<PhysicalPrimitives> means(mesh.cell_count());
+    for (Index cell = 0; cell < mesh.cell_count(); ++cell)
+    {
+        const auto center{mesh.cell_centers()[cell]};
+        const double lo{center.y - .125}, hi{center.y + .125};
+        const double radial{(2. / 3) * (hi * hi + hi * lo + lo * lo) / (hi + lo)};
+        const double radial2{(hi * hi + lo * lo) / 2};
+        means[cell].temperature = 3.3 - .2 * radial - .1 * radial2 + .2 * center.x;
+    }
+    for (Index face = 0; face < mesh.face_count(); ++face)
+    {
+        const auto adj{mesh.face_adjacencies()[face]};
+        if (!adj.is_boundary() || mesh.face_boundary_ids()[face] != 1)
+            continue;
+        const auto ids{mesh.faces()[face].node_ids};
+        const auto a{mesh.nodes()[ids[0]]}, b{mesh.nodes()[ids[1]]};
+        const Point2 p{std::lerp(a.x, b.x, .7), 1};
+        const auto n{physical::normal(mesh, face)};
+        const viscous_wall_plateau::QuadraticNormalFit fit(mesh, adj.owner, a, b, n);
+        require(std::abs(fit.derivative(p, 3 + .2 * p.x, -.2, means) + .4) < 2e-13,
+                "The wall prototype must preserve a quadratic normal profile with a tangential slope.");
+    }
+}
+
+void wall_plateau()
+{
+    check_wall_quadratic_fit();
+    std::cout << "family,N,input,location,entity,region,quantity,weight,value\n";
+    for (const auto &grid : {grids.front(), grids.at(4)})
+        for (const Index n : {8, 16, 32})
+        {
+            Fixture f{grid, n};
+            std::vector<PhysicalPrimitives> means(f.cells.size());
+            decode_physical_primitives(f.conservative, f.gas, means);
+            wall_plateau_case(f, means, {grid.name, "H", n});
+            for (Index cell = 0; cell < f.cells.size(); ++cell)
+                means[cell] = f.cells[cell].mean;
+            wall_plateau_case(f, means, {grid.name, "M", n});
+        }
+}
+
 void study()
 {
     std::cout << "family,N,method,location,region,quantity,count,weight,L2,Linf\n";
@@ -870,6 +1090,8 @@ try
     const std::string_view command{argc == 2 ? argv[1] : ""};
     if (command == "study")
         study();
+    else if (command == "wall-plateau")
+        wall_plateau();
     else if (command == "geometry")
         geometry();
     else if (command == "time")
@@ -881,7 +1103,7 @@ try
     else if (command == "controls")
         controls();
     else
-        throw std::invalid_argument("Select controls, study, geometry, time, costs or symbolic-samples.");
+        throw std::invalid_argument("Select controls, study, wall-plateau, geometry, time, costs or symbolic-samples.");
 }
 catch (const std::exception &error)
 {
