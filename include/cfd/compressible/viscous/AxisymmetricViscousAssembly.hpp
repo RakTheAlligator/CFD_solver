@@ -67,6 +67,12 @@ struct ViscousBoundarySamples
     std::span<const std::array<EulerOpenTrace, 2>> open_traces{}; ///< Euler traces of the same state and quadrature.
 };
 
+enum class ViscousTemperatureContract : std::uint8_t
+{
+    PositiveTrace,
+    ConstantTransport ///< Experimental. Interior and insulated fluxes do not consume the temperature value.
+};
+
 /// Frozen spatial operator. The original mesh must remain valid.
 /// Rates are integrated, in the Euler update convention (source minus total
 /// outward flux). A failed assembly invalidates the reuse buffers and ledgers.
@@ -77,10 +83,12 @@ class AxisymmetricViscousOperator
     /// Fully disabled transport constructs no workspace nor quadrature.
     AxisymmetricViscousOperator(const AxisymmetricGeometry &geometry, ConstantMolecularTransport transport,
                                 std::optional<PhysicalGradientBasis> basis = std::nullopt,
-                                std::span<const PhysicalBoundaryRow> boundary_rows = {});
+                                std::span<const PhysicalBoundaryRow> boundary_rows = {},
+                                ViscousTemperatureContract temperature = ViscousTemperatureContract::PositiveTrace);
     /// Fitted boundary path. Open patches require the matching Euler trace buffer.
     AxisymmetricViscousOperator(const AxisymmetricGeometry &geometry, ConstantMolecularTransport transport,
-                                ViscousWallConfiguration walls);
+                                ViscousWallConfiguration walls,
+                                ViscousTemperatureContract temperature = ViscousTemperatureContract::PositiveTrace);
     ~AxisymmetricViscousOperator();
     AxisymmetricViscousOperator(const AxisymmetricViscousOperator &) = delete;
     AxisymmetricViscousOperator &operator=(const AxisymmetricViscousOperator &) = delete;
@@ -137,6 +145,7 @@ class AxisymmetricViscousOperator
 
     BorrowedMesh mesh_;
     ConstantMolecularTransport transport_;
+    ViscousTemperatureContract temperature_contract_;
     std::unique_ptr<Workspace> work_;
 };
 

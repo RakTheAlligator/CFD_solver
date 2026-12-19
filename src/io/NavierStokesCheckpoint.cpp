@@ -44,6 +44,9 @@ void validate_targets(const NavierStokesStepTargets targets)
 
 void validate_setup(const NavierStokesSetup &setup)
 {
+    if (setup.temperature_contract != ViscousTemperatureContract::PositiveTrace)
+        throw std::invalid_argument(
+            "Navier-Stokes checkpoint: experimental viscous temperature contracts are unsupported.");
     const auto &s{setup.options.get()};
     if (s.flux != EulerFluxOptions{EulerNumericalFlux::Rusanov})
         throw std::invalid_argument(

@@ -58,6 +58,8 @@ struct NavierStokesSetup
     ConstantMolecularTransport transport;
     ViscousWallConfiguration walls;
     std::reference_wrapper<const AxisymmetricEulerOptions> options;
+    /// Pilot-only when overridden. The historical checkpoint format requires PositiveTrace.
+    ViscousTemperatureContract temperature_contract{ViscousTemperatureContract::PositiveTrace};
 };
 
 struct NavierStokesRestartState
@@ -133,6 +135,7 @@ class AxisymmetricNavierStokesSolver
     AxisymmetricEulerSolver solver_;
     ConstantMolecularTransport transport_;
     WallNormalGradient wall_rule_;
+    ViscousTemperatureContract temperature_contract_{ViscousTemperatureContract::PositiveTrace};
     std::vector<ViscousWallPatch> inactive_walls_; ///< Only the zero-transport control owns its laws here.
 };
 

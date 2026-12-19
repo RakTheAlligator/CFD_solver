@@ -70,8 +70,8 @@ double elapsed(const Clock::time_point start)
 
 NavierStokesTime::NavierStokesTime(const AxisymmetricEulerSpatialOperator &euler, ConstantMolecularTransport transport,
                                    ViscousWallConfiguration walls, const double cfl, const bool timings,
-                                   IntegratedTimeSource source)
-    : viscous_(euler.geometry(), transport, walls),
+                                   IntegratedTimeSource source, const ViscousTemperatureContract temperature_contract)
+    : viscous_(euler.geometry(), transport, walls, temperature_contract),
       conductance_(conductance(euler.geometry(), transport.dynamic_viscosity() > 0, walls.normal_gradient)),
       dynamic_scale_(std::max(4.0L / 3 * transport.dynamic_viscosity(),
                               transport.thermal_conductivity() > 0
@@ -218,7 +218,8 @@ AxisymmetricNavierStokesSolver::AxisymmetricNavierStokesSolver(const NavierStoke
                                                                ConservativeField initial)
     : solver_(AxisymmetricEulerSolver::AdoptField{}, setup.mesh, std::move(initial), setup.gas, setup.convective.get(),
               setup.options.get()),
-      transport_(setup.transport), wall_rule_(setup.walls.normal_gradient)
+      transport_(setup.transport), wall_rule_(setup.walls.normal_gradient),
+      temperature_contract_(setup.temperature_contract)
 {
     prepare_transport(setup.walls, {});
 }
@@ -227,6 +228,8 @@ AxisymmetricNavierStokesSolver::AxisymmetricNavierStokesSolver(const NavierStoke
                                                                NavierStokesRestartState restart)
     : AxisymmetricNavierStokesSolver(setup, std::move(restart.accepted.conservative))
 {
+    if (temperature_contract_ != ViscousTemperatureContract::PositiveTrace)
+        throw std::invalid_argument("Navier-Stokes restart requires the historical viscous temperature contract.");
     solver_.restore_restart_diagnostics(restart.accepted);
     if (solver_.navier_stokes_)
         solver_.navier_stokes_->restore_diagnostics(restart.transport, solver_.diagnostics());
@@ -239,6 +242,8 @@ void AxisymmetricNavierStokesSolver::prepare_transport(const ViscousWallConfigur
 {
     if (transport_.dynamic_viscosity() == 0 && transport_.thermal_conductivity() == 0)
     {
+        if (temperature_contract_ != ViscousTemperatureContract::PositiveTrace)
+            throw std::invalid_argument("An experimental viscous contract requires active transport.");
         if (source)
             throw std::invalid_argument("The zero-transport control follows the historical autonomous Euler path.");
         inactive_walls_.assign(walls.patches.begin(), walls.patches.end());
@@ -247,7 +252,8 @@ void AxisymmetricNavierStokesSolver::prepare_transport(const ViscousWallConfigur
     if (solver_.options_.flux.method != EulerNumericalFlux::Rusanov)
         throw std::invalid_argument("Active explicit Navier-Stokes transport currently requires Rusanov.");
     solver_.navier_stokes_ = std::make_unique<detail::NavierStokesTime>(
-        solver_.spatial_, transport_, walls, solver_.options_.cfl, solver_.options_.collect_timings, std::move(source));
+        solver_.spatial_, transport_, walls, solver_.options_.cfl, solver_.options_.collect_timings, std::move(source),
+        temperature_contract_);
     if (!solver_.alternate_assembly_)
         solver_.alternate_assembly_.emplace(state().size());
     if (solver_.navier_stokes_->has_open_boundaries())
@@ -262,7 +268,7 @@ NavierStokesSetup AxisymmetricNavierStokesSolver::setup() const &
     const auto patches{solver_.navier_stokes_ ? solver_.navier_stokes_->wall_patches()
                                               : std::span<const ViscousWallPatch>{inactive_walls_}};
     return {solver_.spatial_.mesh(), solver_.spatial_.gas(), solver_.spatial_.boundaries(), transport_,
-            {patches, wall_rule_},   solver_.options_};
+            {patches, wall_rule_},   solver_.options_,       temperature_contract_};
 }
 
 bool AxisymmetricNavierStokesSolver::has_integrated_source() const noexcept

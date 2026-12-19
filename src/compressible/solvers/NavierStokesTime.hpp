@@ -15,7 +15,8 @@ class NavierStokesTime
 {
   public:
     NavierStokesTime(const AxisymmetricEulerSpatialOperator &euler, ConstantMolecularTransport transport,
-                     ViscousWallConfiguration walls, double cfl, bool timings, IntegratedTimeSource source);
+                     ViscousWallConfiguration walls, double cfl, bool timings, IntegratedTimeSource source,
+                     ViscousTemperatureContract temperature_contract);
 
     [[nodiscard]] std::span<const EulerIntegralQuantities> sources(double time);
 

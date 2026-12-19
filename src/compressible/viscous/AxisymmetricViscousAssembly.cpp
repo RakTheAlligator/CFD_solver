@@ -37,11 +37,11 @@ long double dot(const Vector2 a, const Vector2 b)
     return static_cast<long double>(a.x) * b.x + static_cast<long double>(a.y) * b.y;
 }
 
-void check_trace(const PhysicalPrimitives &trace)
+void check_trace(const PhysicalPrimitives &trace, const bool require_positive_temperature)
 {
     if (!std::isfinite(trace.axial_velocity) || !std::isfinite(trace.radial_velocity))
         throw std::invalid_argument("Viscous face trace requires finite velocities.");
-    if (!std::isfinite(trace.temperature) || !(trace.temperature > 0.0))
+    if (!std::isfinite(trace.temperature) || (require_positive_temperature && !(trace.temperature > 0.0)))
         throw ViscousTemperatureError("Viscous face trace requires positive finite temperature.");
 }
 
@@ -140,9 +140,13 @@ struct AxisymmetricViscousOperator::Workspace
 AxisymmetricViscousOperator::AxisymmetricViscousOperator(const AxisymmetricGeometry &geometry,
                                                          const ConstantMolecularTransport transport,
                                                          const std::optional<PhysicalGradientBasis> basis,
-                                                         const std::span<const PhysicalBoundaryRow> boundary_rows)
-    : mesh_(geometry.mesh()), transport_(transport)
+                                                         const std::span<const PhysicalBoundaryRow> boundary_rows,
+                                                         const ViscousTemperatureContract temperature)
+    : mesh_(geometry.mesh()), transport_(transport), temperature_contract_(temperature)
 {
+    if (temperature != ViscousTemperatureContract::PositiveTrace &&
+        temperature != ViscousTemperatureContract::ConstantTransport)
+        throw std::invalid_argument("Unknown viscous temperature contract.");
     const bool stress{transport.dynamic_viscosity() > 0};
     if (stress || transport.thermal_conductivity() > 0)
         work_ = std::make_unique<Workspace>(geometry, stress, basis, boundary_rows);
@@ -150,8 +154,10 @@ AxisymmetricViscousOperator::AxisymmetricViscousOperator(const AxisymmetricGeome
 
 AxisymmetricViscousOperator::AxisymmetricViscousOperator(const AxisymmetricGeometry &geometry,
                                                          const ConstantMolecularTransport transport,
-                                                         const ViscousWallConfiguration walls)
-    : AxisymmetricViscousOperator(geometry, transport, AxisymmetricViscousWalls::validate(geometry.mesh(), walls))
+                                                         const ViscousWallConfiguration walls,
+                                                         const ViscousTemperatureContract temperature)
+    : AxisymmetricViscousOperator(geometry, transport, AxisymmetricViscousWalls::validate(geometry.mesh(), walls), {},
+                                  temperature)
 {
     if (work_)
         work_->walls.emplace(geometry, work_->quadrature, walls);
@@ -380,12 +386,13 @@ void AxisymmetricViscousOperator::assemble_impl(Workspace &w, const FaceSample &
         if (points.empty())
             continue;
         const auto adj{mesh.face_adjacencies()[face]};
+        const bool historical_temperature_check{temperature_contract_ == ViscousTemperatureContract::PositiveTrace};
         IntegratedFlux flux{};
         for (Index q = 0; q < points.size(); ++q)
         {
             const auto [point, weight]{points[q]};
             const auto [sample, insulated]{face_sample(face, adj, point, q)};
-            check_trace(sample.value);
+            check_trace(sample.value, historical_temperature_check || (adj.is_boundary() && !insulated));
             flux.add(
                 project_viscous_flux(stokes_stress(sample.velocity_gradient, transport_),
                                      {sample.value.axial_velocity, sample.value.radial_velocity},
