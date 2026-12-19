@@ -311,8 +311,8 @@ def initialization(root):
     edit(rebased, THERMO, 'gamma 1.33', 'gamma 1.4')
     reject(rebased, 'gas gamma')
 
+def thermal_seed(root, target):
     source = euler_source(root, 'temperature-source')
-    target = clone(root, TUBE, 'temperature-target')
     for case in (source, target):
         edit(case, MESH, 'length 1; height 0.5;', 'length 1; height 0.3333333333333333;')
         edit(case, MESH, 'size 0.125', 'size 0.08333333333333333')
@@ -320,14 +320,102 @@ def initialization(root):
     edit(target, SCHEMES, 'PolynomialMoments', 'ProjectedOwner')
     bad = root / 'thermal.chk'
     run(REFERENCE, 'hot-cold', source, bad)
-    before = bad.read_bytes()
     configure_start(target, 'InitializeFrom', bad, 'Euler', source / BOUNDARIES)
-    reject(target, 'temperature')
-    assert bad.read_bytes() == before
+    return bad
+
+
+def set_temperature_evaluation(case, policy):
+    edit(case, SCHEMES, 'viscous {', f'viscous {{ temperatureEvaluation {policy};')
+
+
+def thermal_policy(root):
+    key = 'viscous/temperatureEvaluation'
+    catalogue = json.loads(run(COMMON, '--list-options', '--json').stdout)
+    option = settings(catalogue['models']['NavierStokesLaminar'])[key]
+    assert {v['value']: v['qualification'] for v in option['choices']} == {
+        'PositiveTrace': 'Reference', 'ConstantTransport': 'Experimental',
+    }
+    assert key not in settings(catalogue['models']['Euler'])
+    catalogue_text = run(COMMON, '--list-options').stdout
+    assert key in catalogue_text and 'ConstantTransport' in catalogue_text
+
+    def report_policy(case, policy, origin, version):
+        data = json.loads(run(COMMON, '--case', case, '--dry-run', '--json').stdout)
+        resolved = settings(data)
+        assert resolved[key]['value'] == policy and resolved[key]['origin'] == origin
+        assert resolved['checkpoint/format']['value'] == f'NavierStokes-v{version}'
+        if version == 2:
+            assert resolved[key]['qualification'] == 'Experimental'
+            assert any('monotonicity' in warning for warning in data['warnings'])
+
+    report_policy(TUBE, 'PositiveTrace', 'default', 1)
+    historic = solve(TUBE, root / 'implicit')
+    explicit = clone(root, TUBE, 'explicit')
+    set_temperature_evaluation(explicit, 'PositiveTrace')
+    report_policy(explicit, 'PositiveTrace', 'input', 1)
+    assert final_checkpoint(solve(explicit, root / 'explicit-run')).read_bytes() == final_checkpoint(historic).read_bytes()
+    edit(explicit, SCHEMES, 'temperatureEvaluation PositiveTrace', 'temperatureEvaluation Unknown')
+    reject(explicit, key, '--dry-run')
+    euler = euler_source(root)
+    with (euler / SCHEMES).open('a', encoding='utf-8') as stream:
+        stream.write('\nviscous { temperatureEvaluation ConstantTransport; }\n')
+    reject(euler, 'unknown parameter or block', '--dry-run')
+
+    hot = clone(root, TUBE, 'hot-cold')
+    donor = thermal_seed(root, hot)
+    donor_before = donor.read_bytes()
+    reject(hot, 'temperature')
+    set_temperature_evaluation(hot, 'ConstantTransport')
+    report_policy(hot, 'ConstantTransport', 'input', 2)
+    edit(hot, SCHEMES, 'flux Rusanov', 'flux HLLC')
+    reject(hot, 'convection/flux', '--dry-run')
+    edit(hot, SCHEMES, 'flux HLLC', 'flux Rusanov')
+    edit(hot, THERMO, 'mu 0.002; k 0.05;', 'mu 0.00010637; k 0.3888;')
+    edit(hot, SOLUTION, 'finalTime 0.00045', 'finalTime 0.0005')
+    initial = prepare(hot)['initialAssembly']
+    assert initial['physicalTime'] == initial['accepted'] == initial['rejected'] == 0
+    full = solve(hot, root / 'full')
+    edit(hot, CONTROL, 'finalCheckpoint true;', 'finalCheckpoint true; stopAfter 2;')
+    paused = solve(hot, root / 'paused')
+    paused_bytes = final_checkpoint(paused).read_bytes()
+    edit(hot, CONTROL, f'type InitializeFrom; file "{donor}"; sourceModel Euler; '
+         f'sourceBoundaryConditions "{root / "temperature-source" / BOUNDARIES}";',
+         f'type Restart; file "{final_checkpoint(paused)}";')
+    edit(hot, CONTROL, ' stopAfter 2;', '')
+    assert prepare(hot)['initialAssembly']['accepted'] == 2
+    resumed = solve(hot, root / 'resumed')
+    for file in ('checkpoints/final.chk', 'fields/final.vtu', 'convergence/balances.csv'):
+        assert (full / file).read_bytes() == (resumed / file).read_bytes(), file
+    edit(hot, SCHEMES, 'temperatureEvaluation ConstantTransport', 'temperatureEvaluation PositiveTrace')
+    reject(hot, 'incompatible thermal evaluation')
+    for run_path in (full, resumed):
+        m = metadata(run_path)
+        assert m['thermalEvaluation'] == 'ConstantTransport' and m['checkpointFormat'] == 'NavierStokes-v2'
+        assert m['status'] == 'COMPLETED' and m['physicalTime'] == .0005
+    assert donor.read_bytes() == donor_before and final_checkpoint(paused).read_bytes() == paused_bytes
+    assert 'ConstantTransport' in (full / 'summary.txt').read_text(encoding='utf-8')
+    html = root / 'thermal.html'
+    run(sys.executable, REPORT, 'report', full, html)
+    for marker in ('ConstantTransport', 'NavierStokes-v2', 'monotonicity'):
+        assert marker in html.read_text(encoding='utf-8'), marker
+
+    heat = clone(root, HEAT, 'heat')
+    set_temperature_evaluation(heat, 'ConstantTransport')
+    assert metadata(solve(heat, root / 'heat-run'))['thermalEvaluation'] == 'ConstantTransport'
+    edit(heat, BOUNDARIES, 'temperature 300', 'temperature 0')
+    reject(heat, 'positive')
+    bad_mean = clone(root, TUBE, 'bad-mean')
+    set_temperature_evaluation(bad_mean, 'ConstantTransport')
+    edit(bad_mean, INITIAL, 'density 1.2', 'density 0')
+    reject(bad_mean, 'uniform/density')
+    historic_restart = clone(root, TUBE, 'historic-restart')
+    configure_start(historic_restart, 'Restart', final_checkpoint(historic))
+    set_temperature_evaluation(historic_restart, 'ConstantTransport')
+    reject(historic_restart, 'incompatible thermal evaluation')
 
 
 SUITES = {'configuration': config, 'preparation': preparation, 'execution': execution,
-          'continuation': continuation, 'initialization': initialization}
+          'continuation': continuation, 'initialization': initialization, 'thermal_policy': thermal_policy}
 
 if __name__ == '__main__':
     test = SUITES[sys.argv[5]]

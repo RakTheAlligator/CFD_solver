@@ -1,6 +1,7 @@
 #include "cfd/configuration/CompressibleCase.hpp"
 
 #include "cfd/input/CaseDictionary.hpp"
+#include "cfd/io/NavierStokesCheckpoint.hpp"
 #include "cfd/mesh/Mesh.hpp"
 
 #include <algorithm>
@@ -977,6 +978,20 @@ CaseSettings read_settings(Registry &r, const std::filesystem::path &directory,
                                 {"ProjectedOwner", Gradient::ProjectedOwner, Experimental}});
         r.derived("viscous/physicalGradients", "Physical least-squares basis on the supported axis-touching geometry",
                   std::string{"AxisParity"});
+        using enum ViscousTemperatureContract;
+        laminar->temperature_contract =
+            r.choice<ViscousTemperatureContract>("viscous/temperatureEvaluation", PositiveTrace,
+                                                 {"Admissibility policy for temperatures in viscous assembly",
+                                                  {},
+                                                  "ConstantTransport requires active constant molecular transport",
+                                                  "NavierStokesLaminar"},
+                                                 {{to_string(PositiveTrace), PositiveTrace},
+                                                  {to_string(ConstantTransport), ConstantTransport, Experimental}});
+        if (!r.catalogue() && laminar->temperature_contract == ConstantTransport &&
+            laminar->transport.dynamic_viscosity() == 0 && laminar->transport.thermal_conductivity() == 0)
+            r.reject("viscous/temperatureEvaluation", "ConstantTransport requires active molecular transport");
+        r.derived("checkpoint/format", "Checkpoint format emitted by the selected thermal evaluation policy",
+                  "NavierStokes-v" + std::to_string(navier_stokes_checkpoint_version(laminar->temperature_contract)));
     }
     if (!medium)
         medium.emplace(read_medium(r, std::nullopt));

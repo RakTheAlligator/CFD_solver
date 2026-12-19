@@ -5,7 +5,9 @@
 #include "cfd/compressible/state/ConservativeField.hpp"
 #include "cfd/compressible/transport/ConstantMolecularTransport.hpp"
 #include "cfd/compressible/viscous/AxisymmetricViscousWalls.hpp"
+#include "cfd/compressible/viscous/ViscousTemperatureContract.hpp"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
@@ -65,12 +67,6 @@ struct ViscousBoundarySamples
     std::span<const PhysicalPrimitives> rows;
     std::span<const PhysicalPrimitives> traces;
     std::span<const std::array<EulerOpenTrace, 2>> open_traces{}; ///< Euler traces of the same state and quadrature.
-};
-
-enum class ViscousTemperatureContract : std::uint8_t
-{
-    PositiveTrace,
-    ConstantTransport ///< Experimental. Interior and insulated fluxes do not consume the temperature value.
 };
 
 /// Frozen spatial operator. The original mesh must remain valid.

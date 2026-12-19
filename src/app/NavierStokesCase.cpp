@@ -108,9 +108,13 @@ NavierStokesCaseRun prepare_navier_stokes_case(const CompressibleCase &configura
     const auto &settings{configuration.settings()};
     const auto &options{std::get<TransientCaseOptions>(settings.solver)};
     const auto walls{configuration.resolve_viscous_patches(model.mesh.get())};
-    const NavierStokesSetup setup{
-        model.mesh,    model.gas, model.boundaries, physics.transport, {walls, physics.wall_normal_gradient},
-        options.solver};
+    const NavierStokesSetup setup{model.mesh,
+                                  model.gas,
+                                  model.boundaries,
+                                  physics.transport,
+                                  {walls, physics.wall_normal_gradient},
+                                  options.solver,
+                                  physics.temperature_contract};
     auto continuation{initialize(settings, physics, setup, {options.final_time})};
     const auto construction{elapsed(start)};
     const auto assembly_start{Clock::now()};

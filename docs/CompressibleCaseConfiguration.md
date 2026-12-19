@@ -45,7 +45,7 @@ the same input, default and derived values.
 | `constant/thermophysicalProperties` | Model selection, axisymmetric formulation, calorically perfect gas (`gamma` and `gasConstant`), and molecular transport for the laminar model |
 | `system/meshDict` | Meridional geometry, cell topology and target size. `mesh/uniformTensor true` selects uniform tensor QUAD cells on a rectangle. |
 | `constant/boundaryConditions` | Named convective closures. The laminar model also requires an explicit `viscous` block on each patch. |
-| `system/fvSchemes` | Convective flux and reconstruction, with `viscous/wallNormalGradient` for the laminar model |
+| `system/fvSchemes` | Convective flux and reconstruction, with `viscous/wallNormalGradient` and `viscous/temperatureEvaluation` for the laminar model |
 | `system/fvSolution` | Transient or Euler steady regime, integrator and step controls |
 | `0/initialConditions` | Uniform primitive state for `Uniform`. It may be omitted for checkpoint-based starts. |
 | `system/controlDict` | Initialization operation, checkpoint input, monitoring, export and checkpoint cadence, optional segment pause |
@@ -98,6 +98,7 @@ wall
 | Time | ForwardEuler or SSP-RK2 for transient runs. Historical steady methods and convergence controls. | Global physical time with ForwardEuler or SSP-RK2, and existing convective and diffusive restrictions |
 | Geometry | Rectangle and documented Euler step cases | Axis-touching rectangle, with geometric requirements determined by the viscous operator |
 | Wall-normal gradient | Not applicable | OneCell and PolynomialMoments on compatible uniform tensor QUAD. ProjectedOwner on compatible TRI/QUAD rectangles. |
+| Viscous temperature evaluation | Not applicable | `PositiveTrace` (default), or experimental `ConstantTransport` with active constant molecular transport |
 | Run verification status | See the [Euler reference](EulerCaseConfiguration.md) and model catalogue | Experimental, within the NS-7A/NS-6B compatibility and qualification scope |
 
 The catalogue obtains its options and model-specific qualification from
@@ -106,6 +107,30 @@ unavailable for the selected application/model. Methods such as
 Venkatakrishnan and BoundaryAware remain available in scientific pilots
 under their own contracts. A model or flux implemented in the library
 can have a narrower application scope.
+
+To select the experimental thermal evaluation, add
+`temperatureEvaluation ConstantTransport;` to the existing `viscous`
+block in `system/fvSchemes`, keeping its wall-gradient setting. For
+example, the public transient tube uses:
+
+```text
+viscous
+{
+    wallNormalGradient PolynomialMoments;
+    temperatureEvaluation ConstantTransport;
+}
+```
+
+`PositiveTrace` requires strictly positive temperature at every evaluated
+viscous face point. `ConstantTransport` only requires a finite trace
+temperature at internal and insulated points, where the flux uses no
+temperature value. Both policies retain admissible cell and trial means,
+positive thermally active boundary states and the existing corrected
+Fourier gradient. The experimental policy leaves the geometry, wall
+laws, constitutive transport and step estimates unchanged. It addresses
+the [documented trace rejection](CompressibleThermalReconstructionAdmissibility.md).
+Monotonicity, general positivity, wall accuracy and variable transport
+are outside this qualification.
 
 ## Execute and inspect
 
@@ -158,8 +183,12 @@ are never published as accepted states.
 
 The [checkpoint contract](CompressibleNavierStokesContinuationCheckpoint.md)
 specifies the ordered mesh, gas, wall, transport and numerical
-identities. Euler v1/v2 keep their historical format. The laminar
-model reads and writes its distinct NS v1 format.
+identities. Euler v1/v2 keep their historical format. Laminar
+`PositiveTrace` reads and writes the historical NS v1 format.
+`ConstantTransport` writes NS v2, which explicitly identifies the
+selected policy. Both `viscous/temperatureEvaluation` and the derived
+`checkpoint/format` appear in the resolved configuration. The run
+metadata and HTML report also expose the effective policy and format.
 
 For a reproducible controlled pause, copy the public case to a working
 directory, run two accepted steps and use the resulting checkpoint for a
@@ -170,6 +199,8 @@ directories. Run them from the repository root.
 mkdir -p "$PWD/output"
 work=$(mktemp -d "$PWD/output/navier-stokes-restart.XXXXXXXX")
 cp -R cases/navierStokesTubeTransient "$work/case"
+# Optional. Use the same evaluation for both invocations.
+sed -i 's/viscous {/viscous { temperatureEvaluation ConstantTransport;/' "$work/case/system/fvSchemes"
 sed -i 's/finalCheckpoint true;/finalCheckpoint true; stopAfter 2;/' "$work/case/system/controlDict"
 "$exe" --case "$work/case" --output "$work/part1"
 checkpoint=$(find "$work/part1/runs" -name final.chk -print -quit)
@@ -187,7 +218,8 @@ EOF_CONTROL
 export or monitor cadence does not clip the step. The application uses
 only the final time as a clipping target. A checkpoint made by a pilot
 with a different horizon or intermediate clipping targets cannot be
-exactly resumed here. A mismatch fails preparation. Restart preserves
+exactly resumed here. Changing the thermal evaluation also fails
+preparation on Restart. Restart preserves
 the time and lifetime counts, including an exhausted guard. A forced
 external process termination is not a controlled pause. Use a completed
 periodic checkpoint if one is available.
@@ -197,7 +229,9 @@ periodic checkpoint if one is available.
 Importing opens a fresh time-zero run, with zero lifetime counters and new
 initial inventories. The receiving mesh and thermodynamics must match.
 NS-to-NS import allows a compatible change of numerical controls,
-including the integrator, with identical physics.
+including the integrator and thermal evaluation, with identical physics.
+A field saved with `ConstantTransport` can fail initialization with
+`PositiveTrace` when the receiving viscous assembly rejects a trace.
 
 ```text
 initialization

@@ -16,6 +16,7 @@ using namespace cfd::verification;
 namespace fs = std::filesystem;
 using Time = EulerTimeIntegrator;
 using BC = EulerBoundaryConditionType;
+using Thermal = ViscousTemperatureContract;
 
 class Directory
 {
@@ -179,6 +180,17 @@ void test_restart_matrix()
     round_trip({open, gas, open_bc, {.025, .04}, {open_ns::curved_duct, WallNormalGradient::ProjectedOwner}, rk},
                sample(open, gas), .2);
     round_trip({tube, gas, tube_bc, {0, 0}, {insulated}, rk}, sample(tube, gas), .2);
+    round_trip({tube, gas, tube_bc, {.025, 0}, {insulated}, euler, Thermal::ConstantTransport}, sample(tube, gas), .2);
+    round_trip({annulus, gas, annulus_bc, {0, .04}, {heated}, rk, Thermal::ConstantTransport}, sample(annulus, gas),
+               .2);
+    round_trip({open,
+                gas,
+                open_bc,
+                {.025, .04},
+                {open_ns::curved_duct, WallNormalGradient::ProjectedOwner},
+                rk,
+                Thermal::ConstantTransport},
+               sample(open, gas), .2);
 }
 
 void test_recovered_retry()
@@ -275,7 +287,7 @@ void test_initialize()
     const auto initial{sample(mesh, gas)};
     const NavierStokesSetup source{mesh, gas, original_bc, {0, 0}, {patches}, forward};
     const NavierStokesSetup fe{mesh, gas, bc, {.01, .024}, {patches}, forward};
-    const NavierStokesSetup ssp{mesh, gas, bc, {.01, .024}, {patches}, rk};
+    const NavierStokesSetup ssp{mesh, gas, bc, {.01, .024}, {patches}, rk, Thermal::ConstantTransport};
     for (const bool legacy : {true, false})
     {
         const auto file{dir.path / (legacy ? "legacy.chk" : "transient.chk")};
@@ -331,6 +343,28 @@ void test_preparation_failure()
     require_throws<ViscousTemperatureError>([&] { (void)initialize_navier_stokes_from_euler(file, target, bc); },
                                             "An inadmissible reconstructed temperature must fail preparation.");
     require(before == read_text_file(file), "The source checkpoint must stay intact.");
+    auto relaxed{target};
+    relaxed.temperature_contract = Thermal::ConstantTransport;
+    auto accepted{initialize_navier_stokes_from_euler(file, relaxed, bc)};
+    same_field(accepted.solver.state(), field);
+
+    const auto ns{dir.path / "thermal-v2.chk"};
+    const NavierStokesStepTargets targets{.0005};
+    write_navier_stokes_checkpoint(ns, accepted.solver, targets, accepted.history);
+    const auto ns_before{read_text_file(ns)};
+    auto resumed{restart_navier_stokes(ns, relaxed, targets)};
+    same_dynamics(resumed.solver, accepted.solver);
+    require_throws<ViscousTemperatureError>([&] { (void)initialize_navier_stokes(ns, target); },
+                                            "Importing a field must apply the destination thermal policy.");
+    require(read_text_file(ns) == ns_before, "The rejected field import must preserve the file.");
+    while (accepted.solver.diagnostics().time < targets.final_time)
+    {
+        advance(accepted, targets);
+        advance(resumed, targets);
+        same_dynamics(accepted.solver, resumed.solver);
+    }
+    require(accepted.history == resumed.history, "The hot-cold restart must preserve the ledger.");
+    check_ledger(resumed);
 }
 
 void test_incompatible_identity()
@@ -502,6 +536,7 @@ void test_file_robustness()
     check_bad(with_checksum(body + "unexpected\n"), "unexpected trailing data");
     check_bad(with_checksum(body.substr(0, body.find("LEDGER"))), "expected section LEDGER");
     mutate("CFD_NAVIER_STOKES_CHECKPOINT 1", "CFD_NAVIER_STOKES_CHECKPOINT 19", "unknown version");
+    mutate("CFD_NAVIER_STOKES_CHECKPOINT 1", "CFD_NAVIER_STOKES_CHECKPOINT 2", "expected section THERMAL_EVALUATION");
     mutate("LAMINAR_AXISYMMETRIC_CONSTANT_RUSANOV_NS6B", "UNKNOWN", "incompatible physical model");
     const auto block_begin{body.find('\n') + 1};
     const auto block_end{body.find('\n', block_begin)};
@@ -539,6 +574,26 @@ void test_file_robustness()
     require_throws_with_message<std::invalid_argument>(
         [&] { write_navier_stokes_checkpoint(bad, callback, targets, history, EulerCheckpointPublication::Replace); },
         "source callback", "Opaque source callbacks have no exact identity.");
+
+    auto relaxed{setup};
+    relaxed.temperature_contract = Thermal::ConstantTransport;
+    const auto v2{dir.path / "v2.chk"};
+    const AxisymmetricNavierStokesSolver pilot{relaxed, sample(mesh, setup.gas)};
+    write_navier_stokes_checkpoint(v2, pilot, targets, history);
+    constexpr std::string_view thermal_record{"THERMAL_EVALUATION ConstantTransport "};
+    const auto v2_text{read_text_file(v2)};
+    const auto thermal_position{v2_text.find(thermal_record)};
+    require(v2_text.starts_with("CFD_NAVIER_STOKES_CHECKPOINT 2 ") && thermal_position != std::string::npos,
+            "Version 2 must explicitly identify the thermal evaluation policy.");
+    for (const std::string_view value : {"PositiveTrace", "Unrecognized"})
+    {
+        auto invalid{v2_text.substr(0, v2_text.rfind("FNV1A64 "))};
+        invalid.replace(thermal_position, thermal_record.size(), "THERMAL_EVALUATION " + std::string{value} + ' ');
+        write_bytes(bad, with_checksum(std::move(invalid)));
+        require_throws_with_message<std::runtime_error>([&] { (void)initialize_navier_stokes(bad, setup); },
+                                                        "invalid version 2 thermal evaluation",
+                                                        "Field import must authenticate the donor's thermal identity.");
+    }
 }
 } // namespace
 

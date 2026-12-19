@@ -662,11 +662,8 @@ void controls()
     AxisymmetricNavierStokesSolver pilot{setup, state};
     (void)pilot.evaluate_step_limit();
     equal_fields(state, pilot.state());
-    const NavierStokesCheckpointHistory history{.initial = pilot.diagnostics().integrals};
-    refuses([&] { write_navier_stokes_checkpoint({}, pilot, {.1}, history); }, "experimental viscous temperature");
-    refuses([&] { (void)restart_navier_stokes({}, setup, {.1}); }, "experimental viscous temperature");
     const NavierStokesRestartState restart{{state, pilot.diagnostics()}, pilot.transport_diagnostics()};
-    refuses([&] { (void)AxisymmetricNavierStokesSolver{setup, restart}; }, "historical viscous temperature");
+    refuses([&] { (void)AxisymmetricNavierStokesSolver{setup, restart}; }, "incompatible thermal evaluation");
 
     AxisymmetricViscousOperator op{f.geometry, {0, k}, walls, Contract::ConstantTransport};
     op.assemble_primitives(f.means, {});
@@ -703,7 +700,7 @@ void controls()
     equal_fields(base.residual(), varied.residual());
     check(std::ranges::equal(base.face_fluxes(), varied.face_fluxes()), "Face fluxes changed on admissible input");
     std::cout
-        << "Historical failure, interior/insulated exception scope, unchanged rates and checkpoint refusal verified.\n";
+        << "Historical failure, interior/insulated exception scope, unchanged rates and restart identity verified.\n";
 }
 
 double seconds(Clock::duration d)

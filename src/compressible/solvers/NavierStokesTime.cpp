@@ -228,8 +228,8 @@ AxisymmetricNavierStokesSolver::AxisymmetricNavierStokesSolver(const NavierStoke
                                                                NavierStokesRestartState restart)
     : AxisymmetricNavierStokesSolver(setup, std::move(restart.accepted.conservative))
 {
-    if (temperature_contract_ != ViscousTemperatureContract::PositiveTrace)
-        throw std::invalid_argument("Navier-Stokes restart requires the historical viscous temperature contract.");
+    if (restart.temperature_contract != temperature_contract_)
+        throw std::invalid_argument("Navier-Stokes restart: incompatible thermal evaluation policy.");
     solver_.restore_restart_diagnostics(restart.accepted);
     if (solver_.navier_stokes_)
         solver_.navier_stokes_->restore_diagnostics(restart.transport, solver_.diagnostics());

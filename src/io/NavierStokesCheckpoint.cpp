@@ -15,7 +15,8 @@ using namespace detail::euler_checkpoint;
 using namespace std::string_view_literals;
 
 constexpr std::string_view magic{"CFD_NAVIER_STOKES_CHECKPOINT"};
-constexpr unsigned version{1};
+constexpr unsigned positive_trace_version{1};
+constexpr unsigned thermal_evaluation_version{2};
 constexpr std::string_view formulation{"LAMINAR_AXISYMMETRIC_CONSTANT_RUSANOV_NS6B"};
 constexpr std::size_t maximum_stops{256};
 
@@ -44,9 +45,11 @@ void validate_targets(const NavierStokesStepTargets targets)
 
 void validate_setup(const NavierStokesSetup &setup)
 {
-    if (setup.temperature_contract != ViscousTemperatureContract::PositiveTrace)
+    (void)navier_stokes_checkpoint_version(setup.temperature_contract);
+    if (setup.temperature_contract == ViscousTemperatureContract::ConstantTransport &&
+        setup.transport.dynamic_viscosity() == 0 && setup.transport.thermal_conductivity() == 0)
         throw std::invalid_argument(
-            "Navier-Stokes checkpoint: experimental viscous temperature contracts are unsupported.");
+            "Navier-Stokes checkpoint: ConstantTransport thermal evaluation requires active molecular transport.");
     const auto &s{setup.options.get()};
     if (s.flux != EulerFluxOptions{EulerNumericalFlux::Rusanov})
         throw std::invalid_argument(
@@ -271,17 +274,30 @@ ParsedCheckpoint read_checkpoint(const std::filesystem::path &path, const Navier
         throw std::runtime_error("Navier-Stokes checkpoint: invalid magic; expected a laminar checkpoint.");
     unsigned file_version{};
     get(in, file_version);
-    if (file_version != version)
+    if (file_version != positive_trace_version && file_version != thermal_evaluation_version)
         throw std::runtime_error("Navier-Stokes checkpoint: unknown version.");
     if (!(in >> tag) || tag != formulation)
         throw std::runtime_error("Navier-Stokes checkpoint: incompatible physical model or formulation.");
+    auto temperature_contract{ViscousTemperatureContract::PositiveTrace};
+    if (file_version == thermal_evaluation_version)
+    {
+        expect_tag(in, "THERMAL_EVALUATION");
+        temperature_contract = ViscousTemperatureContract::ConstantTransport;
+        if (!(in >> tag) || tag != to_string(temperature_contract))
+            throw std::runtime_error("Navier-Stokes checkpoint: invalid version 2 thermal evaluation policy.");
+    }
+    if (exact && temperature_contract != setup.temperature_contract)
+        throw std::runtime_error("Navier-Stokes checkpoint: incompatible thermal evaluation policy.");
     expect_physics(in, setup, mesh);
+    const bool transport_active{setup.transport.dynamic_viscosity() > 0 || setup.transport.thermal_conductivity() > 0};
+    if (!transport_active && temperature_contract == ViscousTemperatureContract::ConstantTransport)
+        throw std::runtime_error("Navier-Stokes checkpoint: ConstantTransport requires active molecular transport.");
     expect_tag(in, "NUMERICS");
     const auto saved{get_numerics(in)};
     if (exact)
         expect_numerics(saved, setup, *exact);
 
-    NavierStokesRestartState run{{ConservativeField{count}, {}}, {}};
+    NavierStokesRestartState run{{ConservativeField{count}, {}}, {}, temperature_contract};
     auto &accepted{run.accepted};
     expect_tag(in, "FIELD");
     get_field(in, accepted.conservative, setup.gas);
@@ -294,8 +310,7 @@ ParsedCheckpoint read_checkpoint(const std::filesystem::path &path, const Navier
         throw std::runtime_error("Navier-Stokes checkpoint: inconsistent time or lifetime counts.");
     expect_tag(in, "TRANSPORT");
     run.transport = get_transport(in);
-    detail::validate_transport_diagnostics(
-        run.transport, d, setup.transport.dynamic_viscosity() > 0 || setup.transport.thermal_conductivity() > 0);
+    detail::validate_transport_diagnostics(run.transport, d, transport_active);
     expect_tag(in, "LEDGER");
     auto history{get_ledger(in, d)};
     expect_end(in);
@@ -310,6 +325,18 @@ NavierStokesContinuation initialize(const NavierStokesSetup &destination, Conser
     return {std::move(solver), history};
 }
 } // namespace
+
+unsigned navier_stokes_checkpoint_version(const ViscousTemperatureContract policy)
+{
+    switch (policy)
+    {
+    case ViscousTemperatureContract::PositiveTrace:
+        return positive_trace_version;
+    case ViscousTemperatureContract::ConstantTransport:
+        return thermal_evaluation_version;
+    }
+    throw std::invalid_argument("Navier-Stokes checkpoint: unknown thermal evaluation policy.");
+}
 
 double NavierStokesStepTargets::next_target(const double time) const
 {
@@ -352,7 +379,10 @@ void write_navier_stokes_checkpoint(const std::filesystem::path &path, const Axi
     if (publication != EulerCheckpointPublication::NewFile && publication != EulerCheckpointPublication::Replace)
         throw std::invalid_argument("Navier-Stokes checkpoint: invalid publication policy.");
     auto out{text_stream()};
+    const auto version{navier_stokes_checkpoint_version(setup.temperature_contract)};
     put(out, magic, version, formulation);
+    if (version == thermal_evaluation_version)
+        put(out, "THERMAL_EVALUATION"sv, to_string(setup.temperature_contract));
     put_physics(out, setup, mesh_identity(setup));
     put(out, "NUMERICS"sv);
     put_numerics(out, setup, targets);

@@ -235,7 +235,11 @@ void metadata(const fs::path &run, const CaseView &c, const Outcome &result,
         if (c.laminar)
         {
             out << ",\"physicalModel\":\"NavierStokesLaminar\",\"modelQualification\":\"Experimental\""
-                   ",\"checkpointFormat\":\"NavierStokes-v1\",\"initialization\":";
+                   ",\"checkpointFormat\":";
+            write_json_string(out, resolved_choice("checkpoint/format"));
+            out << ",\"thermalEvaluation\":";
+            write_json_string(out, resolved_choice("viscous/temperatureEvaluation"));
+            out << ",\"initialization\":";
             write_json_string(out, resolved_choice("initialization/type"));
             const auto &start{c.settings.get().initialization};
             if (start.method != StartMethod::Uniform)

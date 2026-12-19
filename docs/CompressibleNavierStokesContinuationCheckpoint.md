@@ -5,7 +5,9 @@ Navier–Stokes state, resume the same run, or initialize a new run from an
 accepted conservative field. It uses the NS-7A resolved case and the NS-6B
 physical-time solver. The numerical methods and the Euler application
 remain unchanged. The application dictionary supports the initialization
-modes described in [NS-7A](CompressibleCaseConfigurationArchitecture.md).
+modes described in [the application guide](CompressibleCaseConfiguration.md).
+NS-8A.2 adds a second laminar format for the experimental
+`ConstantTransport` [thermal evaluation](CompressibleThermalReconstructionAdmissibility.md).
 
 ## Format choice
 
@@ -27,6 +29,13 @@ Navier–Stokes adds its own wall records, step targets and accepted
 transport and balance data. The file omits geometric and numerical
 workspace.
 
+Version 1 has the historical `PositiveTrace` identity by definition
+and retains byte-identical writes for the same accepted state. Version
+2 explicitly serializes `ConstantTransport`. A historical reader
+refuses version 2 at the version check, before it reads the physics or
+field. The version and policy must agree even when importing only the
+field.
+
 ## Compatibility
 
 | Source | Destination | Restart | InitializeFrom | Conditions |
@@ -34,8 +43,9 @@ workspace.
 | Euler v1 | Euler | Historical | Historical | Existing version and configuration checks |
 | Euler v2 | Euler | Historical | Historical | Existing transient and local steady contracts |
 | Euler v1 or v2 | Laminar Navier–Stokes | Refused | Implemented and tested | Same ordered mesh and gas, explicitly supplied source convective laws, fully prepared destination |
-| Laminar Navier–Stokes v1 | Laminar Navier–Stokes | Implemented and tested | Implemented and tested | Restart requires the same physics, numerics and physical stop targets. Initialization requires the same physics and permits supported numerical changes. |
-| Laminar Navier–Stokes v1 | Euler | Refused | Unsupported | An explicit future import could reuse the conservative field representation after validating the source physics and destination. Euler readers refuse this magic. |
+| Laminar Navier–Stokes v1 | Laminar Navier–Stokes | With `PositiveTrace` | With either policy when admissible | Existing exact physics, numerics and physical stop checks apply. |
+| Laminar Navier–Stokes v2 | Laminar Navier–Stokes | With `ConstantTransport` | With either policy when admissible | The receiving operator must accept the initial field for import. |
+| Laminar Navier–Stokes v1 or v2 | Euler | Refused | Unsupported | Euler readers refuse the distinct Navier–Stokes magic. |
 
 The supported Navier–Stokes configuration is axisymmetric without swirl,
 with a calorically perfect gas and independent constant molecular
@@ -59,6 +69,7 @@ identity and is refused during save.
 | Rusanov without fallback, Constant reconstruction, no slope limiting, no positivity contraction or boundary reconstruction correction | Fixed supported formulation. Inactive limiter settings have no numerical effect. Other choices are refused. |
 | Physical-gradient and face viscous discretization, axis quadrature and step controller | Fixed by the formulation tag. Incompatible changes require a new tag or format version. |
 | Wall-normal gradient, Forward Euler or SSP-RK2, CFL, maximum accepted steps, cumulative rejection limit and per-step attempt limit | Strict for Restart. Supported changes are allowed for InitializeFrom. |
+| Viscous temperature evaluation | Strict for Restart. InitializeFrom may select the other policy if the receiving operator accepts the field. Version 2 requires active molecular transport. |
 | Final physical time and any intermediate time that clips a step | Strict for Restart. A changed schedule can change the numerical trajectory. |
 | Output destinations and observers which do not clip a step, logging and profiling | May change for Restart. Elapsed wall time and profiling counters start afresh. |
 
@@ -68,15 +79,17 @@ margin 0.95 when transport is active, and global step halving on rejection.
 NS-7B introduces no new time-step restriction. A caller supplies the same
 validated final time and intermediate targets to the checkpoint functions
 and to stepping. Intermediate targets must increase strictly within the
-horizon. Version 1 accepts at most 256 of them. The next target is the
+horizon. Both versions accept at most 256 of them. The next target is the
 first strictly after the accepted time, or the final time. Hence the
 current time and schedule suffice to position the schedule cursor.
 Ordinary observation frequency is independent of this sequence.
 
 ## Format and accepted state
 
-The first line uses
-`CFD_NAVIER_STOKES_CHECKPOINT 1 LAMINAR_AXISYMMETRIC_CONSTANT_RUSANOV_NS6B`.
+The first line uses `CFD_NAVIER_STOKES_CHECKPOINT`, the version number
+(`1` or `2`), and `LAMINAR_AXISYMMETRIC_CONSTANT_RUSANOV_NS6B`.
+Version 2 adds `THERMAL_EVALUATION ConstantTransport` on the next line.
+All subsequent records keep the same layout as version 1.
 Whitespace-delimited scalar records use the classic locale and sufficient
 digits for round trips. Ordered mesh, convective boundary and per-patch
 viscous identities use byte-counted text blocks. Gas and transport
@@ -163,7 +176,7 @@ Euler to NoSlip in Navier–Stokes leaves adjacent cell means unchanged.
 For a new run from Navier–Stokes, use
 `initialize_navier_stokes(source, setup)`. A change in viscosity,
 conductivity or wall physics is outside this import contract. Changes to
-the supported integrator, temporal controls, wall-normal gradient and
+the supported integrator, temporal controls, thermal evaluation, wall-normal gradient and
 observation schedule establish a new calculation. The accepted field
 moves into the solver without a full-field copy. Both import paths reset
 the time and lifetime counts to zero, compute new initial integrals, and
@@ -195,6 +208,13 @@ limits, lifetime counts, rejection types, extrema, inventories, rates,
 last balance errors and cumulative ledgers match, as do the final
 checkpoint bytes. The cumulative rates also close the inventory balances
 to roundoff. No steady observation controller participates in these runs.
+NS-8A.2 exercises v2 on the viscosity-only tube, the conduction-only
+annulus and the open hybrid duct with both coefficients active. It also
+restarts the hot–cold tube using the policy that accepts its initial
+traces, and verifies that the historical policy can refuse the same
+field on import. The common application tests match the final v2 bytes
+for interrupted and uninterrupted runs and reject both directions of
+a Restart with a different policy.
 
 In each direction GCC 15.2 Release / Clang 23.1.7 Debug with ASan and
 UBSan, a 36-cell checkpoint was read by the other build, and the final
@@ -266,24 +286,12 @@ The local qualification archive under
 build and test commands, raw timings, reference checks, witnesses and
 preservation manifests.
 
-## Application boundary for NS-7C
+## Application
 
-The future application can reuse the NS-7A dictionary resolution,
-mesh builder, resolved model, boundary validation and catalog. It can
-then build a `NavierStokesSetup` and dispatch explicitly between new
-uniform initial conditions, Restart and InitializeFrom before launching
-any numerical step. Initialization from Euler requires the resolved
-source convective laws and an explicit destination setup. Exact Restart
-should authenticate the configured horizon and clipping targets before
-launch. A refusal should terminate preparation with its reason and
-should leave both the source checkpoint and prior results intact.
-
-Use the same resolved options for numerical preparation and reports.
-Record source file identity, initialization mode, model, restart time,
-current targets and counter policy in run metadata. Keep archive paths,
-observer cadence and reporting separate from physical step targets.
-Publish fields and checkpoints separately, with the ledger advanced
-through the last accepted step before publication. Expose only choices
-allowed by the validated NS-7A model and the corresponding checkpoint
-operation. The application orchestrator and its user-facing options
-remain outside NS-7B.
+`cfd_compressible_case` resolves the model, builds the ordered mesh,
+and applies Uniform, Restart or InitializeFrom before any time advance.
+An incompatible or inadmissible checkpoint fails preparation and leaves
+the source and previous runs intact. The catalogue, resolved settings
+and run reports share the effective thermal policy. See the
+[application guide](CompressibleCaseConfiguration.md) for a reproducible
+pause and resume example.

@@ -7,9 +7,10 @@ unused temperature value in the constant-property conductive and viscous
 assembly. The experiment changes the check at internal and insulated
 faces. It leaves the temperature fit, face gradient, heat flux,
 traction, work, circumferential source and explicit controller unchanged.
-The historical check remains the default. The alternative is available
-only to C++ tests and scientific pilots and is refused by the current
-Navier–Stokes checkpoint contract.
+The historical `PositiveTrace` check remains the default. NS-8A.2 exposes
+`ConstantTransport` as an explicit experimental option in
+[`cfd_compressible_case`](CompressibleCaseConfiguration.md). The temperature
+polynomial contraction (variant B) remains available in scientific pilots.
 
 This decision addresses the initial thermal exception. The corrected
 gradient is an independent source of error and can give a nonmonotone
@@ -309,14 +310,47 @@ medians were 0.1456 ms for H and 0.1451 ms for A, with ranges
 0.1450–0.2012 and 0.1447–0.2025 ms. On the open hybrid example the
 medians were 0.1779 and 0.1767 ms. The two ranges also overlap.
 
+The NS-8A.2 integration repeated seven paired measurements. On the
+864-cell probe, both policies used 899,536 bytes of transport workspace
+and recorded zero allocations in the first assembly and in 24 accepted
+SSP-RK2 steps. The viscous-only assembly medians were both 0.532 ms.
+The [local integration archive](../output/verification/thermal-policy-ns8a2.EP77PkqP/README.md)
+records timing ranges, preparation costs, allocation counts and the
+scope of the instrumentation. The comparison measures any policy cost
+within assembly and the full step.
+
 A is selected explicitly through `NavierStokesSetup::temperature_contract`
-by the pilot. The old positional constructor, common user application and
-default setup retain `PositiveTrace`. The v1 checkpoint helpers and
-the low-level exact restart constructor refuse the experimental contract:
-deleting an obsolete rejection in one flow can change which stages an
-integrator accepts. Identical accepted-path flux arithmetic is
-insufficient to claim interchangeability of restart histories. A future
-user-facing selection and numerical identity change are separate work.
+or `temperatureEvaluation ConstantTransport;` in the `viscous` block in
+`system/fvSchemes`. The positional constructor and default setup retain
+`PositiveTrace`. The option requires positive viscosity, positive
+conductivity, or both, with the existing constant molecular transport
+law, Rusanov/Constant convection and Forward Euler or SSP-RK2. The
+existing geometry and boundary restrictions apply. The test matrix
+includes an axis tube, an isothermal annulus and a projected-owner hybrid
+open duct. The annulus and curved duct exercises in the library extend
+beyond the axis-touching rectangle exposed through the application.
+
+The sign check is relaxed for finite temperature samples on internal
+faces and thermally insulated boundaries, including open points
+classified as insulated by the existing closure. Isothermal and incoming
+thermal states retain the positive-temperature contract. Thermodynamic
+decoding, cell and trial-state admissibility, wall and incoming data
+validation, finite-sample checks and the diffusive step estimate still
+apply. The axis has zero revolved face area. The policy leaves the
+temperature, corrected physical gradient and Fourier flux intact and
+adds no recurrent workspace.
+
+Removing the demonstrated refusal can change which stages an integrator
+accepts. `PositiveTrace` therefore retains NS v1, and
+`ConstantTransport` writes NS v2 with an explicit thermal policy.
+Exact Restart matches the policy. InitializeFrom can change it and
+checks the transferred field with the receiving operator at time zero.
+An A field can still be inadmissible under H. See the
+[checkpoint contract](CompressibleNavierStokesContinuationCheckpoint.md).
+
+Monotonicity on oblique meshes, positivity of the full Navier–Stokes
+method, improved wall accuracy and temperature-dependent transport and
+thermophysics remain outside this qualification.
 
 ## References and reproduction
 

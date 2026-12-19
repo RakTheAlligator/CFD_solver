@@ -2,6 +2,7 @@
 
 #include "cfd/compressible/transport/ConstantMolecularTransport.hpp"
 #include "cfd/compressible/viscous/AxisymmetricViscousWalls.hpp"
+#include "cfd/compressible/viscous/ViscousTemperatureContract.hpp"
 #include "cfd/configuration/EulerCase.hpp"
 
 namespace cfd::configuration
@@ -32,6 +33,7 @@ struct LaminarNavierStokesModel
     /// Ordered like CompressibleCaseSettings::boundaries before mesh binding.
     std::vector<ViscousWallPatch> patches;
     std::optional<NavierStokesFieldImport> field_import{};
+    ViscousTemperatureContract temperature_contract{ViscousTemperatureContract::PositiveTrace};
 };
 
 using CompressiblePhysics = std::variant<EulerModel, LaminarNavierStokesModel>;

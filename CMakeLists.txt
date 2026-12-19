@@ -565,7 +565,7 @@ if(BUILD_TESTING)
     add_executable(cfd_compressible_case_reference tests/app/CompressibleCaseReference.cpp)
     target_link_libraries(cfd_compressible_case_reference PRIVATE cfd_euler_configuration)
     cfd_enable_warnings(cfd_compressible_case_reference)
-    foreach(suite IN ITEMS configuration preparation execution continuation initialization)
+    foreach(suite IN ITEMS configuration preparation execution continuation initialization thermal_policy)
         add_test(NAME compressible_case_workflow_${suite} COMMAND "${Python3_EXECUTABLE}" -B
             "${PROJECT_SOURCE_DIR}/tests/app/CompressibleCaseWorkflowTests.py"
             $<TARGET_FILE:cfd_compressible_case> $<TARGET_FILE:cfd_euler_case>

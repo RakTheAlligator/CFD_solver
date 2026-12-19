@@ -208,8 +208,14 @@ void exercise_solver(const CompressibleCase &config, const bool open, const bool
             require(std::get<ViscousOpenBoundary>(patch) == ViscousOpenBoundary::Outlet, "Lost open outlet law.");
     }
     const ConservativeField initial{mesh.cell_count(), s.gas.to_conservative(s.initialization.uniform)};
-    AxisymmetricNavierStokesSolver solver{
-        mesh, initial, s.gas, bcs, physics.transport, {walls, physics.wall_normal_gradient}, time.solver};
+    const NavierStokesSetup setup{mesh,
+                                  s.gas,
+                                  bcs,
+                                  physics.transport,
+                                  {walls, physics.wall_normal_gradient},
+                                  time.solver,
+                                  physics.temperature_contract};
+    AxisymmetricNavierStokesSolver solver{setup, initial};
     const auto limit{solver.evaluate_step_limit()};
     const auto &accepted{solver.step(time.final_time)};
     require(accepted.accepted_steps == 1 && accepted.time == time.final_time && accepted.rejected_steps == 0,
@@ -298,6 +304,10 @@ void check_transport_control()
                                                     "explicit verification profile",
                                                     "Zero transport is reserved for explicit verification.");
     exercise_solver(read_compressible_case(input.path(), CompressibleCaseUse::Verification), false, true);
+    input.replace(schemes, "viscous {", "viscous { temperatureEvaluation ConstantTransport;");
+    require_throws_with_message<std::runtime_error>(
+        [&] { (void)read_compressible_case(input.path(), CompressibleCaseUse::Verification); },
+        "active molecular transport", "ConstantTransport is an admissibility policy for active viscous assembly.");
 }
 
 void check_geometry_preparation()

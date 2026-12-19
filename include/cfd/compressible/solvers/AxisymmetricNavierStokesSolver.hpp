@@ -58,7 +58,7 @@ struct NavierStokesSetup
     ConstantMolecularTransport transport;
     ViscousWallConfiguration walls;
     std::reference_wrapper<const AxisymmetricEulerOptions> options;
-    /// Pilot-only when overridden. The historical checkpoint format requires PositiveTrace.
+    /// Admissibility of reconstructed temperatures used during viscous assembly.
     ViscousTemperatureContract temperature_contract{ViscousTemperatureContract::PositiveTrace};
 };
 
@@ -66,6 +66,7 @@ struct NavierStokesRestartState
 {
     AxisymmetricEulerRestartState accepted;
     NavierStokesTimeDiagnostics transport;
+    ViscousTemperatureContract temperature_contract{ViscousTemperatureContract::PositiveTrace};
 };
 
 /// Experimental physical-time advance with constant molecular transport and Rusanov.

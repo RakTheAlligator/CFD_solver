@@ -1,5 +1,7 @@
 #include "EulerCaseReport.hpp"
 
+#include "cfd/compressible/viscous/ViscousTemperatureContract.hpp"
+
 #include <array>
 #include <charconv>
 #include <iomanip>
@@ -16,6 +18,9 @@ namespace
 {
 constexpr std::string_view ns_scope{
     "Experimental laminar physical-time scope. Preparation checks initial assembly, including thermal admissibility."};
+constexpr std::string_view constant_thermal_scope{
+    "Experimental ConstantTransport thermal evaluation. The corrected gradient and Fourier flux are unchanged. "
+    "General positivity, monotonicity and wall accuracy remain unqualified."};
 
 std::string_view name(const Qualification status)
 {
@@ -294,6 +299,12 @@ void write_euler_config_json(std::ostream &out, const std::span<const Parameter>
         if (has_warning)
             out << ',';
         write_json_string(out, ns_scope);
+        if (!catalogue && selected(parameters, "viscous/temperatureEvaluation",
+                                   to_string(ViscousTemperatureContract::ConstantTransport)))
+        {
+            out << ',';
+            write_json_string(out, constant_thermal_scope);
+        }
     }
     out << "],\n\"parameters\":[";
     bool first{true};
@@ -362,6 +373,8 @@ void write_case_summary(std::ostream &out, const std::span<const Parameter> para
         out << "Configuration validated. Mesh and checkpoint compatibility pending preparation.\n";
     if (laminar)
         out << ns_scope << '\n';
+    if (selected(parameters, "viscous/temperatureEvaluation", to_string(ViscousTemperatureContract::ConstantTransport)))
+        out << constant_thermal_scope << '\n';
     if (mesh != nullptr && mesh->navier_stokes)
     {
         const auto &p{*mesh->navier_stokes};
