@@ -379,6 +379,8 @@ if(BUILD_VERIFICATION)
     target_link_libraries(cfd_viscous_spatial_study PRIVATE cfd_compressible)
     cfd_add_verification(cfd_variable_transport_study verification/compressible/VariableTransportStudy.cpp)
     target_link_libraries(cfd_variable_transport_study PRIVATE cfd_compressible)
+    cfd_add_verification(cfd_steady_viscous_pilot verification/compressible/SteadyViscousPilot.cpp)
+    target_link_libraries(cfd_steady_viscous_pilot PRIVATE cfd_compressible)
 
     cfd_add_verification(cfd_euler_wall_integration verification/compressible/EulerWallIntegration.cpp)
     target_link_libraries(cfd_euler_wall_integration PRIVATE cfd_compressible)
@@ -661,6 +663,11 @@ if(BUILD_TESTING)
     if(TARGET cfd_variable_transport_study)
         add_test(NAME axisymmetric_variable_transport_qualification COMMAND cfd_variable_transport_study controls)
         set_tests_properties(axisymmetric_variable_transport_qualification PROPERTIES TIMEOUT 10 LABELS "verification")
+    endif()
+
+    if(TARGET cfd_steady_viscous_pilot)
+        add_test(NAME axisymmetric_steady_viscous_pilot COMMAND cfd_steady_viscous_pilot controls)
+        set_tests_properties(axisymmetric_steady_viscous_pilot PROPERTIES TIMEOUT 20 LABELS "verification")
     endif()
 
     cfd_add_test(cfd_navier_stokes_open_boundary_tests navier_stokes_open_boundaries
