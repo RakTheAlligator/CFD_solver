@@ -9,6 +9,7 @@ namespace cfd::verification::variable_transport
 enum class Profile : std::uint8_t
 {
     Smooth,
+    Alternate,
     Equilibrium,
     Rest
 };
@@ -108,6 +109,29 @@ inline viscous::Field field(const Point2 p, const Profile profile)
     q.sample.temperature_gradient.x *= amplitude;
     q.sample.temperature_gradient.y *= amplitude;
     q.thermal_laplacian *= amplitude;
+    if (profile == Profile::Alternate)
+    {
+        constexpr double velocity_scale{.7}, temperature_scale{.65};
+        auto &g{q.sample.velocity_gradient};
+        q.sample.value.axial_velocity *= velocity_scale;
+        q.sample.value.radial_velocity *= velocity_scale;
+        g.axial.x *= velocity_scale;
+        g.axial.y *= velocity_scale;
+        g.radial.x *= velocity_scale;
+        g.radial.y *= velocity_scale;
+        g.radial_velocity_over_radius *= velocity_scale;
+        q.axial_laplacian *= velocity_scale;
+        q.radial_laplacian *= velocity_scale;
+        q.divergence_x *= velocity_scale;
+        q.divergence_r *= velocity_scale;
+        q.sample.value.temperature = t0 + temperature_scale * (q.sample.value.temperature - t0);
+        q.sample.temperature_gradient.x *= temperature_scale;
+        q.sample.temperature_gradient.y *= temperature_scale;
+        q.thermal_laplacian *= temperature_scale;
+        q.density = 1 + p.x / 6 + p.y * p.y / 9;
+        q.density_x = 1. / 6;
+        q.density_r = 2 * p.y / 9;
+    }
     return q;
 }
 

@@ -2,10 +2,13 @@
 
 #include "cfd/compressible/solvers/AxisymmetricNavierStokesSolver.hpp"
 
+#include <bit>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <iostream>
 #include <numeric>
+#include <optional>
 
 namespace
 {
@@ -292,6 +295,122 @@ void spatial(const bool coarse_only)
     }
 }
 
+enum class Replacement : std::uint8_t
+{
+    None,
+    Interior,
+    Boundary,
+    Geometry
+};
+
+Rate integrals(const EulerIntegralQuantities &q)
+{
+    return {q.mass, q.momentum_x, q.momentum_r, q.energy};
+}
+
+struct ExactCoupling
+{
+    ExactCoupling(const Fixture &f, const Mode mode)
+        : faces(f.mesh.face_count()), radial(f.mesh.cell_count()), viscous(radial.size()), forcing(radial.size())
+    {
+        std::vector<Total> discrete_integral(radial.size());
+        for (Index face = 0; face < faces.size(); ++face)
+        {
+            const auto ids{f.mesh.faces()[face].node_ids};
+            const auto p0{f.mesh.nodes()[ids[0]]}, p1{f.mesh.nodes()[ids[1]]};
+            const auto n{normal(f.mesh, face)};
+            faces[face] = viscous_wall_plateau::integrate<4>(0, 1, 2, [&](long double t) {
+                const Point2 p{
+                    static_cast<double>(std::lerp(static_cast<long double>(p0.x), static_cast<long double>(p1.x), t)),
+                    static_cast<double>(std::lerp(static_cast<long double>(p0.y), static_cast<long double>(p1.y), t))};
+                const auto q{field(p, f.profile)};
+                const auto [u, v, T]{q.sample.value};
+                const auto w{2.L * pi * p.y * f.mesh.face_lengths()[face]};
+                const auto mass{q.density * (u * n.x + v * n.y)};
+                const auto pressure{q.density * T};
+                return Total{w * mass, w * (mass * u + pressure * n.x), w * (mass * v + pressure * n.y),
+                             w * mass * (3 * T + (u * u + v * v) / 2)};
+            });
+            const auto a{f.mesh.face_adjacencies()[face]};
+            for (Index k = 0; k < 4; ++k)
+            {
+                discrete_integral[a.owner][k] -= faces[face][k];
+                if (!a.is_boundary())
+                    discrete_integral[a.neighbor][k] += faces[face][k];
+            }
+        }
+        for (Index cell = 0; cell < forcing.size(); ++cell)
+        {
+            const auto a{tensor<9>(bounds(f.mesh, cell), 2, [&](Point2 p) {
+                const auto q{field(p, f.profile)};
+                const auto c{components(viscous::convective_rate(q))}, v{exact_rate(q, mode)};
+                const auto w{2.L * pi * p.y};
+                return std::array{w * c[0], w * c[1], w * c[2],
+                                  w * c[3], w * v[0], w * v[1],
+                                  w * v[2], w * v[3], 2.L * pi * q.density * q.sample.value.temperature};
+            })};
+            radial[cell] = a[8];
+            discrete_integral[cell][2] += radial[cell];
+            for (Index k = 0; k < 4; ++k)
+            {
+                viscous[cell][k] = a[k + 4];
+                require(std::abs(a[k] - discrete_integral[cell][k]) / f.geometry.cell_volumes()[cell] < 4e-12,
+                        "Analytical Euler face/source identity failed.");
+            }
+            forcing[cell] = {checked(-a[0] - a[4]), checked(-a[1] - a[5]), checked(-a[2] - a[6]),
+                             checked(-a[3] - a[7])};
+        }
+    }
+
+    std::vector<Total> faces;
+    std::vector<long double> radial;
+    std::vector<Total> viscous;
+    std::vector<EulerIntegralQuantities> forcing;
+};
+
+/// One analytically replaced Euler term, solely for attribution.
+Total replace_euler_term(const Fixture &f, const ExactCoupling &exact, const Replacement choice,
+                         const detail::EulerSpatialAssemblyTrace &trace, ConservativeField &rates)
+{
+    Total net{};
+    if (choice == Replacement::Geometry)
+    {
+        for (Index cell = 0; cell < rates.size(); ++cell)
+        {
+            const auto delta{exact.radial[cell] - trace.cell_radial_sources()[cell]};
+            auto r{rates.state(cell)};
+            r.momentum_r = checked(r.momentum_r + delta);
+            rates.set_state(cell, r);
+            net[2] += delta;
+        }
+        return net;
+    }
+    for (Index face = 0; face < exact.faces.size(); ++face)
+    {
+        const auto a{f.mesh.face_adjacencies()[face]};
+        if (a.is_boundary() != (choice == Replacement::Boundary))
+            continue;
+        const auto measured{integrals(trace.face_fluxes()[face])};
+        auto owner{components(rates.state(a.owner))};
+        Rate neighbor{};
+        if (!a.is_boundary())
+            neighbor = components(rates.state(a.neighbor));
+        for (Index k = 0; k < 4; ++k)
+        {
+            const auto delta{measured[k] - exact.faces[face][k]};
+            owner[k] = checked(owner[k] + delta);
+            if (a.is_boundary())
+                net[k] += delta;
+            else
+                neighbor[k] = checked(neighbor[k] - delta);
+        }
+        rates.set_state(a.owner, state(owner));
+        if (!a.is_boundary())
+            rates.set_state(a.neighbor, state(neighbor));
+    }
+    return net;
+}
+
 struct StageRates
 {
     Total net{};
@@ -301,11 +420,17 @@ struct StageRates
 class March
 {
   public:
-    March(const Fixture &f, const Transport transport, const std::span<const EulerIntegralQuantities> source = {})
-        : fixture_(f), viscous_(f.geometry, f.walls, transport), euler_(f.mesh, f.gas, wall::convective(false)),
-          source_(source), states_{f.initial_state, ConservativeField(f.initial_state.size())},
-          stage_(f.initial_state.size()), rate_(f.initial_state.size())
+    March(const Fixture &f, const Transport transport, const std::span<const EulerIntegralQuantities> source = {},
+          const detail::EulerSpatialMode mode = detail::EulerSpatialMode::Constant,
+          const Replacement replacement = Replacement::None, const ExactCoupling *reference = nullptr)
+        : fixture_(f), viscous_(f.geometry, f.walls, transport), euler_(f.mesh, f.gas, wall::convective(false), mode),
+          replacement_(replacement), reference_(reference), source_(source),
+          states_{f.initial_state, ConservativeField(f.initial_state.size())}, stage_(f.initial_state.size()),
+          rate_(f.initial_state.size())
     {
+        require(replacement_ == Replacement::None || reference_ != nullptr, "Missing analytical substitution data.");
+        if (replacement_ != Replacement::None)
+            trace_.emplace(f.mesh.face_count(), f.mesh.cell_count());
         if (!source_.empty())
         {
             require(source_.size() == accepted().size(), "Pilot source cardinality mismatch.");
@@ -316,7 +441,10 @@ class March
 
     StageRates evaluate(const ConservativeField &u, const std::string_view stage)
     {
-        euler_.assemble(u, nullptr, source_);
+        if (trace_)
+            euler_.assemble_traced(u, *trace_, source_);
+        else
+            euler_.assemble(u, nullptr, source_);
         viscous_.fitted(u, fixture_.get().gas, stage);
         for (Index cell = 0; cell < u.size(); ++cell)
         {
@@ -334,6 +462,12 @@ class March
                 -e.energy + static_cast<long double>(v.work) - v.heat_out};
         for (const auto h : viscous_.hoop)
             b[2] += h;
+        if (trace_)
+        {
+            const auto correction{replace_euler_term(fixture_.get(), *reference_, replacement_, *trace_, rate_)};
+            for (Index k = 0; k < b.size(); ++k)
+                b[k] += correction[k];
+        }
         for (Index k = 0; k < b.size(); ++k)
             b[k] += integrated_source_[k];
 
@@ -430,6 +564,9 @@ class March
     std::reference_wrapper<const Fixture> fixture_;
     Assembly viscous_;
     detail::AxisymmetricEulerSpatialOperator euler_;
+    Replacement replacement_;
+    const ExactCoupling *reference_;
+    std::optional<detail::EulerSpatialAssemblyTrace> trace_;
     std::span<const EulerIntegralQuantities> source_;
     std::array<ConservativeField, 2> states_;
     Index slot_{};
@@ -452,6 +589,21 @@ double distance(const ConservativeField &a, const ConservativeField &b)
 
 void constant_reduction()
 {
+    const auto same_double = [](const double a, const double b) {
+        return std::bit_cast<std::uint64_t>(a) == std::bit_cast<std::uint64_t>(b);
+    };
+    const auto same_field = [&](const ConservativeField &a, const ConservativeField &b) {
+        if (a.size() != b.size())
+            return false;
+        for (Index cell = 0; cell < a.size(); ++cell)
+            if (!std::ranges::equal(components(a.state(cell)), components(b.state(cell)), same_double))
+                return false;
+        return true;
+    };
+    const auto same_flux = [&](const ViscousNormalFlux &a, const ViscousNormalFlux &b) {
+        return same_double(a.traction.x, b.traction.x) && same_double(a.traction.y, b.traction.y) &&
+               same_double(a.work, b.work) && same_double(a.heat_out, b.heat_out);
+    };
     const Fixture f{6, Profile::Smooth};
     const ConstantMolecularTransport constant{mu0, k0};
     AxisymmetricViscousOperator original(f.geometry, constant, {f.walls, wall_rule});
@@ -462,9 +614,10 @@ void constant_reduction()
     for (const auto *m : {&fixed, &reduced})
     {
         const auto &op{m->viscous()};
-        require(distance(original.residual(), op.residual) == 0 &&
-                    std::ranges::equal(original.face_fluxes(), op.faces) &&
-                    std::ranges::equal(original.hoop_sources(), op.hoop) && original.boundary_flux() == op.boundary,
+        require(same_field(original.residual(), op.residual) &&
+                    std::ranges::equal(original.face_fluxes(), op.faces, same_flux) &&
+                    std::ranges::equal(original.hoop_sources(), op.hoop, same_double) &&
+                    same_flux(original.boundary_flux(), op.boundary),
                 "The reduced constant path changed viscous arithmetic.");
     }
 
@@ -473,10 +626,13 @@ void constant_reduction()
     AxisymmetricNavierStokesSolver history{f.mesh,   f.initial_state,      f.gas,  wall::convective(false),
                                            constant, {f.walls, wall_rule}, options};
     const auto ref{history.evaluate_step_limit()};
-    require(lim.combined == ref.combined && lim.convective == ref.convective && lim.diffusive == ref.diffusive &&
-                lim.combined == reduced_lim.combined && lim.convective == reduced_lim.convective &&
-                lim.diffusive == reduced_lim.diffusive &&
-                distance(fixed.rate(), history.evaluate_integrated_rate()) == 0,
+    const auto same_limit = [&](const auto &a, const auto &b) {
+        return same_double(a.combined, b.combined) && same_double(a.convective, b.convective) &&
+               same_double(a.diffusive, b.diffusive);
+    };
+    require(same_limit(lim, ref) && same_limit(lim, reduced_lim) &&
+                same_field(fixed.rate(), history.evaluate_integrated_rate()) &&
+                same_field(fixed.rate(), reduced.rate()),
             "The reduced constant full rate or step limit differs from production.");
 
     double max_history{};
@@ -485,7 +641,7 @@ void constant_reduction()
     {
         require(fixed.attempt(dt) && reduced.attempt(dt), "The constant short trajectory rejected.");
         (void)history.step(static_cast<double>(n) * dt);
-        require(distance(fixed.accepted(), reduced.accepted()) == 0 && fixed.ledger == reduced.ledger,
+        require(same_field(fixed.accepted(), reduced.accepted()) && fixed.ledger == reduced.ledger,
                 "Fixed and reduced-law short histories must be identical.");
         max_history = std::max(max_history, distance(history.state(), fixed.accepted()));
     }
@@ -662,6 +818,203 @@ void scalar_stability()
     }
 }
 
+bool fixed_wall_band(const Fixture &f, const Index cell)
+{
+    const auto box{bounds(f.mesh, cell)};
+    const double x{std::midpoint(box.lo.x, box.hi.x)}, r{std::midpoint(box.lo.y, box.hi.y)};
+    return std::min({x, 1 - x, r - wall::inner_annulus, wall::outer_annulus - r}) < .125;
+}
+
+std::string_view replacement_name(const Replacement choice)
+{
+    constexpr std::array names{"none", "exact-internal", "exact-boundary", "exact-geometry"};
+    return names.at(static_cast<std::size_t>(choice));
+}
+
+void coupled_split(const Index n)
+{
+    const Fixture f{n, Profile::Smooth};
+    const ExactCoupling ref{f, Mode::Constant};
+    detail::AxisymmetricEulerSpatialOperator e{f.mesh, f.gas, wall::convective(false)};
+    detail::EulerSpatialAssemblyTrace trace(f.mesh.face_count(), f.mesh.cell_count());
+    e.assemble_traced(f.initial_state, trace, ref.forcing);
+    Assembly v{f.geometry, f.walls, laws(Mode::Constant)};
+    v.fitted(f.initial_state, f.gas, "coupled-frozen");
+    using Split = std::array<Total, 5>;
+    std::vector<Split> got(f.mesh.cell_count()), exact(got.size());
+    for (Index face = 0; face < f.mesh.face_count(); ++face)
+    {
+        const auto adj{f.mesh.face_adjacencies()[face]};
+        const auto q{integrals(trace.face_fluxes()[face])};
+        const auto t{adj.is_boundary() ? 1U : 0U};
+        for (Index k = 0; k < 4; ++k)
+        {
+            got[adj.owner][t][k] -= q[k];
+            exact[adj.owner][t][k] -= ref.faces[face][k];
+            if (!adj.is_boundary())
+            {
+                got[adj.neighbor][t][k] += q[k];
+                exact[adj.neighbor][t][k] += ref.faces[face][k];
+            }
+        }
+    }
+    const auto first{first_layer(f.mesh)};
+    constexpr std::array terms{"interior", "boundary", "geometry", "forcing", "viscous"};
+    constexpr std::array keys{"rho", "mx", "mr", "energy", "T"};
+    for (Index cell = 0; cell < got.size(); ++cell)
+    {
+        got[cell][2][2] = trace.cell_radial_sources()[cell];
+        exact[cell][2][2] = ref.radial[cell];
+        const auto src{integrals(ref.forcing[cell])};
+        const auto visc{components(v.residual.state(cell))};
+        const auto assembled{components(e.residual().state(cell))};
+        const double volume{f.geometry.cell_volumes()[cell]};
+        const auto u{f.gas.evaluate(f.initial_state.state(cell))};
+        const auto [rho, ux, ur, p]{u.primitive};
+        const double t{u.thermodynamics.temperature};
+        const auto project = [&](const Total &rate) {
+            return (rate[3] - ux * rate[1] - ur * rate[2] + ((ux * ux + ur * ur) / 2 - cv * t) * rate[0]) / (rho * cv);
+        };
+        Total accumulated{};
+        for (Index k = 0; k < 4; ++k)
+        {
+            got[cell][3][k] = exact[cell][3][k] = src[k];
+            got[cell][4][k] = visc[k];
+            exact[cell][4][k] = ref.viscous[cell][k];
+            for (const auto &part : got[cell])
+                accumulated[k] += part[k];
+            require(std::abs(accumulated[k] - assembled[k] - visc[k]) < 3e-15,
+                    "Signed coupled trace does not reproduce the assembled residual.");
+        }
+        const auto emit = [&](const std::string_view reg, const std::string_view term, const Index k,
+                              const long double numerical, const long double reference) {
+            std::cout << n << ',' << cell << ',' << reg << ',' << term << ',' << keys[k] << ',' << numerical << ','
+                      << reference << ',' << volume << '\n';
+        };
+        const auto region = [&](const std::string_view label) {
+            for (Index j = 0; j < terms.size(); ++j)
+            {
+                for (Index k = 0; k < 4; ++k)
+                    emit(label, terms[j], k, got[cell][j][k], exact[cell][j][k]);
+                emit(label, terms[j], 4, project(got[cell][j]), project(exact[cell][j]));
+            }
+            emit(label, "total", 4, project(accumulated), 0);
+            for (Index k = 0; k < 4; ++k)
+                emit(label, "total", k, accumulated[k], 0);
+        };
+        region(first[cell] ? "first-layer" : "core");
+        if (fixed_wall_band(f, cell))
+            region("fixed-band");
+
+        const auto box{bounds(f.mesh, cell)};
+        const auto mean{tensor<1>(box, 2,
+                                  [&](Point2 q) {
+                                      return std::array{2.L * pi * q.y * field(q, f.profile).sample.value.temperature};
+                                  })[0] /
+                        volume};
+        const auto point{field({std::midpoint(box.lo.x, box.hi.x), std::midpoint(box.lo.y, box.hi.y)}, f.profile)
+                             .sample.value.temperature};
+        emit("reference", "decoded-vs-primitive-mean", 4, t * volume, mean * volume);
+        emit("reference", "decoded-vs-point", 4, t * volume, point * volume);
+    }
+}
+
+using Phase = detail::EulerSpatialMode;
+
+ConservativeField coupled_trial(const Fixture &f, const Index n, const Mode mode, const Phase phase, const Index count,
+                                const Replacement choice = Replacement::None)
+{
+    const ExactCoupling ref{f, mode};
+    March m{f, laws(mode), ref.forcing, phase, choice, &ref};
+    constexpr double final_time{1. / 1024};
+    const auto dt{final_time / static_cast<double>(count)};
+    for (Index j = 0; j < count; ++j)
+        if (!m.attempt(dt))
+            throw std::runtime_error("Coupled trial rejected: " + m.last_rejection);
+    require(m.time == final_time, "Coupled comparisons require the common time.");
+    const auto first{first_layer(f.mesh)};
+    constexpr std::array columns{"rho", "mx", "mr", "energy", "T"};
+    constexpr std::array regions{"all", "core", "first-layer", "fixed-band"};
+    std::array<std::array<long double, 5>, 4> square{};
+    std::array<std::array<double, 5>, 4> maximum{};
+    std::array<long double, 4> weight{};
+    Total delta{};
+    double tmin{std::numeric_limits<double>::infinity()}, tmax{};
+    for (Index cell = 0; cell < f.mesh.cell_count(); ++cell)
+    {
+        const auto u{m.accepted().state(cell)}, a{f.initial_state.state(cell)};
+        const auto q{components(u)}, r{components(a)};
+        const auto volume{f.geometry.cell_volumes()[cell]};
+        const double t{f.gas.evaluate(u).thermodynamics.temperature};
+        const double tr{f.gas.evaluate(a).thermodynamics.temperature};
+        tmin = std::min(tmin, t);
+        tmax = std::max(tmax, t);
+        for (Index k = 0; k < 4; ++k)
+            delta[k] += volume * (static_cast<long double>(q[k]) - r[k]);
+        const std::array present{true, !first[cell], static_cast<bool>(first[cell]), fixed_wall_band(f, cell)};
+        for (Index k = 0; k < present.size(); ++k)
+            if (present[k])
+            {
+                weight[k] += volume;
+                for (Index j = 0; j < columns.size(); ++j)
+                {
+                    const double diff{j == 4 ? t - tr : q[j] - r[j]};
+                    square[k][j] += static_cast<long double>(volume) * diff * diff;
+                    maximum[k][j] = std::max(maximum[k][j], std::abs(diff));
+                }
+            }
+    }
+    double balance{};
+    for (Index k = 0; k < 4; ++k)
+        balance = std::max(balance, static_cast<double>(std::abs(delta[k] - m.ledger[k])));
+    require(balance < 2e-13, "Coupled trajectory manufactured balance failed.");
+    for (Index k = 0; k < regions.size(); ++k)
+        for (Index j = 0; j < columns.size(); ++j)
+            std::cout << (f.profile == Profile::Alternate ? "alternate" : "smooth") << ',' << name(mode) << ','
+                      << (phase == Phase::Constant ? "constant" : "linear") << ',' << replacement_name(choice) << ','
+                      << n << ',' << count << ',' << m.time << ',' << regions[k] << ',' << columns[j] << ','
+                      << std::sqrt(square[k][j] / weight[k]) << ',' << maximum[k][j] << ',' << balance << ',' << tmin
+                      << ',' << tmax << ',' << m.rejections << "\n";
+    return m.accepted();
+}
+
+void coupled_runs(const std::string_view command)
+{
+    std::cout << "case,law,convection,replacement,N,steps,time,region,quantity,L2,Linf,balance,Tmin,Tmax,rejections\n";
+    if (command == "coupled-baseline")
+    {
+        for (const Index n : {8, 16})
+        {
+            const Fixture f{n, Profile::Smooth};
+            (void)coupled_trial(f, n, Mode::Constant, Phase::Constant, 64);
+            if (n == 16)
+                for (const auto choice : {Replacement::Interior, Replacement::Boundary, Replacement::Geometry})
+                    (void)coupled_trial(f, n, Mode::Constant, Phase::Constant, 64, choice);
+        }
+        return;
+    }
+    const auto m{command == "coupled-linear" ? Mode::Constant : Mode::Both};
+    for (const auto profile : {Profile::Smooth, Profile::Alternate})
+    {
+        if (m == Mode::Constant && profile == Profile::Alternate)
+            continue;
+        for (const Index n : {8, 16, 32})
+        {
+            const Fixture f{n, profile};
+            const auto nominal{coupled_trial(f, n, m, Phase::Linear, 64)};
+            if (n != 16)
+                continue;
+            const auto refined{coupled_trial(f, n, m, Phase::Linear, 128)};
+            double thermal{};
+            for (Index cell = 0; cell < nominal.size(); ++cell)
+                thermal = std::max(thermal, std::abs(f.gas.evaluate(nominal.state(cell)).thermodynamics.temperature -
+                                                     f.gas.evaluate(refined.state(cell)).thermodynamics.temperature));
+            std::cout << (profile == Profile::Alternate ? "alternate" : "smooth") << ',' << name(m)
+                      << ",linear,none,16,128," << 1. / 1024 << ",all,half-dt-T,," << thermal << ",,,,\n";
+        }
+    }
+}
+
 void costs()
 {
     const Fixture f{16, Profile::Smooth};
@@ -698,10 +1051,18 @@ try
         spatial(false);
     else if (command == "stability")
         scalar_stability();
+    else if (command == "coupled-split")
+    {
+        std::cout << "N,cell,region,term,quantity,numerical,reference,volume\n";
+        coupled_split(8);
+        coupled_split(16);
+    }
+    else if (command == "coupled-baseline" || command == "coupled-linear" || command == "coupled-variable")
+        coupled_runs(command);
     else if (command == "costs")
         costs();
     else
-        throw std::invalid_argument("Select controls, coarse, spatial, stability or costs.");
+        throw std::invalid_argument("Select controls, coarse, spatial, stability, costs or a coupled study.");
 }
 catch (const std::exception &error)
 {
