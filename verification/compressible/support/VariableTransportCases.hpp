@@ -167,10 +167,9 @@ inline ViscousNormalFlux exact_face(const PhysicalGradientSample &s, const Vecto
             -c.k * (s.temperature_gradient.x * n.x + s.temperature_gradient.y * n.y)};
 }
 
-inline Rate exact_rate(const viscous::Field &q, const Mode mode)
+inline Rate exact_rate(const viscous::Field &q, const ExactCoefficients c)
 {
     const auto &s{q.sample};
-    const auto c{analytical_coefficients(mode, s.value.temperature)};
     auto r{components(viscous::viscous_rate(q, c.mu, c.k))};
     const auto a{strain(s)};
     const auto [x, y]{s.temperature_gradient};
@@ -180,6 +179,11 @@ inline Rate exact_rate(const viscous::Field &q, const Mode mode)
     r[2] += mr;
     r[3] += s.value.axial_velocity * mx + s.value.radial_velocity * mr + c.k_prime * (x * x + y * y);
     return r;
+}
+
+inline Rate exact_rate(const viscous::Field &q, const Mode mode)
+{
+    return exact_rate(q, analytical_coefficients(mode, q.sample.value.temperature));
 }
 
 struct Box

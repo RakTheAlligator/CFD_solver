@@ -93,15 +93,21 @@ class Law
         return function_ || lower_ > 0;
     }
 
-    [[nodiscard]] double at(const double temperature, const Evaluation &where, CallStats &stats) const
+    [[nodiscard]] double at(const double temperature, const Evaluation &where, CallStats &stats,
+                            const double *frozen = nullptr) const
     {
         double value{lower_};
         if (function_)
         {
             if (!std::isfinite(temperature) || temperature <= 0 || temperature < lower_ || temperature > upper_)
                 throw ViscousTemperatureError(where.describe(name_, temperature) + " outside law domain");
-            ++stats.count.at(static_cast<std::size_t>(where.site));
-            value = function_(temperature);
+            if (frozen)
+                value = *frozen;
+            else
+            {
+                ++stats.count.at(static_cast<std::size_t>(where.site));
+                value = function_(temperature);
+            }
             if (!std::isfinite(value) || value <= 0)
                 throw std::invalid_argument(where.describe(name_, temperature) + " returned invalid coefficient " +
                                             std::to_string(value));
@@ -125,6 +131,34 @@ class Law
 struct Transport
 {
     Law mu, k;
+};
+
+struct CoefficientPoint
+{
+    Site site;
+    Index entity, quadrature;
+    double temperature, mu, k;
+};
+
+using CoefficientSamples = std::vector<CoefficientPoint>;
+
+enum class Freeze : std::uint8_t
+{
+    Both,
+    Viscosity,
+    Conductivity
+};
+
+struct FrozenCoefficients
+{
+    std::reference_wrapper<const CoefficientSamples> values;
+    Freeze selection{Freeze::Both};
+};
+
+struct CoefficientSampling
+{
+    CoefficientSamples *capture{};
+    const FrozenCoefficients *frozen{};
 };
 
 inline double checked(const long double value)
@@ -218,7 +252,8 @@ class Assembly
         return quad_;
     }
 
-    void fitted(const ConservativeField &u, const CaloricallyPerfectGas &gas, const std::string_view stage)
+    void fitted(const ConservativeField &u, const CaloricallyPerfectGas &gas, const std::string_view stage,
+                const CoefficientSampling sampling = {})
     {
         decode_physical_primitives(u, gas, means_);
         gradients_.fit_into(means_, polynomials_);
@@ -231,14 +266,38 @@ class Assembly
                                               gradients_.sample_cell(a.owner, p, polynomials_[a.owner]));
             },
             [&](const Index cell, const Point2 p) { return gradients_.sample_cell(cell, p, polynomials_[cell]); },
-            stage);
+            stage, sampling);
     }
 
     template <class FaceSample, class CellSample>
-    void sampled(const FaceSample &face_sample, const CellSample &cell_sample, const std::string_view stage)
+    void sampled(const FaceSample &face_sample, const CellSample &cell_sample, const std::string_view stage,
+                 const CoefficientSampling sampling = {})
     {
         mu_stats = {};
         k_stats = {};
+        require(!(sampling.capture && sampling.frozen), "Cannot capture and freeze coefficients in one assembly.");
+        if (sampling.capture)
+            sampling.capture->clear();
+        Index sample{};
+        const auto properties_at = [&](const double temperature, const Evaluation &where, const bool heat) {
+            const double *mu_value{}, *k_value{};
+            if (sampling.frozen)
+            {
+                const auto &p{sampling.frozen->values.get().at(sample)};
+                require(p.site == where.site && p.entity == where.entity && p.quadrature == where.point,
+                        "Frozen coefficient sample does not match the quadrature site.");
+                if (sampling.frozen->selection != Freeze::Conductivity)
+                    mu_value = &p.mu;
+                if (sampling.frozen->selection != Freeze::Viscosity)
+                    k_value = &p.k;
+            }
+            const auto mu{laws_.mu.at(temperature, where, mu_stats, mu_value)};
+            const auto k{heat ? laws_.k.at(temperature, where, k_stats, k_value) : 0};
+            if (sampling.capture)
+                sampling.capture->push_back({where.site, where.entity, where.point, temperature, mu, k});
+            ++sample;
+            return ConstantMolecularTransport{mu, k};
+        };
         for (Index cell = 0; cell < hoop.size(); ++cell)
         {
             long double rate{};
@@ -248,8 +307,8 @@ class Assembly
                 for (const auto &[p, w] : quad_.source_points(cell))
                 {
                     const auto h{cell_sample(cell, p)};
-                    const auto mu{laws_.mu.at(h.value.temperature, {Site::Hoop, cell, j++, stage}, mu_stats)};
-                    rate -= static_cast<long double>(w) * stokes_stress(h.velocity_gradient, {mu, 0}).hoop_normal;
+                    const auto properties{properties_at(h.value.temperature, {Site::Hoop, cell, j++, stage}, false)};
+                    rate -= static_cast<long double>(w) * stokes_stress(h.velocity_gradient, properties).hoop_normal;
                 }
             }
             hoop[cell] = checked(rate);
@@ -272,9 +331,7 @@ class Assembly
                 const auto [s, insulated]{face_sample(face, j, p)};
                 const auto site{!a.is_boundary() ? Site::Interior : (insulated ? Site::Adiabatic : Site::Isothermal)};
                 const Evaluation where{site, face, j, stage};
-                const auto mu{laws_.mu.at(s.value.temperature, where, mu_stats)};
-                const auto k{insulated ? 0 : laws_.k.at(s.value.temperature, where, k_stats)};
-                const ConstantMolecularTransport properties{mu, k};
+                const auto properties{properties_at(s.value.temperature, where, !insulated)};
                 sum.add(project_viscous_flux(
                             stokes_stress(s.velocity_gradient, properties),
                             {s.value.axial_velocity, s.value.radial_velocity},
@@ -288,6 +345,8 @@ class Assembly
             else
                 sum.scatter(residual, a.neighbor, -1);
         }
+        if (sampling.frozen)
+            require(sample == sampling.frozen->values.get().size(), "Frozen coefficient sample count mismatch.");
         boundary = net.value();
     }
 

@@ -5,13 +5,19 @@
 #include <Eigen/Core>
 #include <Eigen/LU>
 
+#include <bit>
 #include <charconv>
 #include <chrono>
+#include <concepts>
+#include <cstdint>
 #include <functional>
 #include <iostream>
 #include <numeric>
 #include <optional>
+#include <string>
+#include <type_traits>
 #include <utility>
+#include <variant>
 
 namespace
 {
@@ -24,6 +30,42 @@ constexpr double inner{.65}, outer{1.45}, axial_length{1.2};
 constexpr double heat_wall{3.4};
 constexpr double viscosity_value{.18}, conductivity_value{.35};
 constexpr Index n{4};
+
+enum class Material : std::uint8_t
+{
+    Historical,
+    Constant,
+    Reduced,
+    HalfSlope,
+    FullSlope
+};
+
+std::string_view name(const Material m)
+{
+    constexpr std::array names{"historical", "constant", "reduced", "half-slope", "full-slope"};
+    return names.at(static_cast<std::size_t>(m));
+}
+
+Transport sampled_transport(const Material m)
+{
+    if (m == Material::Reduced)
+        return laws(Mode::Reduced);
+    if (m == Material::FullSlope)
+        return laws(Mode::Both);
+    require(m == Material::HalfSlope, "Material does not use sampled transport.");
+    return {Law::variable("mu", 2, 5, [](double t) { return std::midpoint(mu0, viscosity(t)); }),
+            Law::variable("k", 2, 5, [](double t) { return std::midpoint(k0, conductivity(t)); })};
+}
+
+Rate analytical_viscosity(const viscous::Field &q, const Material m)
+{
+    if (m == Material::Historical)
+        return components(viscous::viscous_rate(q, viscosity_value, conductivity_value));
+    const auto slope{m == Material::FullSlope ? 1. : (m == Material::HalfSlope ? .5 : 0.)};
+    const auto mu_derivative{2 * mu0 / 3 * slope}, k_derivative{k0 / 3 * slope};
+    const auto delta{q.sample.value.temperature - 3};
+    return exact_rate(q, {mu0 + mu_derivative * delta, k0 + k_derivative * delta, mu_derivative, k_derivative});
+}
 
 Mesh mesh(const Index size)
 {
@@ -53,8 +95,11 @@ viscous::Field shear(const Point2 p)
 
 struct Fixture
 {
-    explicit Fixture(const Index size = n)
-        : grid(mesh(size)), geometry(grid), initial_state(grid.cell_count()), sources(grid.cell_count())
+    explicit Fixture(const Index size = n, const Material m = Material::Historical)
+        : grid(mesh(size)), geometry(grid), material(m),
+          properties(m == Material::Historical ? viscosity_value : mu0,
+                     m == Material::Historical ? conductivity_value : k0),
+          initial_state(grid.cell_count()), sources(grid.cell_count())
     {
         for (Index cell = 0; cell < grid.cell_count(); ++cell)
         {
@@ -64,10 +109,10 @@ struct Fixture
                              return Total{q[0], q[1], q[2], q[3]};
                          }).volume_average()};
             initial_state.set_state(cell, {checked(v[0]), checked(v[1]), checked(v[2]), checked(1.02L * v[3])});
-            const auto s{tensor<4>(bounds(grid, cell), 2, [](Point2 p) {
+            const auto s{tensor<4>(bounds(grid, cell), 2, [m](Point2 p) {
                 const auto q{shear(p)};
                 const auto a{components(viscous::convective_rate(q))};
-                const auto b{components(viscous::viscous_rate(q, viscosity_value, conductivity_value))};
+                const auto b{analytical_viscosity(q, m)};
                 const auto w{-2.L * pi * p.y};
                 return Total{w * (a[0] + b[0]), w * (a[1] + b[1]), w * (a[2] + b[2]), w * (a[3] + b[3])};
             })};
@@ -92,7 +137,8 @@ struct Fixture
     CaloricallyPerfectGas gas{1.5, 1};
     EulerBoundaryConditions boundary{wall::convective(false)};
     std::array<ViscousWallPatch, 4> walls{wall::patches(wall::Profile::LogHeat, false)};
-    ConstantMolecularTransport properties{viscosity_value, conductivity_value};
+    Material material;
+    ConstantMolecularTransport properties;
     ConservativeField initial_state;
     std::vector<EulerIntegralQuantities> sources;
     EulerIntegralQuantities total_source;
@@ -112,7 +158,9 @@ enum class RateUse : std::uint8_t
 {
     Initial,
     Candidate,
-    Difference
+    Difference,
+    CoefficientBase,
+    Count
 };
 
 struct RateWork
@@ -157,43 +205,86 @@ struct Evaluation
 
 class Residual
 {
-  public:
-    explicit Residual(const Fixture &f)
-        : fixture_(f), euler_(f.grid, f.gas, f.boundary), viscous_(f.geometry, f.properties, {f.walls, wall_rule})
+    using ViscousModel = std::variant<AxisymmetricViscousOperator, Assembly>;
+
+    struct ViscousEvaluation
     {
-        viscous_.require_compatible_walls(f.boundary);
+        std::reference_wrapper<const ConservativeField> rate;
+        std::span<const double> hoop;
+        ViscousNormalFlux boundary;
+    };
+
+    static ViscousModel prepare_viscosity(const Fixture &f)
+    {
+        if (f.material == Material::Historical || f.material == Material::Constant)
+            return ViscousModel{std::in_place_type<AxisymmetricViscousOperator>, f.geometry, f.properties,
+                                ViscousWallConfiguration{f.walls, wall_rule}};
+        return ViscousModel{std::in_place_type<Assembly>, f.geometry, f.walls, sampled_transport(f.material)};
     }
 
-    void evaluate(const ConservativeField &u, Evaluation &result, const RateUse use)
+  public:
+    explicit Residual(const Fixture &f) : fixture_(f), euler_(f.grid, f.gas, f.boundary), viscous_(prepare_viscosity(f))
+    {
+        if (const auto *op{std::get_if<AxisymmetricViscousOperator>(&viscous_)})
+            op->require_compatible_walls(f.boundary);
+    }
+
+    [[nodiscard]] const Assembly &sampled_viscosity() const
+    {
+        return std::get<Assembly>(viscous_);
+    }
+
+    [[nodiscard]] double sampled_step() const
+    {
+        return .8 * sampled_viscosity().step_limit(fixture_.get().initial_state, euler_.wave_sums(), .3).combined;
+    }
+
+    void evaluate(const ConservativeField &u, Evaluation &result, const RateUse use,
+                  const CoefficientSampling sampling = {})
     {
         const MeasureRate timer{work.at(static_cast<std::size_t>(use))};
         ++assemblies;
         const auto &f{fixture_.get()};
         euler_.assemble(u, nullptr, f.sources);
-        viscous_.assemble_conservative(u, f.gas, {});
+        const auto v{std::visit(
+            [&](auto &op) -> ViscousEvaluation {
+                if constexpr (std::same_as<std::remove_cvref_t<decltype(op)>, Assembly>)
+                {
+                    op.fitted(u, f.gas, use == RateUse::Candidate ? "stationary candidate" : "stationary linearization",
+                              sampling);
+                    return {std::cref(op.residual), op.hoop, op.boundary};
+                }
+                else
+                {
+                    require(!sampling.capture && !sampling.frozen, "Constant viscosity has no coefficient samples.");
+                    op.assemble_conservative(u, f.gas, {});
+                    return {std::cref(op.residual()), op.hoop_sources(), op.boundary_flux()};
+                }
+            },
+            viscous_)};
         result.viscous_linf = 0;
         Total rates{};
         for (Index cell = 0; cell < u.size(); ++cell)
         {
             const auto c{components(euler_.residual().state(cell))};
-            const auto v{components(viscous_.residual().state(cell))};
+            const auto d{components(v.rate.get().state(cell))};
             const auto volume{f.geometry.cell_volumes()[cell]};
             for (Index k = 0; k < 4; ++k)
             {
-                const auto s{static_cast<long double>(c[k]) + v[k]};
+                const auto s{static_cast<long double>(c[k]) + d[k]};
                 rates[k] += s;
                 result.rate(index(cell, k)) = checked(s / volume);
-                result.viscous_linf = std::max(result.viscous_linf, std::abs(v[k] / volume));
+                result.viscous_linf = std::max(result.viscous_linf, std::abs(d[k] / volume));
             }
         }
         const auto e{euler_.boundary_outflow()};
-        const auto v{viscous_.boundary_flux()};
         const auto p{f.total_source};
-        const auto hoop{std::accumulate(viscous_.hoop_sources().begin(), viscous_.hoop_sources().end(), 0.L)};
-        const Total expected{p.mass - e.mass, p.momentum_x - e.momentum_x + static_cast<long double>(v.traction.x),
-                             p.momentum_r - e.momentum_r + static_cast<long double>(v.traction.y) +
+        const auto hoop{std::accumulate(v.hoop.begin(), v.hoop.end(), 0.L)};
+        const auto b{v.boundary};
+        const Total expected{p.mass - e.mass, p.momentum_x - e.momentum_x + static_cast<long double>(b.traction.x),
+                             p.momentum_r - e.momentum_r + static_cast<long double>(b.traction.y) +
                                  euler_.radial_source() + hoop,
-                             p.energy - e.energy + static_cast<long double>(v.work) - v.heat_out};
+                             p.energy - e.energy + static_cast<long double>(b.work) - b.heat_out};
         result.integrated_rate = rates;
         result.boundary_and_source_rate = expected;
         result.closure = 0;
@@ -201,17 +292,17 @@ class Residual
             result.closure = std::max(result.closure, static_cast<double>(std::abs(rates[k] - expected[k])));
         require(result.closure < 2e-13, "The complete steady residual violates its boundary/source balance.");
         result.linf = result.rate.cwiseAbs().maxCoeff();
-        result.wall_heat = v.heat_out;
-        result.wall_traction = v.traction.x;
+        result.wall_heat = b.heat_out;
+        result.wall_traction = b.traction.x;
     }
 
     Index assemblies{};
-    std::array<RateWork, 3> work{};
+    std::array<RateWork, static_cast<std::size_t>(RateUse::Count)> work{};
 
   private:
     std::reference_wrapper<const Fixture> fixture_;
     detail::AxisymmetricEulerSpatialOperator euler_;
-    AxisymmetricViscousOperator viscous_;
+    ViscousModel viscous_;
 };
 
 long double mass(const Fixture &f, const ConservativeField &u)
@@ -261,6 +352,7 @@ class Iterates
 
     Index accepted{}, rejections{};
     double update_seconds{}, rejected_seconds{};
+    std::string last_rejection;
 
   private:
     bool attempt_candidate(Residual &r, const Vec &increment, const double scale, const bool check_decrease)
@@ -286,8 +378,9 @@ class Iterates
             ++rejections;
             return false;
         }
-        catch (const ViscousTemperatureError &)
+        catch (const ViscousTemperatureError &error)
         {
+            last_rejection = error.what();
             ++rejections;
             return false;
         }
@@ -321,6 +414,13 @@ double distance(const ConservativeField &a, const ConservativeField &b)
 
 double explicit_step(const Fixture &f)
 {
+    if (f.material != Material::Historical && f.material != Material::Constant)
+    {
+        Residual sampled{f};
+        Evaluation initial(f.grid.cell_count());
+        sampled.evaluate(f.initial_state, initial, RateUse::Initial);
+        return sampled.sampled_step();
+    }
     AxisymmetricEulerOptions options;
     options.cfl = .3;
     AxisymmetricNavierStokesSolver solver{f.grid,       f.initial_state,      f.gas,  wall::convective(false),
@@ -362,19 +462,33 @@ struct LinearWork
     Index matrices{}, solves{}, lagged_updates{}, stale_refreshes{};
 };
 
+enum class Linearization : std::uint8_t
+{
+    Complete,
+    FrozenTransport
+};
+
 class ImplicitDirection
 {
   public:
-    explicit ImplicitDirection(const Fixture &f, const Index maximum_uses = 1)
+    explicit ImplicitDirection(const Fixture &f, const Index maximum_uses = 1,
+                               const Linearization mode = Linearization::Complete)
         : fixture_(f), perturbed_(f.grid.cell_count()), plus_(perturbed_.size()), minus_(perturbed_.size()),
           jacobian_(index(perturbed_.size(), 0), index(perturbed_.size(), 0)),
-          system_(jacobian_.rows(), jacobian_.cols()), maximum_uses_(maximum_uses), uses_(maximum_uses)
+          system_(jacobian_.rows(), jacobian_.cols()), maximum_uses_(maximum_uses), uses_(maximum_uses), mode_(mode)
     {
+        if (mode_ == Linearization::FrozenTransport)
+            samples_.reserve(f.grid.cell_count() * 16 + f.grid.face_count() * 2);
     }
 
     void linearize(Residual &r, const ConservativeField &u)
     {
         const auto start{Clock::now()};
+        const bool freeze{mode_ == Linearization::FrozenTransport};
+        if (freeze)
+            r.evaluate(u, plus_, RateUse::CoefficientBase, {&samples_, nullptr});
+        const FrozenCoefficients frozen{std::cref(samples_)};
+        const CoefficientSampling sampling{nullptr, freeze ? &frozen : nullptr};
         for (Index cell = 0; cell < u.size(); ++cell)
             perturbed_.set_state(cell, u.state(cell));
         for (Index cell = 0; cell < u.size(); ++cell)
@@ -387,9 +501,9 @@ class ImplicitDirection
                 p[k] += eps;
                 m[k] -= eps;
                 perturbed_.set_state(cell, state(p));
-                r.evaluate(perturbed_, plus_, RateUse::Difference);
+                r.evaluate(perturbed_, plus_, RateUse::Difference, sampling);
                 perturbed_.set_state(cell, state(m));
-                r.evaluate(perturbed_, minus_, RateUse::Difference);
+                r.evaluate(perturbed_, minus_, RateUse::Difference, sampling);
                 jacobian_.col(index(cell, k)) = (plus_.rate - minus_.rate) / (p[k] - m[k]);
             }
             perturbed_.set_state(cell, u.state(cell));
@@ -459,6 +573,8 @@ class ImplicitDirection
     Evaluation plus_, minus_;
     Eigen::MatrixXd jacobian_, system_;
     Index maximum_uses_, uses_;
+    Linearization mode_;
+    CoefficientSamples samples_;
 };
 
 void implicit_until(Residual &r, Iterates &u, ImplicitDirection &direction, double &dt, const double tolerance,
@@ -589,12 +705,14 @@ enum class Method : std::uint8_t
 {
     Explicit,
     Fresh,
-    Lagged
+    Lagged,
+    Complete,
+    Frozen
 };
 
 std::string_view name(const Method method)
 {
-    constexpr std::array methods{"explicit", "fresh", "lagged"};
+    constexpr std::array methods{"explicit", "fresh", "lagged", "complete", "frozen"};
     return methods.at(static_cast<std::size_t>(method));
 }
 
@@ -613,7 +731,7 @@ void benchmark_header()
                  "jacobians,linear_solves,complete_rate,balance,mass_drift,initial_seconds,candidate_seconds,"
                  "fd_seconds,jacobian_seconds,solve_seconds,update_seconds,rejected_seconds,prepared_seconds,"
                  "iterate_seconds,total_seconds,dense_matrix_bytes,min_rcond,linear_defect,lagged_updates,"
-                 "stale_refreshes\n";
+                 "stale_refreshes,material,coefficient_base_evals,coefficient_base_seconds\n";
 }
 
 EndPoints benchmark_run(const Fixture &f, const Index size, const Index sample, const Method method,
@@ -624,7 +742,8 @@ EndPoints benchmark_run(const Fixture &f, const Index size, const Index sample, 
     Residual residual{f};
     std::optional<ImplicitDirection> direction;
     if (method != Method::Explicit)
-        direction.emplace(f, method == Method::Lagged ? 3 : 1);
+        direction.emplace(f, method == Method::Fresh ? 1 : 3,
+                          method == Method::Frozen ? Linearization::FrozenTransport : Linearization::Complete);
     const auto prepared{shared_preparation + seconds(setup)};
     const auto start{Clock::now()};
     const auto deadline{start + std::chrono::seconds(method == Method::Explicit ? 8 : 12)};
@@ -650,11 +769,12 @@ EndPoints benchmark_run(const Fixture &f, const Index size, const Index sample, 
         const auto &initial{residual.work.at(static_cast<std::size_t>(RateUse::Initial))};
         const auto &candidate{residual.work.at(static_cast<std::size_t>(RateUse::Candidate))};
         const auto &fd{residual.work.at(static_cast<std::size_t>(RateUse::Difference))};
+        const auto &samples{residual.work.at(static_cast<std::size_t>(RateUse::CoefficientBase))};
         const auto unknowns{4 * f.grid.cell_count()};
         const auto matrix_bytes{direction ? 3 * unknowns * unknowns * sizeof(double) : 0U};
         const bool converged{q.linf <= tolerance};
         require(drift < 2e-13 && initial.calls == 1 && candidate.calls >= iterates.accepted &&
-                    residual.assemblies == initial.calls + candidate.calls + fd.calls,
+                    residual.assemblies == initial.calls + candidate.calls + fd.calls + samples.calls,
                 "The benchmark changed total mass or lost residual accounting.");
         std::cout << size << ',' << sample << ',' << name(method) << ',' << tolerance << ','
                   << (converged ? "converged" : "guard") << ',' << iterates.accepted << ',' << iterates.rejections
@@ -663,7 +783,8 @@ EndPoints benchmark_run(const Fixture &f, const Index size, const Index sample, 
                   << candidate.elapsed << ',' << fd.elapsed << ',' << work.jacobian << ',' << work.solve << ','
                   << iterates.update_seconds << ',' << iterates.rejected_seconds << ',' << prepared << ',' << elapsed
                   << ',' << prepared + elapsed << ',' << matrix_bytes << ',' << work.min_rcond << ','
-                  << work.maximum_linear_defect << ',' << work.lagged_updates << ',' << work.stale_refreshes << '\n';
+                  << work.maximum_linear_defect << ',' << work.lagged_updates << ',' << work.stale_refreshes << ','
+                  << name(f.material) << ',' << samples.calls << ',' << samples.elapsed << '\n';
         return {state, converged};
     };
     return {capture(targets.front()), capture(targets.back())};
@@ -803,10 +924,10 @@ void direction_control()
     std::cout << "lag," << h << ',' << fresh_error << ",0," << stale_error << ',' << uses << '\n';
 }
 
-void scaling(const Index size, const Index repeats)
+void benchmark(const Index size, const Index repeats, const Material material, const std::array<Method, 3> methods)
 {
     const auto setup{Clock::now()};
-    const Fixture f{size};
+    const Fixture f{size, material};
     const auto dt{explicit_step(f)};
     const auto shared_preparation{seconds(setup)};
     benchmark_header();
@@ -814,7 +935,6 @@ void scaling(const Index size, const Index repeats)
     for (Index sample = 0; sample < repeats; ++sample)
     {
         const auto run = [&](Method method) { return benchmark_run(f, size, sample, method, dt, shared_preparation); };
-        constexpr std::array methods{Method::Explicit, Method::Fresh, Method::Lagged};
         std::vector<EndPoints> completed;
         completed.reserve(methods.size());
         for (Index i = 0; i < methods.size(); ++i)
@@ -825,10 +945,218 @@ void scaling(const Index size, const Index repeats)
         const auto &e{outcome(0)}, &d{outcome(1)}, &l{outcome(2)};
         require(d.back().converged && l.back().converged && (size == 12 || e.back().converged),
                 "A benchmark prerequisite did not converge within its guard.");
-        compare_endpoints(size, sample, Method::Explicit, e, Method::Fresh, d);
-        compare_endpoints(size, sample, Method::Explicit, e, Method::Lagged, l);
-        compare_endpoints(size, sample, Method::Fresh, d, Method::Lagged, l);
+        compare_endpoints(size, sample, methods.at(0), e, methods.at(1), d);
+        compare_endpoints(size, sample, methods.at(0), e, methods.at(2), l);
+        compare_endpoints(size, sample, methods.at(1), d, methods.at(2), l);
     }
+}
+
+void scaling(const Index size, const Index repeats)
+{
+    benchmark(size, repeats, Material::Historical, {Method::Explicit, Method::Fresh, Method::Lagged});
+}
+
+void variable_benchmark(const Index size, const Index repeats, const Material material)
+{
+    require(size == 4 || size == 6, "Variable transport is qualified on the two small sizes.");
+    benchmark(size, repeats, material, {Method::Explicit, Method::Complete, Method::Frozen});
+}
+
+bool same_bits(const Vec &a, const Vec &b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (Eigen::Index i = 0; i < a.size(); ++i)
+        if (std::bit_cast<std::uint64_t>(a(i)) != std::bit_cast<std::uint64_t>(b(i)))
+            return false;
+    return true;
+}
+
+void reduction_control()
+{
+    const Fixture f{4, Material::Constant}, g{4, Material::Reduced};
+    Residual native{f}, reduced{g};
+    Iterates a{f}, b{g};
+    a.initial(native);
+    b.initial(reduced);
+    require(same_bits(a.evaluation().rate, b.evaluation().rate), "Constant-law initial reduction differs.");
+    for (Index step = 0; step < 3; ++step)
+    {
+        require(a.attempt(native, a.evaluation().rate, .0005, false) &&
+                    b.attempt(reduced, b.evaluation().rate, .0005, false),
+                "Constant-law reduction trajectory rejected.");
+        require(same_bits(a.evaluation().rate, b.evaluation().rate) && distance(a.state_now(), b.state_now()) == 0 &&
+                    a.evaluation().integrated_rate == b.evaluation().integrated_rate &&
+                    a.evaluation().boundary_and_source_rate == b.evaluation().boundary_and_source_rate,
+                "Constant-law reduction changed the trajectory or ledger.");
+    }
+
+    ImplicitDirection full{g}, frozen{g, 1, Linearization::FrozenTransport};
+    full.linearize(reduced, b.state_now());
+    frozen.linearize(reduced, b.state_now());
+    for (Index sample = 0; sample < 3; ++sample)
+    {
+        const auto v{diagnostic_direction(b.state_now(), sample)};
+        require(same_bits(full.apply(v), frozen.apply(v)), "Constant-law reduction changed the Jacobian product.");
+    }
+    std::cout << "reduction,bitwise-rate-and-products,three-updates-matching-ledger\n";
+}
+
+void site_sensitivity(const Material material, const CoefficientSamples &plus, const CoefficientSamples &minus,
+                      const double h)
+{
+    constexpr std::array sites{"interior", "isothermal", "adiabatic", "hoop"};
+    std::array<Index, sites.size()> count{};
+    std::array<Rate, sites.size()> derivatives{};
+    require(plus.size() == minus.size(), "Samples changed size under a directional perturbation.");
+    const double slope{material == Material::FullSlope ? 1. : .5};
+    for (Index j = 0; j < plus.size(); ++j)
+    {
+        const auto &p{plus.at(j)}, &m{minus.at(j)};
+        require(p.site == m.site && p.entity == m.entity && p.quadrature == m.quadrature,
+                "Variable directional quadrature samples do not align.");
+        const auto site{static_cast<std::size_t>(p.site)};
+        const auto t{(p.temperature - m.temperature) / (2 * h)};
+        const auto mu{(p.mu - m.mu) / (2 * h)}, k{(p.k - m.k) / (2 * h)};
+        const bool conduction{p.site == Site::Interior || p.site == Site::Isothermal};
+        require(std::abs(mu - slope * 2 * mu0 / 3 * t) < 1e-9 &&
+                    std::abs(k - (conduction ? slope * k0 / 3 * t : 0)) < 1e-9,
+                "Sampled variable coefficient sensitivities disagree with the qualified laws.");
+        auto &d{derivatives.at(site)};
+        d = {std::max(d.at(0), std::abs(t)), std::max(d.at(1), std::abs(mu)), std::max(d.at(2), std::abs(k)), 0};
+        ++count.at(site);
+    }
+    for (Index j = 0; j < sites.size(); ++j)
+    {
+        const auto d{derivatives.at(j)};
+        require(count.at(j) > 0 && (j == 1 ? d.at(0) == 0 && d.at(1) == 0 : d.at(1) > 0) &&
+                    (j == 0 ? d.at(2) > 0 : d.at(2) == 0),
+                "A transport quadrature site lost its expected sensitivity.");
+        std::clog << "site," << sites.at(j) << ',' << count.at(j) << ',' << d.at(0) << ',' << d.at(1) << ',' << d.at(2)
+                  << '\n';
+    }
+}
+
+void exercise_viscous_terms(const Fixture &f, const Assembly &op)
+{
+    double internal_heat{}, internal_traction{}, wall_heat{}, wall_traction{}, hoop{};
+    for (const auto value : op.hoop)
+        hoop = std::max(hoop, std::abs(value));
+    for (Index face = 0; face < op.faces.size(); ++face)
+    {
+        const auto flux{op.faces.at(face)};
+        const auto traction{std::hypot(flux.traction.x, flux.traction.y)};
+        if (!f.grid.face_adjacencies()[face].is_boundary())
+        {
+            internal_heat = std::max(internal_heat, std::abs(flux.heat_out));
+            internal_traction = std::max(internal_traction, traction);
+            continue;
+        }
+        const auto &wall_data{std::get<NoSlipWall>(f.walls.at(f.grid.face_boundary_ids()[face]))};
+        if (std::holds_alternative<AdiabaticWall>(wall_data.thermal))
+            require(flux.heat_out == 0, "The adiabatic steady wall delivered heat.");
+        wall_heat = std::max(wall_heat, std::abs(flux.heat_out));
+        wall_traction = std::max(wall_traction, traction);
+    }
+    require(internal_heat > 0 && internal_traction > 0 && wall_heat > 0 && wall_traction > 0 && hoop > 0,
+            "The variable witness did not exercise all viscous terms.");
+    std::clog << "activity,interior_heat,interior_traction,wall_heat,wall_traction,hoop\n"
+              << "maxima," << internal_heat << ',' << internal_traction << ',' << wall_heat << ',' << wall_traction
+              << ',' << hoop << '\n';
+}
+
+void variable_direction_control(const Material material)
+{
+    const Fixture f{4, material};
+    const auto base{diagnostic_state(f)};
+    const auto branches{convective_branches(f, base)};
+    require(std::ranges::count(branches, 0) == 0, "Degenerate variable directional state.");
+    Residual residual{f};
+    ImplicitDirection full{f}, frozen{f, 1, Linearization::FrozenTransport};
+    full.linearize(residual, base);
+    frozen.linearize(residual, base);
+    auto field{base};
+    Evaluation plus(base.size()), minus(base.size());
+    CoefficientSamples anchor, plus_samples, minus_samples;
+    residual.evaluate(base, plus, RateUse::CoefficientBase, {&anchor, nullptr});
+    exercise_viscous_terms(f, residual.sampled_viscosity());
+    const FrozenCoefficients all{std::cref(anchor)}, mu{std::cref(anchor), Freeze::Viscosity},
+        k{std::cref(anchor), Freeze::Conductivity};
+    std::cout << "direction,amplitude,complete_error,frozen_error,product_difference\n";
+    for (Index sample = 0; sample < 3; ++sample)
+    {
+        const auto v{diagnostic_direction(base, sample)};
+        const auto j_full{full.apply(v)}, j_frozen{frozen.apply(v)};
+        for (const double h : {2e-4, 5e-5, 1.25e-5})
+        {
+            const auto difference = [&](const CoefficientSampling p, const CoefficientSampling m) -> Vec {
+                offset(base, v, h, field);
+                require(convective_branches(f, field) == branches, "Positive variable sample changed flux branch.");
+                residual.evaluate(field, plus, RateUse::Difference, p);
+                offset(base, v, -h, field);
+                require(convective_branches(f, field) == branches, "Negative variable sample changed flux branch.");
+                residual.evaluate(field, minus, RateUse::Difference, m);
+                return (plus.rate - minus.rate) / (2 * h);
+            };
+            const auto physical{difference({&plus_samples, nullptr}, {&minus_samples, nullptr})};
+            const auto no_sensitivity{difference({nullptr, &all}, {nullptr, &all})};
+            const auto ec{relative_difference(j_full, physical)}, ef{relative_difference(j_frozen, no_sensitivity)};
+            require(ec < 2e-5 && ef < 2e-5, "A variable Jacobian product disagrees with directional differences.");
+            std::cout << sample << ',' << h << ',' << ec << ',' << ef << ',' << relative_difference(j_frozen, j_full)
+                      << '\n';
+            if (sample == 0 && h == 5e-5)
+            {
+                site_sensitivity(material, plus_samples, minus_samples, h);
+                const Vec only_k{difference({nullptr, &mu}, {nullptr, &mu}) - no_sensitivity};
+                const Vec only_mu{difference({nullptr, &k}, {nullptr, &k}) - no_sensitivity};
+                const auto error{relative_difference(only_k + only_mu, physical - no_sensitivity)};
+                require(error < 1e-8 && only_k.cwiseAbs().maxCoeff() > 0 && only_mu.cwiseAbs().maxCoeff() > 0,
+                        "The separate viscosity and conductivity sensitivities do not recover the complete product.");
+                std::clog << "products,max_mu,max_k,sum_error\n"
+                          << "split," << only_mu.cwiseAbs().maxCoeff() << ',' << only_k.cwiseAbs().maxCoeff() << ','
+                          << error << '\n';
+            }
+        }
+    }
+}
+
+void variable_rejection_control()
+{
+    const Fixture f{4, Material::FullSlope};
+    Residual r{f};
+    Iterates u{f};
+    u.initial(r);
+    const auto initial{u.state_now()};
+    const auto accepted{u.evaluation()};
+    Vec cold{Vec::Zero(index(initial.size(), 0))};
+    // The gas remains positive, but the first hoop sample falls below the law interval.
+    for (Index cell = 0; cell < initial.size(); ++cell)
+        cold(index(cell, 3)) = -1.55 * cv * initial.density()[cell];
+    require(!u.attempt(r, cold, 1, true) && u.rejections == 1 && u.accepted == 0,
+            "The cold implicit trial did not reject.");
+    const auto &viscous{r.sampled_viscosity()};
+    require(u.last_rejection.find("mu at hoop cell 0, quadrature 0") != std::string::npos &&
+                std::ranges::all_of(viscous.mu_stats.count, [](const Index calls) { return calls == 0; }) &&
+                std::ranges::all_of(viscous.k_stats.count, [](const Index calls) { return calls == 0; }),
+            "An out-of-domain temperature reached a transport callback.");
+    require(distance(initial, u.state_now()) == 0 && same_bits(accepted.rate, u.evaluation().rate) &&
+                accepted.integrated_rate == u.evaluation().integrated_rate &&
+                accepted.boundary_and_source_rate == u.evaluation().boundary_and_source_rate,
+            "The rejected variable-transport trial changed the accepted ledger or state.");
+    std::clog << "rejected," << u.last_rejection << ",mu_calls=0,k_calls=0\n";
+    ImplicitDirection direction{f, 3, Linearization::FrozenTransport};
+    direction.prepare(r, u.state_now());
+    const auto dt{20 * explicit_step(f) / 4};
+    require(u.attempt(r, direction.solve(u.evaluation(), dt), 1, true),
+            "An admissible variable step did not recover after reduction.");
+    std::clog << "recovered,dt=" << dt << ",rate=" << u.evaluation().linf << ",balance=" << u.evaluation().closure
+              << '\n';
+}
+
+Material variable_material(const std::string_view input)
+{
+    require(input == "half" || input == "full", "Select half or full temperature sensitivity.");
+    return input == "half" ? Material::HalfSlope : Material::FullSlope;
 }
 
 Index benchmark_size(const std::string_view arg)
@@ -861,6 +1189,24 @@ try
     {
         direction_control();
         scaling(4, 1);
+        return 0;
+    }
+    if (command == "variable" && argc == 4)
+    {
+        variable_benchmark(benchmark_size(argv[2]), 3, variable_material(argv[3]));
+        return 0;
+    }
+    if (command == "variable-directions" && argc == 3)
+    {
+        variable_direction_control(variable_material(argv[2]));
+        return 0;
+    }
+    if (command == "variable-controls" && argc == 2)
+    {
+        reduction_control();
+        variable_direction_control(Material::FullSlope);
+        variable_rejection_control();
+        variable_benchmark(4, 1, Material::FullSlope);
         return 0;
     }
     require(argc == 2, "Select a pilot command.");

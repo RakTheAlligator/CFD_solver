@@ -668,8 +668,10 @@ if(BUILD_TESTING)
     if(TARGET cfd_steady_viscous_pilot)
         add_test(NAME axisymmetric_steady_viscous_pilot COMMAND cfd_steady_viscous_pilot controls)
         add_test(NAME axisymmetric_steady_viscous_scaling COMMAND cfd_steady_viscous_pilot scaling-controls)
+        add_test(NAME axisymmetric_steady_viscous_variable COMMAND cfd_steady_viscous_pilot variable-controls)
         set_tests_properties(axisymmetric_steady_viscous_pilot axisymmetric_steady_viscous_scaling
             PROPERTIES TIMEOUT 20 LABELS "verification")
+        set_tests_properties(axisymmetric_steady_viscous_variable PROPERTIES TIMEOUT 25 LABELS "verification")
     endif()
 
     cfd_add_test(cfd_navier_stokes_open_boundary_tests navier_stokes_open_boundaries
