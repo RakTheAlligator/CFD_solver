@@ -5,10 +5,12 @@
 #include <Eigen/Core>
 #include <Eigen/LU>
 
+#include <charconv>
 #include <chrono>
 #include <functional>
 #include <iostream>
 #include <numeric>
+#include <optional>
 #include <utility>
 
 namespace
@@ -23,9 +25,9 @@ constexpr double heat_wall{3.4};
 constexpr double viscosity_value{.18}, conductivity_value{.35};
 constexpr Index n{4};
 
-Mesh mesh()
+Mesh mesh(const Index size)
 {
-    auto raw{make_euler_tube(n, n, EulerTubeCells::Quad)};
+    auto raw{make_euler_tube(size, size, EulerTubeCells::Quad)};
     for (auto &p : raw.nodes)
         p = {axial_length * p.x, inner + (outer - inner) * p.y};
     return build_mesh(std::move(raw)).mesh;
@@ -51,7 +53,8 @@ viscous::Field shear(const Point2 p)
 
 struct Fixture
 {
-    Fixture() : grid(mesh()), geometry(grid), initial_state(grid.cell_count()), sources(grid.cell_count())
+    explicit Fixture(const Index size = n)
+        : grid(mesh(size)), geometry(grid), initial_state(grid.cell_count()), sources(grid.cell_count())
     {
         for (Index cell = 0; cell < grid.cell_count(); ++cell)
         {
@@ -72,11 +75,11 @@ struct Fixture
         }
         // Opposite axial columns have analytically antisymmetric mass forcing.
         // Enforce that symmetry at rounding scale without changing the model.
-        for (Index j = 0; j < n; ++j)
-            for (Index i = 0; i < n / 2; ++i)
+        for (Index j = 0; j < size; ++j)
+            for (Index i = 0; i < size / 2; ++i)
             {
-                auto &left{sources[j * n + i].mass};
-                auto &right{sources[j * n + n - 1 - i].mass};
+                auto &left{sources[j * size + i].mass};
+                auto &right{sources[j * size + size - 1 - i].mass};
                 require(std::abs(left + right) < 3e-15, "Mass source is not antisymmetric.");
                 left = (left - right) / 2;
                 right = -left;
@@ -100,6 +103,47 @@ Eigen::Index index(const Index cell, const Index part)
     return static_cast<Eigen::Index>(4 * cell + part);
 }
 
+double seconds(const Clock::time_point start)
+{
+    return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+enum class RateUse : std::uint8_t
+{
+    Initial,
+    Candidate,
+    Difference
+};
+
+struct RateWork
+{
+    Index calls{};
+    double elapsed{};
+};
+
+class MeasureRate
+{
+  public:
+    explicit MeasureRate(RateWork &work) : work_(work)
+    {
+    }
+
+    MeasureRate(const MeasureRate &) = delete;
+    MeasureRate &operator=(const MeasureRate &) = delete;
+    MeasureRate(MeasureRate &&) = delete;
+    MeasureRate &operator=(MeasureRate &&) = delete;
+
+    ~MeasureRate()
+    {
+        ++work_.get().calls;
+        work_.get().elapsed += seconds(start_);
+    }
+
+  private:
+    std::reference_wrapper<RateWork> work_;
+    Clock::time_point start_{Clock::now()};
+};
+
 struct Evaluation
 {
     explicit Evaluation(Index cells) : rate(index(cells, 0))
@@ -120,8 +164,9 @@ class Residual
         viscous_.require_compatible_walls(f.boundary);
     }
 
-    void evaluate(const ConservativeField &u, Evaluation &result)
+    void evaluate(const ConservativeField &u, Evaluation &result, const RateUse use)
     {
+        const MeasureRate timer{work.at(static_cast<std::size_t>(use))};
         ++assemblies;
         const auto &f{fixture_.get()};
         euler_.assemble(u, nullptr, f.sources);
@@ -161,6 +206,7 @@ class Residual
     }
 
     Index assemblies{};
+    std::array<RateWork, 3> work{};
 
   private:
     std::reference_wrapper<const Fixture> fixture_;
@@ -197,10 +243,27 @@ class Iterates
 
     void initial(Residual &r)
     {
-        r.evaluate(state_now(), records_.at(slot_));
+        r.evaluate(state_now(), records_.at(slot_), RateUse::Initial);
     }
 
     bool attempt(Residual &r, const Vec &increment, const double scale, const bool check_decrease)
+    {
+        const auto start{Clock::now()};
+        const auto &work{r.work.at(static_cast<std::size_t>(RateUse::Candidate))};
+        const auto prior{work.elapsed};
+        const bool ok{attempt_candidate(r, increment, scale, check_decrease)};
+        const auto elapsed{seconds(start)};
+        update_seconds += elapsed - (work.elapsed - prior);
+        if (!ok)
+            rejected_seconds += elapsed;
+        return ok;
+    }
+
+    Index accepted{}, rejections{};
+    double update_seconds{}, rejected_seconds{};
+
+  private:
+    bool attempt_candidate(Residual &r, const Vec &increment, const double scale, const bool check_decrease)
     {
         const auto &f{fixture_.get()};
         const auto other{1 - slot_};
@@ -216,7 +279,7 @@ class Iterates
                 (void)f.gas.evaluate(u);
                 trial.set_state(cell, u);
             }
-            r.evaluate(trial, records_.at(other));
+            r.evaluate(trial, records_.at(other), RateUse::Candidate);
         }
         catch (const EulerStateAdmissibilityError &)
         {
@@ -238,9 +301,6 @@ class Iterates
         return true;
     }
 
-    Index accepted{}, rejections{};
-
-  private:
     std::reference_wrapper<const Fixture> fixture_;
     std::array<ConservativeField, 2> fields_;
     std::array<Evaluation, 2> records_;
@@ -259,11 +319,6 @@ double distance(const ConservativeField &a, const ConservativeField &b)
     return d;
 }
 
-double seconds(const Clock::time_point start)
-{
-    return std::chrono::duration<double>(Clock::now() - start).count();
-}
-
 double explicit_step(const Fixture &f)
 {
     AxisymmetricEulerOptions options;
@@ -273,10 +328,14 @@ double explicit_step(const Fixture &f)
     return .8 * solver.evaluate_step_limit().combined;
 }
 
-void explicit_until(Residual &r, Iterates &u, double dt, const double tolerance)
+void explicit_until(Residual &r, Iterates &u, double &dt, const double tolerance,
+                    const Clock::time_point deadline = Clock::time_point::max())
 {
     while (u.evaluation().linf > tolerance)
     {
+        if (deadline != Clock::time_point::max() &&
+            (Clock::now() >= deadline || u.accepted >= 50000 || u.rejections >= 12))
+            return;
         require(u.accepted < 50000 && u.rejections < 12,
                 "Explicit steady reference did not converge within its guard.");
         if (!u.attempt(r, u.evaluation().rate, dt, false))
@@ -300,16 +359,16 @@ struct LinearWork
 {
     double jacobian{}, solve{};
     double min_rcond{1}, maximum_linear_defect{};
-    Index matrices{};
+    Index matrices{}, solves{}, lagged_updates{}, stale_refreshes{};
 };
 
 class ImplicitDirection
 {
   public:
-    explicit ImplicitDirection(const Fixture &f)
+    explicit ImplicitDirection(const Fixture &f, const Index maximum_uses = 1)
         : fixture_(f), perturbed_(f.grid.cell_count()), plus_(perturbed_.size()), minus_(perturbed_.size()),
           jacobian_(index(perturbed_.size(), 0), index(perturbed_.size(), 0)),
-          system_(jacobian_.rows(), jacobian_.cols())
+          system_(jacobian_.rows(), jacobian_.cols()), maximum_uses_(maximum_uses), uses_(maximum_uses)
     {
     }
 
@@ -328,15 +387,43 @@ class ImplicitDirection
                 p[k] += eps;
                 m[k] -= eps;
                 perturbed_.set_state(cell, state(p));
-                r.evaluate(perturbed_, plus_);
+                r.evaluate(perturbed_, plus_, RateUse::Difference);
                 perturbed_.set_state(cell, state(m));
-                r.evaluate(perturbed_, minus_);
+                r.evaluate(perturbed_, minus_, RateUse::Difference);
                 jacobian_.col(index(cell, k)) = (plus_.rate - minus_.rate) / (p[k] - m[k]);
             }
             perturbed_.set_state(cell, u.state(cell));
         }
         work.jacobian += seconds(start);
         ++work.matrices;
+        uses_ = 0;
+    }
+
+    void prepare(Residual &r, const ConservativeField &u)
+    {
+        if (uses_ == maximum_uses_)
+            linearize(r, u);
+    }
+
+    bool refresh_stale_direction(Residual &r, const ConservativeField &u)
+    {
+        if (uses_ == 0)
+            return false;
+        linearize(r, u);
+        ++work.stale_refreshes;
+        return true;
+    }
+
+    void accepted()
+    {
+        if (uses_ > 0)
+            ++work.lagged_updates;
+        ++uses_;
+    }
+
+    [[nodiscard]] Vec apply(const Vec &direction) const
+    {
+        return jacobian_ * direction;
     }
 
     Vec solve(const Evaluation &e, const double dt)
@@ -360,6 +447,7 @@ class ImplicitDirection
         work.min_rcond = std::min(work.min_rcond, rcond);
         work.maximum_linear_defect = std::max(work.maximum_linear_defect, defect);
         work.solve += seconds(start);
+        ++work.solves;
         return p;
     }
 
@@ -370,25 +458,34 @@ class ImplicitDirection
     ConservativeField perturbed_;
     Evaluation plus_, minus_;
     Eigen::MatrixXd jacobian_, system_;
+    Index maximum_uses_, uses_;
 };
 
-void implicit_until(Residual &r, Iterates &u, ImplicitDirection &direction, double &dt, const double tolerance)
+void implicit_until(Residual &r, Iterates &u, ImplicitDirection &direction, double &dt, const double tolerance,
+                    const Clock::time_point deadline = Clock::time_point::max())
 {
     while (u.evaluation().linf > tolerance)
     {
+        if (deadline != Clock::time_point::max() &&
+            (Clock::now() >= deadline || u.accepted >= 80 || u.rejections >= 40))
+            return;
         require(u.accepted < 80 && u.rejections < 40, "Implicit steady prototype did not converge within its guard.");
-        direction.linearize(r, u.state_now());
+        direction.prepare(r, u.state_now());
         bool advanced{};
         for (Index trial = 0; trial < 10; ++trial)
         {
+            if (Clock::now() >= deadline)
+                return;
             const auto p{direction.solve(u.evaluation(), dt)};
             if (u.attempt(r, p, 1, true))
             {
+                direction.accepted();
                 dt = std::min(5., dt * 4);
                 advanced = true;
                 break;
             }
-            dt /= 4;
+            if (!direction.refresh_stale_direction(r, u.state_now()))
+                dt /= 4;
         }
         require(advanced, "No admissible and decreasing implicit candidate.");
     }
@@ -424,12 +521,13 @@ void compare(const Index repeats)
         const auto run_explicit = [&] {
             const auto begin{Clock::now()};
             explicit_state.initial(explicit_residual);
-            explicit_until(explicit_residual, explicit_state, base_dt, 1e-9);
+            auto dt{base_dt};
+            explicit_until(explicit_residual, explicit_state, dt, 1e-9);
             const auto loose_time{seconds(begin)};
             const auto loose{explicit_state.state_now()};
             print(f, explicit_state, explicit_residual, "explicit", 1e-9, loose_time);
             const auto tight_start{Clock::now()};
-            explicit_until(explicit_residual, explicit_state, base_dt, 1e-10);
+            explicit_until(explicit_residual, explicit_state, dt, 1e-10);
             print(f, explicit_state, explicit_residual, "explicit", 1e-10, loose_time + seconds(tight_start));
             return loose;
         };
@@ -470,7 +568,7 @@ void reference()
     Residual r{f};
     Iterates u{f};
     u.initial(r);
-    const auto dt{explicit_step(f)};
+    auto dt{explicit_step(f)};
     std::clog << "initial-full " << u.evaluation().linf << " initial-viscous " << u.evaluation().viscous_linf
               << " initial-balance " << u.evaluation().closure << " explicit-dt " << dt << '\n';
     std::clog << std::setprecision(16);
@@ -486,13 +584,286 @@ void reference()
     print(f, u, r, "explicit", 1e-10, seconds(begin));
     std::clog << "explicit tightening max-state difference " << distance(loose, u.state_now()) << '\n';
 }
+
+enum class Method : std::uint8_t
+{
+    Explicit,
+    Fresh,
+    Lagged
+};
+
+std::string_view name(const Method method)
+{
+    constexpr std::array methods{"explicit", "fresh", "lagged"};
+    return methods.at(static_cast<std::size_t>(method));
+}
+
+struct EndPoint
+{
+    ConservativeField field;
+    bool converged{};
+};
+
+using EndPoints = std::array<EndPoint, 2>;
+constexpr std::array targets{1e-9, 1e-10};
+
+void benchmark_header()
+{
+    std::cout << "size,repeat,method,tolerance,status,accepted,rejected,initial_evals,candidate_evals,fd_evals,"
+                 "jacobians,linear_solves,complete_rate,balance,mass_drift,initial_seconds,candidate_seconds,"
+                 "fd_seconds,jacobian_seconds,solve_seconds,update_seconds,rejected_seconds,prepared_seconds,"
+                 "iterate_seconds,total_seconds,dense_matrix_bytes,min_rcond,linear_defect,lagged_updates,"
+                 "stale_refreshes\n";
+}
+
+EndPoints benchmark_run(const Fixture &f, const Index size, const Index sample, const Method method,
+                        const double dt_explicit, const double shared_preparation)
+{
+    const auto setup{Clock::now()};
+    Iterates iterates{f};
+    Residual residual{f};
+    std::optional<ImplicitDirection> direction;
+    if (method != Method::Explicit)
+        direction.emplace(f, method == Method::Lagged ? 3 : 1);
+    const auto prepared{shared_preparation + seconds(setup)};
+    const auto start{Clock::now()};
+    const auto deadline{start + std::chrono::seconds(method == Method::Explicit ? 8 : 12)};
+    iterates.initial(residual);
+    auto dt{direction ? 20 * dt_explicit : dt_explicit};
+
+    const auto advance = [&](const double tolerance) {
+        const auto tick{Clock::now()};
+        if (direction)
+            implicit_until(residual, iterates, *direction, dt, tolerance, deadline);
+        else
+            explicit_until(residual, iterates, dt, tolerance, deadline);
+        return seconds(tick);
+    };
+    auto elapsed{seconds(start)};
+    const auto capture = [&](const double tolerance) -> EndPoint {
+        elapsed += advance(tolerance);
+        const auto &q{iterates.evaluation()};
+        const auto &state{iterates.state_now()};
+        const auto initial_mass{mass(f, f.initial_state)};
+        const auto drift{std::abs(mass(f, state) - initial_mass) / initial_mass};
+        const auto work{direction ? direction->work : LinearWork{}};
+        const auto &initial{residual.work.at(static_cast<std::size_t>(RateUse::Initial))};
+        const auto &candidate{residual.work.at(static_cast<std::size_t>(RateUse::Candidate))};
+        const auto &fd{residual.work.at(static_cast<std::size_t>(RateUse::Difference))};
+        const auto unknowns{4 * f.grid.cell_count()};
+        const auto matrix_bytes{direction ? 3 * unknowns * unknowns * sizeof(double) : 0U};
+        const bool converged{q.linf <= tolerance};
+        require(drift < 2e-13 && initial.calls == 1 && candidate.calls >= iterates.accepted &&
+                    residual.assemblies == initial.calls + candidate.calls + fd.calls,
+                "The benchmark changed total mass or lost residual accounting.");
+        std::cout << size << ',' << sample << ',' << name(method) << ',' << tolerance << ','
+                  << (converged ? "converged" : "guard") << ',' << iterates.accepted << ',' << iterates.rejections
+                  << ',' << initial.calls << ',' << candidate.calls << ',' << fd.calls << ',' << work.matrices << ','
+                  << work.solves << ',' << q.linf << ',' << q.closure << ',' << drift << ',' << initial.elapsed << ','
+                  << candidate.elapsed << ',' << fd.elapsed << ',' << work.jacobian << ',' << work.solve << ','
+                  << iterates.update_seconds << ',' << iterates.rejected_seconds << ',' << prepared << ',' << elapsed
+                  << ',' << prepared + elapsed << ',' << matrix_bytes << ',' << work.min_rcond << ','
+                  << work.maximum_linear_defect << ',' << work.lagged_updates << ',' << work.stale_refreshes << '\n';
+        return {state, converged};
+    };
+    return {capture(targets.front()), capture(targets.back())};
+}
+
+void compare_endpoints(const Index size, const Index sample, const Method reference, const EndPoints &a,
+                       const Method candidate, const EndPoints &b)
+{
+    for (Index i = 0; i < targets.size(); ++i)
+        if (a.at(i).converged && b.at(i).converged)
+        {
+            const auto delta{distance(a.at(i).field, b.at(i).field)};
+            require(delta < 2e-7, "Converged benchmark endpoints disagree.");
+            std::clog << size << ',' << sample << ',' << name(reference) << ',' << name(candidate) << ','
+                      << targets.at(i) << ',' << delta << '\n';
+        }
+}
+
+ConservativeField diagnostic_state(const Fixture &f)
+{
+    ConservativeField result(f.initial_state.size());
+    for (Index cell = 0; cell < result.size(); ++cell)
+    {
+        const auto [rho, ux, ur, p]{f.gas.evaluate(f.initial_state.state(cell)).primitive};
+        const auto drift{.01 * static_cast<double>(cell) / static_cast<double>(result.size())};
+        // Keep the samples away from zero normal velocity and equal Rusanov wave speeds.
+        result.set_state(cell, f.gas.to_conservative({rho, ux + .03 + drift, ur + .03 + drift, p + rho * drift}));
+    }
+    return result;
+}
+
+void offset(const ConservativeField &base, const Vec &direction, const double amplitude, ConservativeField &trial)
+{
+    for (Index cell = 0; cell < base.size(); ++cell)
+    {
+        auto u{components(base.state(cell))};
+        for (Index k = 0; k < u.size(); ++k)
+            u.at(k) += amplitude * direction(index(cell, k));
+        trial.set_state(cell, state(u));
+    }
+}
+
+std::vector<int> convective_branches(const Fixture &f, const ConservativeField &u)
+{
+    std::vector<int> branches;
+    for (Index face = 0; face < f.grid.face_count(); ++face)
+    {
+        const auto a{f.grid.face_adjacencies()[face]};
+        const auto av{f.grid.face_area_vectors()[face]};
+        const auto length{f.grid.face_lengths()[face]};
+        const auto wave = [&](const Index cell) {
+            const auto v{f.gas.evaluate(u.state(cell))};
+            const auto norm{(av.x * v.primitive.velocity_x + av.y * v.primitive.velocity_r) / length};
+            return std::pair{norm, std::abs(norm) + v.thermodynamics.sound_speed};
+        };
+        const auto [normal, speed]{wave(a.owner)};
+        branches.push_back((normal > 0) - (normal < 0));
+        if (!a.is_boundary())
+        {
+            const auto [other, other_speed]{wave(a.neighbor)};
+            branches.push_back((other > 0) - (other < 0));
+            branches.push_back((speed > other_speed) - (speed < other_speed));
+        }
+    }
+    return branches;
+}
+
+Vec diagnostic_direction(const ConservativeField &base, const Index sample)
+{
+    Vec v(index(base.size(), 0));
+    for (Index cell = 0; cell < base.size(); ++cell)
+    {
+        const auto a{components(base.state(cell))};
+        for (Index k = 0; k < a.size(); ++k)
+            v(index(cell, k)) = std::max(1., std::abs(a.at(k))) *
+                                std::sin(.37 * static_cast<double>((sample + 1) * (4 * cell + k + 1)));
+    }
+    return v;
+}
+
+double relative_difference(const Vec &a, const Vec &b)
+{
+    return (a - b).cwiseAbs().maxCoeff() / std::max(1., b.cwiseAbs().maxCoeff());
+}
+
+void direction_control()
+{
+    const Fixture f;
+    const auto base{diagnostic_state(f)};
+    const auto branch{convective_branches(f, base)};
+    require(std::ranges::count(branch, 0) == 0, "Degenerate convective branch in the directional control.");
+    Residual residual{f};
+    ImplicitDirection jacobian{f, 3};
+    jacobian.prepare(residual, base);
+    auto field{base};
+    Evaluation plus(base.size()), minus(base.size());
+    std::cout << "direction,amplitude,relative_error,branch_changes,stale_relative_error,stale_assemblies\n";
+    for (Index sample = 0; sample < 3; ++sample)
+    {
+        const auto v{diagnostic_direction(base, sample)};
+        const auto product{jacobian.apply(v)};
+        for (const auto h : {2e-4, 5e-5, 1.25e-5})
+        {
+            offset(base, v, h, field);
+            require(convective_branches(f, field) == branch, "Positive directional sample changed flux branch.");
+            residual.evaluate(field, plus, RateUse::Difference);
+            offset(base, v, -h, field);
+            require(convective_branches(f, field) == branch, "Negative directional sample changed flux branch.");
+            residual.evaluate(field, minus, RateUse::Difference);
+            const Vec reference{(plus.rate - minus.rate) / (2 * h)};
+            const auto error{relative_difference(product, reference)};
+            require(error < 2e-5, "Jacobian product disagrees with an independent directional difference.");
+            std::cout << sample << ',' << h << ',' << error << ",0,,\n";
+        }
+    }
+    // Measure the effect of lagging an actual matrix at a nearby admissible state.
+    const auto v{diagnostic_direction(base, 0)};
+    auto moved{base};
+    offset(base, v, 1e-4, moved);
+    require(convective_branches(f, moved) == branch, "The lagged-direction witness changed flux branch.");
+    jacobian.accepted();
+    const auto before{residual.assemblies};
+    jacobian.prepare(residual, moved);
+    const auto uses{residual.assemblies - before};
+    constexpr double h{2.5e-5};
+    offset(moved, v, h, field);
+    require(convective_branches(f, field) == branch, "Positive lagged sample changed flux branch.");
+    residual.evaluate(field, plus, RateUse::Difference);
+    offset(moved, v, -h, field);
+    require(convective_branches(f, field) == branch, "Negative lagged sample changed flux branch.");
+    residual.evaluate(field, minus, RateUse::Difference);
+    const Vec reference{(plus.rate - minus.rate) / (2 * h)};
+    const auto stale_error{relative_difference(jacobian.apply(v), reference)};
+    require(uses == 0 && jacobian.refresh_stale_direction(residual, moved), "Lagging or refreshing did not occur.");
+    const auto fresh_error{relative_difference(jacobian.apply(v), reference)};
+    require(fresh_error < 2e-5 && stale_error > fresh_error, "The refreshed product did not recover its accuracy.");
+    std::cout << "lag," << h << ',' << fresh_error << ",0," << stale_error << ',' << uses << '\n';
+}
+
+void scaling(const Index size, const Index repeats)
+{
+    const auto setup{Clock::now()};
+    const Fixture f{size};
+    const auto dt{explicit_step(f)};
+    const auto shared_preparation{seconds(setup)};
+    benchmark_header();
+    std::clog << std::setprecision(16) << "size,repeat,reference,candidate,tolerance,max_state_difference\n";
+    for (Index sample = 0; sample < repeats; ++sample)
+    {
+        const auto run = [&](Method method) { return benchmark_run(f, size, sample, method, dt, shared_preparation); };
+        constexpr std::array methods{Method::Explicit, Method::Fresh, Method::Lagged};
+        std::vector<EndPoints> completed;
+        completed.reserve(methods.size());
+        for (Index i = 0; i < methods.size(); ++i)
+            completed.push_back(run(methods.at((sample + i) % methods.size())));
+        const auto outcome = [&](const Index i) -> const EndPoints & {
+            return completed.at((i + methods.size() - sample % methods.size()) % methods.size());
+        };
+        const auto &e{outcome(0)}, &d{outcome(1)}, &l{outcome(2)};
+        require(d.back().converged && l.back().converged && (size == 12 || e.back().converged),
+                "A benchmark prerequisite did not converge within its guard.");
+        compare_endpoints(size, sample, Method::Explicit, e, Method::Fresh, d);
+        compare_endpoints(size, sample, Method::Explicit, e, Method::Lagged, l);
+        compare_endpoints(size, sample, Method::Fresh, d, Method::Lagged, l);
+    }
+}
+
+Index benchmark_size(const std::string_view arg)
+{
+    Index size{};
+    const auto [end, error]{std::from_chars(arg.data(), arg.data() + arg.size(), size)};
+    require(error == std::errc{} && end == arg.data() + arg.size() &&
+                (size == 4 || size == 6 || size == 8 || size == 12),
+            "Select a supported benchmark size (4, 6, 8 or 12).");
+    return size;
+}
 } // namespace
 
 int main(const int argc, char **argv)
 try
 {
     std::cout << std::setprecision(16);
-    const std::string_view command{argc == 2 ? argv[1] : ""};
+    const std::string_view command{argc > 1 ? argv[1] : ""};
+    if (command == "scaling" && argc == 3)
+    {
+        scaling(benchmark_size(argv[2]), 3);
+        return 0;
+    }
+    if (command == "directions" && argc == 2)
+    {
+        direction_control();
+        return 0;
+    }
+    if (command == "scaling-controls" && argc == 2)
+    {
+        direction_control();
+        scaling(4, 1);
+        return 0;
+    }
+    require(argc == 2, "Select a pilot command.");
     std::cout << "method,tolerance,iterations,assemblies,rejections,residual,balance,mass_drift,viscous_rate,"
                  "net_wall_heat,net_wall_traction,jacobian_seconds,solve_seconds,wall_seconds\n";
     if (command == "reference")
