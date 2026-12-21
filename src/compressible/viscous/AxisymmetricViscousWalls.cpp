@@ -404,6 +404,14 @@ std::size_t AxisymmetricViscousWalls::storage_bytes() const noexcept
            patches_.capacity() * sizeof(ViscousWallPatch);
 }
 
+std::span<const Index> AxisymmetricViscousWalls::moment_cells(const Index face) const
+{
+    if (!is_wall(face))
+        throw std::invalid_argument("Moment cells require a prepared solid viscous wall face.");
+    const auto &wall{walls_.at(face_to_wall_.at(face))};
+    return std::span{wall.cells}.first(wall.count);
+}
+
 PhysicalGradientSample AxisymmetricViscousWalls::sample(const Index face, const Index point,
                                                         const std::span<const PhysicalPrimitives> means,
                                                         PhysicalGradientSample owner) const

@@ -97,6 +97,10 @@ class AxisymmetricViscousWalls
 
     [[nodiscard]] std::size_t storage_bytes() const noexcept;
 
+    /// State-independent cell inputs to the prepared solid-wall moment fit.
+    /// Projected-owner walls have no moment rows. The view borrows this object.
+    [[nodiscard]] std::span<const Index> moment_cells(Index face) const;
+
     [[nodiscard]] std::span<const ViscousWallPatch> patches() const noexcept
     {
         return patches_;

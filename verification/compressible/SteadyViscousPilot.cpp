@@ -1,3 +1,4 @@
+#include "support/SteadyViscousSparse.hpp"
 #include "support/VariableTransportCases.hpp"
 
 #include "cfd/compressible/solvers/AxisymmetricNavierStokesSolver.hpp"
@@ -67,11 +68,37 @@ Rate analytical_viscosity(const viscous::Field &q, const Material m)
     return exact_rate(q, {mu0 + mu_derivative * delta, k0 + k_derivative * delta, mu_derivative, k_derivative});
 }
 
-Mesh mesh(const Index size)
+enum class Numbering : std::uint8_t
+{
+    Original,
+    Swapped
+};
+
+Index cell_number(const Index logical, const Index cells, const Numbering numbering)
+{
+    if (numbering == Numbering::Original)
+        return logical;
+    const Index interior{cells / 2 + 1};
+    if (logical == 0 || logical == interior)
+        return logical == 0 ? interior : 0;
+    return logical;
+}
+
+Mesh mesh(const Index size, const Numbering numbering)
 {
     auto raw{make_euler_tube(size, size, EulerTubeCells::Quad)};
     for (auto &p : raw.nodes)
         p = {axial_length * p.x, inner + (outer - inner) * p.y};
+    if (numbering == Numbering::Swapped)
+    {
+        const auto cells{size * size};
+        const auto other{cell_number(0, cells, numbering)};
+        require(raw.cell_node_offsets.at(1) == 4 &&
+                    raw.cell_node_offsets.at(other + 1) - raw.cell_node_offsets.at(other) == 4,
+                "The numbering test requires quadrilaterals.");
+        std::swap_ranges(raw.cell_nodes.begin(), raw.cell_nodes.begin() + 4,
+                         raw.cell_nodes.begin() + static_cast<std::ptrdiff_t>(raw.cell_node_offsets.at(other)));
+    }
     return build_mesh(std::move(raw)).mesh;
 }
 
@@ -95,8 +122,9 @@ viscous::Field shear(const Point2 p)
 
 struct Fixture
 {
-    explicit Fixture(const Index size = n, const Material m = Material::Historical)
-        : grid(mesh(size)), geometry(grid), material(m),
+    explicit Fixture(const Index size = n, const Material m = Material::Historical,
+                     const Numbering numbering = Numbering::Original)
+        : grid(mesh(size, numbering)), geometry(grid), material(m),
           properties(m == Material::Historical ? viscosity_value : mu0,
                      m == Material::Historical ? conductivity_value : k0),
           initial_state(grid.cell_count()), sources(grid.cell_count())
@@ -123,8 +151,8 @@ struct Fixture
         for (Index j = 0; j < size; ++j)
             for (Index i = 0; i < size / 2; ++i)
             {
-                auto &left{sources[j * size + i].mass};
-                auto &right{sources[j * size + size - 1 - i].mass};
+                auto &left{sources.at(cell_number(j * size + i, sources.size(), numbering)).mass};
+                auto &right{sources.at(cell_number(j * size + size - 1 - i, sources.size(), numbering)).mass};
                 require(std::abs(left + right) < 3e-15, "Mass source is not antisymmetric.");
                 left = (left - right) / 2;
                 right = -left;
@@ -457,9 +485,9 @@ void print(const Fixture &f, const Iterates &u, const Residual &r, const std::st
 
 struct LinearWork
 {
-    double jacobian{}, solve{};
+    double jacobian{}, solve{}, factor{};
     double min_rcond{1}, maximum_linear_defect{};
-    Index matrices{}, solves{}, lagged_updates{}, stale_refreshes{};
+    Index matrices{}, solves{}, lagged_updates{}, stale_refreshes{}, peak_factor_entries{}, factorizations{};
 };
 
 enum class Linearization : std::uint8_t
@@ -468,17 +496,33 @@ enum class Linearization : std::uint8_t
     FrozenTransport
 };
 
+enum class MatrixStorage : std::uint8_t
+{
+    Dense,
+    Colored,
+    ColoredReuseFactors
+};
+
 class ImplicitDirection
 {
   public:
     explicit ImplicitDirection(const Fixture &f, const Index maximum_uses = 1,
-                               const Linearization mode = Linearization::Complete)
+                               const Linearization mode = Linearization::Complete,
+                               const MatrixStorage storage = MatrixStorage::Dense)
         : fixture_(f), perturbed_(f.grid.cell_count()), plus_(perturbed_.size()), minus_(perturbed_.size()),
-          jacobian_(index(perturbed_.size(), 0), index(perturbed_.size(), 0)),
+          jacobian_(storage == MatrixStorage::Dense ? index(perturbed_.size(), 0) : 0,
+                    storage == MatrixStorage::Dense ? index(perturbed_.size(), 0) : 0),
           system_(jacobian_.rows(), jacobian_.cols()), maximum_uses_(maximum_uses), uses_(maximum_uses), mode_(mode)
     {
         if (mode_ == Linearization::FrozenTransport)
             samples_.reserve(f.grid.cell_count() * 16 + f.grid.face_count() * 2);
+        if (storage != MatrixStorage::Dense)
+        {
+            require(mode == Linearization::Complete, "The colored direction requires complete transport derivatives.");
+            using Reuse = steady_viscous::FactorizationReuse;
+            colored_.emplace(f.geometry, f.walls,
+                             storage == MatrixStorage::ColoredReuseFactors ? Reuse::SameShift : Reuse::None);
+        }
     }
 
     void linearize(Residual &r, const ConservativeField &u)
@@ -491,23 +535,18 @@ class ImplicitDirection
         const CoefficientSampling sampling{nullptr, freeze ? &frozen : nullptr};
         for (Index cell = 0; cell < u.size(); ++cell)
             perturbed_.set_state(cell, u.state(cell));
-        for (Index cell = 0; cell < u.size(); ++cell)
+        if (colored_)
         {
-            const auto base{components(u.state(cell))};
-            for (Index k = 0; k < 4; ++k)
-            {
-                auto p{base}, m{base};
-                const auto eps{1e-5 * std::max(1., std::abs(base[k]))};
-                p[k] += eps;
-                m[k] -= eps;
-                perturbed_.set_state(cell, state(p));
-                r.evaluate(perturbed_, plus_, RateUse::Difference, sampling);
-                perturbed_.set_state(cell, state(m));
-                r.evaluate(perturbed_, minus_, RateUse::Difference, sampling);
-                jacobian_.col(index(cell, k)) = (plus_.rate - minus_.rate) / (p[k] - m[k]);
-            }
-            perturbed_.set_state(cell, u.state(cell));
+            auto &jacobian{*colored_};
+            for (const auto &group : jacobian.groups())
+                for (Index k = 0; k < 4; ++k)
+                    difference(r, u, group, k, sampling);
+            jacobian.accept_trial_values();
         }
+        else
+            for (Index cell = 0; cell < u.size(); ++cell)
+                for (Index k = 0; k < 4; ++k)
+                    difference(r, u, std::span{&cell, 1}, k, sampling);
         work.jacobian += seconds(start);
         ++work.matrices;
         uses_ = 0;
@@ -537,11 +576,34 @@ class ImplicitDirection
 
     [[nodiscard]] Vec apply(const Vec &direction) const
     {
+        if (colored_)
+            return colored_->apply(direction);
         return jacobian_ * direction;
+    }
+
+    [[nodiscard]] double coefficient(const Eigen::Index row, const Eigen::Index column) const
+    {
+        return colored_ ? colored_->coefficient(row, column) : jacobian_(row, column);
+    }
+
+    [[nodiscard]] const steady_viscous::ColoredJacobian *colored_jacobian() const
+    {
+        return colored_ ? &*colored_ : nullptr;
     }
 
     Vec solve(const Evaluation &e, const double dt)
     {
+        if (colored_)
+        {
+            auto result{colored_->solve(e.rate, dt)};
+            work.factor += result.factor_seconds;
+            work.solve += result.solve_seconds;
+            work.maximum_linear_defect = std::max(work.maximum_linear_defect, result.defect);
+            work.peak_factor_entries = std::max(work.peak_factor_entries, result.factor_nonzeros);
+            work.factorizations += result.factorized;
+            ++work.solves;
+            return std::move(result.update);
+        }
         const auto start{Clock::now()};
         const auto volumes{fixture_.get().geometry.cell_volumes()};
         const auto total{std::accumulate(volumes.begin(), volumes.end(), 0.)};
@@ -553,6 +615,7 @@ class ImplicitDirection
         Vec rhs{e.rate};
         rhs[0] = 0;
         const Eigen::PartialPivLU<Eigen::MatrixXd> lu{system_};
+        const auto factored{Clock::now()};
         const auto rcond{lu.rcond()};
         require(rcond > 1e-12 && std::isfinite(rcond), "Singular pseudo-time mass-constrained matrix.");
         const Vec p{lu.solve(rhs)};
@@ -560,7 +623,9 @@ class ImplicitDirection
         require(p.allFinite() && defect < 2e-12, "Dense pseudo-time solve failed its residual check.");
         work.min_rcond = std::min(work.min_rcond, rcond);
         work.maximum_linear_defect = std::max(work.maximum_linear_defect, defect);
-        work.solve += seconds(start);
+        work.factor += std::chrono::duration<double>(factored - start).count();
+        work.solve += seconds(factored);
+        ++work.factorizations;
         ++work.solves;
         return p;
     }
@@ -568,6 +633,41 @@ class ImplicitDirection
     LinearWork work;
 
   private:
+    static double step(const double value)
+    {
+        return 1e-5 * std::max(1., std::abs(value));
+    }
+
+    void difference(Residual &r, const ConservativeField &u, const std::span<const Index> cells, const Index part,
+                    const CoefficientSampling sampling)
+    {
+        const auto displace = [&](const double sign) {
+            for (const auto cell : cells)
+            {
+                auto values{components(u.state(cell))};
+                auto &v{values.at(part)};
+                v += sign * step(v);
+                perturbed_.set_state(cell, state(values));
+            }
+        };
+        displace(1);
+        r.evaluate(perturbed_, plus_, RateUse::Difference, sampling);
+        displace(-1);
+        r.evaluate(perturbed_, minus_, RateUse::Difference, sampling);
+        for (const auto cell : cells)
+        {
+            const auto source{u.state(cell)};
+            const auto value{components(source).at(part)};
+            const auto eps{step(value)};
+            const double dx{(value + eps) - (value - eps)};
+            if (colored_)
+                colored_->set_trial_column(cell, part, plus_.rate, minus_.rate, dx);
+            else
+                jacobian_.col(index(cell, part)) = (plus_.rate - minus_.rate) / dx;
+            perturbed_.set_state(cell, source);
+        }
+    }
+
     std::reference_wrapper<const Fixture> fixture_;
     ConservativeField perturbed_;
     Evaluation plus_, minus_;
@@ -575,6 +675,7 @@ class ImplicitDirection
     Index maximum_uses_, uses_;
     Linearization mode_;
     CoefficientSamples samples_;
+    std::optional<steady_viscous::ColoredJacobian> colored_;
 };
 
 void implicit_until(Residual &r, Iterates &u, ImplicitDirection &direction, double &dt, const double tolerance,
@@ -655,11 +756,11 @@ void compare(const Index repeats)
             const auto loose_time{seconds(begin)};
             const auto loose{implicit_state.state_now()};
             print(f, implicit_state, implicit_residual, "implicit", 1e-9, loose_time, direction.work.jacobian,
-                  direction.work.solve);
+                  direction.work.factor + direction.work.solve);
             const auto tight_start{Clock::now()};
             implicit_until(implicit_residual, implicit_state, direction, dt, 1e-10);
             print(f, implicit_state, implicit_residual, "implicit", 1e-10, loose_time + seconds(tight_start),
-                  direction.work.jacobian, direction.work.solve);
+                  direction.work.jacobian, direction.work.factor + direction.work.solve);
             return loose;
         };
         const auto [e_loose, i_loose] = [&] {
@@ -707,18 +808,21 @@ enum class Method : std::uint8_t
     Fresh,
     Lagged,
     Complete,
-    Frozen
+    Frozen,
+    Sparse,
+    SparseReuseFactors
 };
 
 std::string_view name(const Method method)
 {
-    constexpr std::array methods{"explicit", "fresh", "lagged", "complete", "frozen"};
+    constexpr std::array methods{"explicit", "fresh", "lagged", "complete", "frozen", "sparse", "sparse-reuse-factors"};
     return methods.at(static_cast<std::size_t>(method));
 }
 
 struct EndPoint
 {
     ConservativeField field;
+    Evaluation evaluation;
     bool converged{};
 };
 
@@ -731,7 +835,9 @@ void benchmark_header()
                  "jacobians,linear_solves,complete_rate,balance,mass_drift,initial_seconds,candidate_seconds,"
                  "fd_seconds,jacobian_seconds,solve_seconds,update_seconds,rejected_seconds,prepared_seconds,"
                  "iterate_seconds,total_seconds,dense_matrix_bytes,min_rcond,linear_defect,lagged_updates,"
-                 "stale_refreshes,material,coefficient_base_evals,coefficient_base_seconds\n";
+                 "stale_refreshes,material,coefficient_base_evals,coefficient_base_seconds,factor_seconds,"
+                 "structural_entries,cell_colors,scalar_colors,sparse_bytes,peak_factor_entries,factorizations,"
+                 "right_hand_sides,residual_assemblies\n";
 }
 
 EndPoints benchmark_run(const Fixture &f, const Index size, const Index sample, const Method method,
@@ -741,12 +847,16 @@ EndPoints benchmark_run(const Fixture &f, const Index size, const Index sample, 
     Iterates iterates{f};
     Residual residual{f};
     std::optional<ImplicitDirection> direction;
+    const auto storage{method == Method::Sparse               ? MatrixStorage::Colored
+                       : method == Method::SparseReuseFactors ? MatrixStorage::ColoredReuseFactors
+                                                              : MatrixStorage::Dense};
     if (method != Method::Explicit)
         direction.emplace(f, method == Method::Fresh ? 1 : 3,
-                          method == Method::Frozen ? Linearization::FrozenTransport : Linearization::Complete);
+                          method == Method::Frozen ? Linearization::FrozenTransport : Linearization::Complete, storage);
     const auto prepared{shared_preparation + seconds(setup)};
     const auto start{Clock::now()};
-    const auto deadline{start + std::chrono::seconds(method == Method::Explicit ? 8 : 12)};
+    const auto deadline{
+        start + std::chrono::seconds(storage != MatrixStorage::Dense ? 35 : (method == Method::Explicit ? 8 : 12))};
     iterates.initial(residual);
     auto dt{direction ? 20 * dt_explicit : dt_explicit};
 
@@ -771,7 +881,9 @@ EndPoints benchmark_run(const Fixture &f, const Index size, const Index sample, 
         const auto &fd{residual.work.at(static_cast<std::size_t>(RateUse::Difference))};
         const auto &samples{residual.work.at(static_cast<std::size_t>(RateUse::CoefficientBase))};
         const auto unknowns{4 * f.grid.cell_count()};
-        const auto matrix_bytes{direction ? 3 * unknowns * unknowns * sizeof(double) : 0U};
+        const auto *sparse{direction ? direction->colored_jacobian() : nullptr};
+        const auto matrix_bytes{direction && !sparse ? 3 * unknowns * unknowns * sizeof(double) : 0U};
+        const auto color_count{sparse ? sparse->groups().size() : 0};
         const bool converged{q.linf <= tolerance};
         require(drift < 2e-13 && initial.calls == 1 && candidate.calls >= iterates.accepted &&
                     residual.assemblies == initial.calls + candidate.calls + fd.calls + samples.calls,
@@ -784,8 +896,12 @@ EndPoints benchmark_run(const Fixture &f, const Index size, const Index sample, 
                   << iterates.update_seconds << ',' << iterates.rejected_seconds << ',' << prepared << ',' << elapsed
                   << ',' << prepared + elapsed << ',' << matrix_bytes << ',' << work.min_rcond << ','
                   << work.maximum_linear_defect << ',' << work.lagged_updates << ',' << work.stale_refreshes << ','
-                  << name(f.material) << ',' << samples.calls << ',' << samples.elapsed << '\n';
-        return {state, converged};
+                  << name(f.material) << ',' << samples.calls << ',' << samples.elapsed << ',' << work.factor << ','
+                  << (sparse ? sparse->nonzeros() : 0) << ',' << color_count << ',' << 4 * color_count << ','
+                  << (sparse ? sparse->structural_bytes() : 0) << ',' << work.peak_factor_entries << ','
+                  << work.factorizations << ',' << (sparse ? 2 * work.solves : work.solves) << ','
+                  << residual.assemblies << '\n';
+        return {state, q, converged};
     };
     return {capture(targets.front()), capture(targets.back())};
 }
@@ -796,11 +912,27 @@ void compare_endpoints(const Index size, const Index sample, const Method refere
     for (Index i = 0; i < targets.size(); ++i)
         if (a.at(i).converged && b.at(i).converged)
         {
-            const auto delta{distance(a.at(i).field, b.at(i).field)};
-            require(delta < 2e-7, "Converged benchmark endpoints disagree.");
+            const auto &x{a.at(i)}, &y{b.at(i)};
+            const auto delta{distance(x.field, y.field)};
+            const auto rate{(x.evaluation.rate - y.evaluation.rate).cwiseAbs().maxCoeff()};
+            long double ledger{};
+            for (Index k = 0; k < x.evaluation.integrated_rate.size(); ++k)
+                ledger =
+                    std::max({ledger, std::abs(x.evaluation.integrated_rate.at(k) - y.evaluation.integrated_rate.at(k)),
+                              std::abs(x.evaluation.boundary_and_source_rate.at(k) -
+                                       y.evaluation.boundary_and_source_rate.at(k))});
+            require(delta < 2e-7 && rate <= 2 * targets.at(i) && ledger < 2e-7,
+                    "Converged benchmark endpoints disagree in field, rate or signed ledger.");
             std::clog << size << ',' << sample << ',' << name(reference) << ',' << name(candidate) << ','
-                      << targets.at(i) << ',' << delta << '\n';
+                      << targets.at(i) << ',' << delta << ',' << rate << ',' << ledger << '\n';
         }
+}
+
+void comparison_header()
+{
+    std::clog << std::setprecision(16)
+              << "size,repeat,reference,candidate,tolerance,max_state_difference,max_rate_difference,"
+                 "max_signed_ledger_difference\n";
 }
 
 ConservativeField diagnostic_state(const Fixture &f)
@@ -931,7 +1063,7 @@ void benchmark(const Index size, const Index repeats, const Material material, c
     const auto dt{explicit_step(f)};
     const auto shared_preparation{seconds(setup)};
     benchmark_header();
-    std::clog << std::setprecision(16) << "size,repeat,reference,candidate,tolerance,max_state_difference\n";
+    comparison_header();
     for (Index sample = 0; sample < repeats; ++sample)
     {
         const auto run = [&](Method method) { return benchmark_run(f, size, sample, method, dt, shared_preparation); };
@@ -1159,6 +1291,213 @@ Material variable_material(const std::string_view input)
     return input == "half" ? Material::HalfSlope : Material::FullSlope;
 }
 
+void sparse_pattern_control(const Material material, const Numbering numbering)
+{
+    const Fixture f{4, material, numbering};
+    Residual residual{f};
+    ImplicitDirection dense{f, 3};
+    ImplicitDirection sparse{f, 3, Linearization::Complete, MatrixStorage::Colored};
+    const auto *const pattern{sparse.colored_jacobian()};
+    require(pattern != nullptr, "The sparse control requires a colored Jacobian.");
+    const auto smooth{diagnostic_state(f)};
+    for (const auto *u : {&f.initial_state, &smooth})
+    {
+        dense.linearize(residual, *u);
+        const auto before{residual.assemblies};
+        sparse.linearize(residual, *u);
+        const auto colored_evals{residual.assemblies - before};
+        require(colored_evals == 8 * pattern->groups().size(), "Unexpected colored residual assembly count.");
+        const auto dimension{index(u->size(), 0)};
+        double omitted{}, shared{};
+        Index occupied{};
+        for (Eigen::Index col = 0; col < dimension; ++col)
+            for (Eigen::Index row = 0; row < dimension; ++row)
+            {
+                const auto reference{dense.coefficient(row, col)};
+                if (!pattern->has_slot(row, col))
+                {
+                    omitted = std::max(omitted, std::abs(reference));
+                    continue;
+                }
+                occupied += reference != 0;
+                shared = std::max(shared, std::abs(sparse.coefficient(row, col) - reference));
+            }
+        require(omitted < 1e-12 && shared < 5e-10 && occupied > 0,
+                "The colored Jacobian misses a dependence or differs from ungrouped columns.");
+        Evaluation b(u->size());
+        residual.evaluate(*u, b, RateUse::Initial);
+        const auto p{dense.solve(b, .1)}, q{sparse.solve(b, .1)};
+        const auto defect{relative_difference(p, q)};
+        require(defect < 2e-10, "Sparse constrained update disagrees with the matched dense solve.");
+        std::cout << name(material) << ',' << (numbering == Numbering::Original ? "original" : "swapped") << ','
+                  << (u == &smooth ? "smooth" : "initial") << ',' << pattern->nonzeros() << ',' << occupied << ','
+                  << pattern->groups().size() << ',' << colored_evals << ',' << 2 * dimension << ',' << omitted << ','
+                  << shared << ',' << defect << '\n';
+    }
+}
+
+void colored_direction_control(const Material material)
+{
+    const Fixture f{4, material};
+    const auto base{diagnostic_state(f)};
+    const auto branches{convective_branches(f, base)};
+    require(std::ranges::count(branches, 0) == 0, "Degenerate colored directional state.");
+    Residual residual{f};
+    ImplicitDirection jacobian{f, 3, Linearization::Complete, MatrixStorage::Colored};
+    jacobian.linearize(residual, base);
+    auto field{base};
+    Evaluation plus(base.size()), minus(base.size());
+    const auto local_energy = [&](const Index id) {
+        Vec v{Vec::Zero(index(base.size(), 0))};
+        v[index(id, 3)] = base.state(id).total_energy_density;
+        return v;
+    };
+    const std::array directions{diagnostic_direction(base, 0), diagnostic_direction(base, 1), local_energy(0),
+                                local_energy(5)};
+    for (Index d = 0; d < directions.size(); ++d)
+    {
+        const auto &v{directions.at(d)};
+        const auto jv{jacobian.apply(v)};
+        for (const auto h : {2e-4, 5e-5, 1.25e-5})
+        {
+            offset(base, v, h, field);
+            require(convective_branches(f, field) == branches, "Positive sparse sample changed flux branch.");
+            residual.evaluate(field, plus, RateUse::Difference);
+            offset(base, v, -h, field);
+            require(convective_branches(f, field) == branches, "Negative sparse sample changed flux branch.");
+            residual.evaluate(field, minus, RateUse::Difference);
+            const Vec reference{(plus.rate - minus.rate) / (2 * h)};
+            const auto error{relative_difference(jv, reference)};
+            require(error < 2e-5, "Colored Jacobian differs from a whole residual directional difference.");
+            std::clog << "direction," << name(material) << ',' << d << ',' << h << ',' << error << ",0\n";
+        }
+    }
+}
+
+void sparse_rejection_control()
+{
+    const Fixture f{4, Material::FullSlope};
+    Residual residual{f};
+    Iterates iterates{f};
+    iterates.initial(residual);
+    const auto accepted{iterates.state_now()};
+    const auto ledger{iterates.evaluation()};
+    ImplicitDirection jacobian{f, 3, Linearization::Complete, MatrixStorage::ColoredReuseFactors};
+    jacobian.linearize(residual, accepted);
+    const auto v{diagnostic_direction(accepted, 0)};
+    const auto product{jacobian.apply(v)};
+    const auto dt{5 * explicit_step(f)};
+    const auto before_rejection{jacobian.solve(ledger, dt)};
+
+    auto near_limit{accepted};
+    Vec cold{Vec::Zero(index(accepted.size(), 0))};
+    for (Index cell = 0; cell < accepted.size(); ++cell)
+    {
+        auto p{f.gas.evaluate(accepted.state(cell)).primitive};
+        p.pressure = (2 + 1e-8) * p.density;
+        near_limit.set_state(cell, f.gas.to_conservative(p));
+        cold[index(cell, 3)] = -1.55 * cv * p.density;
+    }
+    Evaluation admissible(accepted.size());
+    residual.evaluate(near_limit, admissible, RateUse::Initial);
+    bool refused{};
+    try
+    {
+        jacobian.linearize(residual, near_limit);
+    }
+    catch (const ViscousTemperatureError &error)
+    {
+        refused = true;
+        const auto &op{residual.sampled_viscosity()};
+        require(std::string_view(error.what()).find("mu at hoop cell 0, quadrature 0") != std::string_view::npos &&
+                    op.mu_stats.count.at(static_cast<std::size_t>(Site::Hoop)) == 0 &&
+                    op.k_stats.count.at(static_cast<std::size_t>(Site::Hoop)) == 0,
+                "A refused colored perturbation reached a transport callback.");
+        std::clog << "refused-jacobian," << error.what() << ",mu_calls=0,k_calls=0\n";
+    }
+    require(refused && jacobian.work.matrices == 1 && same_bits(jacobian.apply(v), product),
+            "The refused colored perturbation changed the previously valid Jacobian.");
+    require(!iterates.attempt(residual, cold, 1, true) && iterates.rejections == 1 &&
+                iterates.last_rejection.find("mu at hoop cell 0, quadrature 0") != std::string::npos,
+            "The sparse candidate failed to reject the test temperature.");
+    const auto &op{residual.sampled_viscosity()};
+    require(op.mu_stats.count.at(static_cast<std::size_t>(Site::Hoop)) == 0 &&
+                op.k_stats.count.at(static_cast<std::size_t>(Site::Hoop)) == 0 &&
+                distance(iterates.state_now(), accepted) == 0 && same_bits(iterates.evaluation().rate, ledger.rate) &&
+                iterates.evaluation().integrated_rate == ledger.integrated_rate &&
+                iterates.evaluation().boundary_and_source_rate == ledger.boundary_and_source_rate &&
+                same_bits(jacobian.apply(v), product),
+            "A rejected sparse candidate changed the accepted transaction.");
+    std::clog << "refused-candidate," << iterates.last_rejection << ",mu_calls=0,k_calls=0\n";
+    const auto retry{jacobian.solve(iterates.evaluation(), dt)};
+    require(same_bits(before_rejection, retry) && jacobian.work.factorizations == 1,
+            "The refused Jacobian changed the previously valid numerical factors.");
+    require(iterates.attempt(residual, retry, 1, true),
+            "The previously valid sparse direction did not recover at the reduced step.");
+    std::clog << "recovered," << dt << ',' << iterates.evaluation().linf << ',' << iterates.evaluation().closure
+              << '\n';
+    (void)jacobian.solve(iterates.evaluation(), dt / 2);
+    require(jacobian.work.factorizations == 2, "A new shift reused stale factors.");
+    jacobian.linearize(residual, iterates.state_now());
+    (void)jacobian.solve(iterates.evaluation(), dt / 2);
+    require(jacobian.work.factorizations == 3, "Changed Jacobian values reused stale factors.");
+    std::clog << "factor-cache,refusal-kept-factors,shift-and-values-invalidated-factors\n";
+}
+
+void sparse_controls()
+{
+    std::cout << "material,numbering,state,structural_entries,nonzero_sample,cell_colors,colored_evaluations,"
+                 "dense_evaluations,max_omitted,max_shared_delta,linear_update_error\n";
+    std::clog << std::setprecision(16);
+    for (const auto m : {Material::Historical, Material::FullSlope})
+    {
+        for (const auto numbering : {Numbering::Original, Numbering::Swapped})
+            sparse_pattern_control(m, numbering);
+        colored_direction_control(m);
+    }
+    sparse_rejection_control();
+}
+
+enum class SparseComparison : std::uint8_t
+{
+    Dense,
+    SparseOnly,
+    Factorization
+};
+
+void sparse_benchmark(const Index size, const Material material, const SparseComparison comparison)
+{
+    const auto setup{Clock::now()};
+    const Fixture f{size, material};
+    const auto dt{explicit_step(f)};
+    const auto common{seconds(setup)};
+    benchmark_header();
+    const auto reference{comparison == SparseComparison::Factorization
+                             ? Method::Sparse
+                             : (material == Material::Historical ? Method::Lagged : Method::Complete)};
+    const auto candidate{comparison == SparseComparison::Factorization ? Method::SparseReuseFactors : Method::Sparse};
+    comparison_header();
+    for (Index sample = 0; sample < 3; ++sample)
+    {
+        const auto run = [&](const Method m) { return benchmark_run(f, size, sample, m, dt, common); };
+        if (comparison == SparseComparison::SparseOnly)
+        {
+            (void)run(Method::Sparse);
+            continue;
+        }
+        const auto [base, next] = [&] {
+            if (sample % 2 == 0)
+                return std::pair{run(reference), run(candidate)};
+            auto first{run(candidate)};
+            return std::pair{run(reference), std::move(first)};
+        }();
+        compare_endpoints(size, sample, reference, base, candidate, next);
+        if (comparison == SparseComparison::Factorization && base.back().converged && next.back().converged)
+            require(distance(base.back().field, next.back().field) == 0,
+                    "Numerical factor reuse changed the converged field.");
+    }
+}
+
 Index benchmark_size(const std::string_view arg)
 {
     Index size{};
@@ -1168,6 +1507,16 @@ Index benchmark_size(const std::string_view arg)
             "Select a supported benchmark size (4, 6, 8 or 12).");
     return size;
 }
+
+Index sparse_size(const std::string_view arg)
+{
+    Index size{};
+    const auto [end, error]{std::from_chars(arg.data(), arg.data() + arg.size(), size)};
+    require(error == std::errc{} && end == arg.data() + arg.size() &&
+                (size == 4 || size == 8 || size == 12 || size == 24 || size == 36),
+            "Select a supported sparse benchmark size (4, 8, 12, 24 or 36).");
+    return size;
+}
 } // namespace
 
 int main(const int argc, char **argv)
@@ -1175,6 +1524,23 @@ try
 {
     std::cout << std::setprecision(16);
     const std::string_view command{argc > 1 ? argv[1] : ""};
+    if (command == "sparse-controls" && argc == 2)
+    {
+        sparse_controls();
+        return 0;
+    }
+    if ((command == "sparse-compare" || command == "sparse-only" || command == "sparse-factors") && argc == 4)
+    {
+        const auto side{sparse_size(argv[2])};
+        const auto comparison{command == "sparse-compare"   ? SparseComparison::Dense
+                              : command == "sparse-factors" ? SparseComparison::Factorization
+                                                            : SparseComparison::SparseOnly};
+        require(comparison != SparseComparison::Dense || side <= 12, "Guarded dense comparisons end at 144 cells.");
+        const std::string_view transport{argv[3]};
+        sparse_benchmark(side, transport == "constant" ? Material::Historical : variable_material(transport),
+                         comparison);
+        return 0;
+    }
     if (command == "scaling" && argc == 3)
     {
         scaling(benchmark_size(argv[2]), 3);
