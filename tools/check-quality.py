@@ -37,6 +37,25 @@ def check_python() -> None:
     print(f"Checked syntax of {len(files)} Python files")
 
 
+def eigen_advisory(path: Path) -> str | None:
+    if path == ROOT / "src/linear_algebra/EigenSparseMatrixPattern.cpp":
+        return "clang-analyzer-security.ArrayBound"
+    if path == ROOT / "src/compressible/solvers/AxisymmetricSteadyViscousSolver.cpp":
+        return "clang-analyzer-unix.Malloc"
+    return None
+
+
+def unexpected_eigen_diagnostics(output: str, check: str) -> bool:
+    reports = re.findall(rf"^(.+):\d+:\d+: warning: (.+) \[{re.escape(check)}\]$", output, re.MULTILINE)
+    if check == "clang-analyzer-security.ArrayBound":
+        return any(not path.endswith("/Eigen/src/SparseCore/SparseMatrix.h") for path, _ in reports)
+    # SparseLU's compressed path borrows this buffer. The analyzer follows
+    # conflicting isCompressed() branches in Eigen's aligned-buffer macro.
+    leaks = {"Potential leak of memory pointed to by 'outerIndexPtr'",
+             "Potential leak of memory pointed to by 'outerIndexPtr_stack_memory_destructor.m_ptr'"}
+    return any(not path.endswith("/Eigen/src/SparseLU/SparseLU.h") or message not in leaks for path, message in reports)
+
+
 def check_tidy(executable: str, build: Path, jobs: int) -> None:
     directories = ("src", "tests", "verification")
     files = sorted(path for directory in directories
@@ -57,13 +76,9 @@ def check_tidy(executable: str, build: Path, jobs: int) -> None:
              "--checks=" + ",".join(advisory)]
     subprocess.run(flags + ["--verify-config"], cwd=ROOT, check=True)
     severity = ["*", *("-" + check for check in advisory)]
-    eigen_pattern = ROOT / "src/linear_algebra/EigenSparseMatrixPattern.cpp"
-
     def analyze(path: Path) -> subprocess.CompletedProcess:
-        checks = severity
-        if path == eigen_pattern:
-            # Keep the diagnostics visible for Eigen's sparse storage paths.
-            checks = severity + ["-clang-analyzer-security.ArrayBound"]
+        check = eigen_advisory(path)
+        checks = severity if check is None else severity + ["-" + check]
         return subprocess.run(flags + ["--warnings-as-errors=" + ",".join(checks), str(path)],
                               cwd=ROOT, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
@@ -73,16 +88,10 @@ def check_tidy(executable: str, build: Path, jobs: int) -> None:
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         for path, result in zip(files, pool.map(analyze, files), strict=True):
             failed = result.returncode != 0
-            if path == eigen_pattern:
-                # Only ArrayBound findings inside Eigen's SparseMatrix header
-                # are advisory here. Keep this rule blocking on our code.
-                origins = re.findall(
-                    r"^(.+):\d+:\d+: warning: .* \[clang-analyzer-security\.ArrayBound\]$",
-                    result.stdout, re.MULTILINE,
-                )
-                if any(not origin.endswith("/Eigen/src/SparseCore/SparseMatrix.h") for origin in origins):
-                    print("Unexpected ArrayBound finding in sparse matrix analysis", flush=True)
-                    failed = True
+            check = eigen_advisory(path)
+            if check and unexpected_eigen_diagnostics(result.stdout, check):
+                print("Unexpected diagnostic in Eigen sparse analysis", flush=True)
+                failed = True
             failures += failed
             if result.stdout:
                 print(f"--- {path.relative_to(ROOT)} ---\n{result.stdout}", end="", flush=True)

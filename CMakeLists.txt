@@ -176,6 +176,7 @@ add_library(
     src/compressible/spatial/AxisymmetricEulerSpatialOperator.cpp
     src/compressible/solvers/AxisymmetricEulerSolver.cpp
     src/compressible/solvers/NavierStokesTime.cpp
+    src/compressible/solvers/AxisymmetricSteadyViscousSolver.cpp
     src/compressible/solvers/AxisymmetricEulerSteadySolver.cpp
     src/compressible/residual_smoothing/EulerImplicitResidualSmoothing.cpp
     src/compressible/monitoring/EulerLocalSteadyMonitor.cpp

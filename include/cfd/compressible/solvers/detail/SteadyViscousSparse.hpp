@@ -1,19 +1,34 @@
 #pragma once
 
-#include "VariableTransportPilot.hpp"
+#include "cfd/compressible/reconstruction/detail/AxisymmetricEulerQuadrature.hpp"
+#include "cfd/compressible/viscous/AxisymmetricViscousWalls.hpp"
+#include "cfd/geometry/AxisymmetricGeometry.hpp"
 #include "cfd/linear_algebra/detail/EigenCompressedColumns.hpp"
+#include "cfd/mesh/Mesh.hpp"
 
 #include <Eigen/Core>
 #include <Eigen/SparseLU>
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <limits>
 #include <numeric>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
 
-namespace cfd::verification::steady_viscous
+namespace cfd::detail::steady_viscous
 {
 
-using variable_transport::require;
+inline constexpr auto wall_rule{WallNormalGradient::PolynomialMoments};
+
+inline void require(const bool ok, const std::string_view message)
+{
+    if (!ok)
+        throw std::runtime_error(std::string(message));
+}
+
 using Vec = Eigen::VectorXd;
 using Sparse = detail::EigenCompressedMatrix;
 using SparseIndex = detail::EigenSparseIndex;
@@ -36,7 +51,7 @@ inline std::vector<std::vector<Index>> coupled_rows(const AxisymmetricGeometry &
 {
     const auto &mesh{geometry.mesh()};
     const detail::AxisymmetricEulerQuadrature quadrature{geometry, detail::EulerFaceRule::GaussTwoPoint};
-    const AxisymmetricViscousWalls walls{geometry, quadrature, {patches, variable_transport::wall_rule}};
+    const AxisymmetricViscousWalls walls{geometry, quadrature, {patches, wall_rule}};
     require(!walls.has_open() && std::ranges::all_of(mesh.nodes(), [](Point2 p) { return p.y > 0; }),
             "The sparse steady pilot requires a closed off-axis annulus.");
     const AxisymmetricPhysicalGradients fits{geometry, PhysicalGradientBasis::Affine};
@@ -135,6 +150,8 @@ class ColoredJacobian
         std::ranges::transform(volumes, volume_weights_.begin(), [total](double v) { return v / total; });
         mass_row_rhs_ = Vec::Zero(jacobian_.rows());
         mass_row_rhs_[0] = 1;
+        require(auxiliary_.isCompressed() && auxiliary_.cols() > 0,
+                "The colored direction requires a nonempty compressed pattern.");
         solver_.analyzePattern(auxiliary_);
     }
 
@@ -281,4 +298,4 @@ class ColoredJacobian
     double factor_step_{};
 };
 
-} // namespace cfd::verification::steady_viscous
+} // namespace cfd::detail::steady_viscous

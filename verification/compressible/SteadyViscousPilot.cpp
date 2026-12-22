@@ -1,4 +1,5 @@
-#include "support/SteadyViscousSparse.hpp"
+#include "cfd/compressible/solvers/AxisymmetricSteadyViscousSolver.hpp"
+#include "cfd/compressible/solvers/detail/SteadyViscousIteration.hpp"
 #include "support/VariableTransportCases.hpp"
 
 #include "cfd/compressible/solvers/AxisymmetricNavierStokesSolver.hpp"
@@ -25,8 +26,6 @@ namespace
 using namespace cfd;
 using namespace cfd::verification;
 using namespace cfd::verification::variable_transport;
-using Clock = std::chrono::steady_clock;
-using Vec = Eigen::VectorXd;
 constexpr double inner{.65}, outer{1.45}, axial_length{1.2};
 constexpr double heat_wall{3.4};
 constexpr double viscosity_value{.18}, conductivity_value{.35};
@@ -172,75 +171,33 @@ struct Fixture
     EulerIntegralQuantities total_source;
 };
 
-Eigen::Index index(const Index cell, const Index part)
-{
-    return static_cast<Eigen::Index>(4 * cell + part);
-}
+namespace steady = cfd::detail::steady_viscous;
+using Clock = steady::Clock;
+using Vec = steady::Vec;
+using steady::Evaluation;
+using steady::implicit_until;
+using steady::index;
+using steady::Iterates;
+using steady::Linearization;
+using steady::LinearWork;
+using steady::MatrixStorage;
+using steady::RateUse;
+using steady::seconds;
 
-double seconds(const Clock::time_point start)
-{
-    return std::chrono::duration<double>(Clock::now() - start).count();
-}
-
-enum class RateUse : std::uint8_t
-{
-    Initial,
-    Candidate,
-    Difference,
-    CoefficientBase,
-    Count
-};
-
-struct RateWork
-{
-    Index calls{};
-    double elapsed{};
-};
-
-class MeasureRate
+class ImplicitDirection : public steady::ImplicitDirection
 {
   public:
-    explicit MeasureRate(RateWork &work) : work_(work)
+    explicit ImplicitDirection(const Fixture &f, const Index maximum_uses = 1,
+                               const Linearization mode = Linearization::Complete,
+                               const MatrixStorage storage = MatrixStorage::Dense)
+        : steady::ImplicitDirection(f.geometry, f.walls, maximum_uses, mode, storage)
     {
     }
-
-    MeasureRate(const MeasureRate &) = delete;
-    MeasureRate &operator=(const MeasureRate &) = delete;
-    MeasureRate(MeasureRate &&) = delete;
-    MeasureRate &operator=(MeasureRate &&) = delete;
-
-    ~MeasureRate()
-    {
-        ++work_.get().calls;
-        work_.get().elapsed += seconds(start_);
-    }
-
-  private:
-    std::reference_wrapper<RateWork> work_;
-    Clock::time_point start_{Clock::now()};
 };
 
-struct Evaluation
-{
-    explicit Evaluation(Index cells) : rate(index(cells, 0))
-    {
-    }
-
-    Vec rate;
-    Total integrated_rate{}, boundary_and_source_rate{};
-    double closure{}, linf{}, viscous_linf{}, wall_heat{}, wall_traction{};
-};
-
-class Residual
+class Residual : public steady::ResidualAssembly
 {
     using ViscousModel = std::variant<AxisymmetricViscousOperator, Assembly>;
-
-    struct ViscousEvaluation
-    {
-        std::reference_wrapper<const ConservativeField> rate;
-        std::span<const double> hoop;
-        ViscousNormalFlux boundary;
-    };
 
     static ViscousModel prepare_viscosity(const Fixture &f)
     {
@@ -251,7 +208,9 @@ class Residual
     }
 
   public:
-    explicit Residual(const Fixture &f) : fixture_(f), euler_(f.grid, f.gas, f.boundary), viscous_(prepare_viscosity(f))
+    explicit Residual(const Fixture &f)
+        : steady::ResidualAssembly(f.geometry, f.gas, f.boundary, f.sources), fixture_(f),
+          viscous_(prepare_viscosity(f))
     {
         if (const auto *op{std::get_if<AxisymmetricViscousOperator>(&viscous_)})
             op->require_compatible_walls(f.boundary);
@@ -264,73 +223,52 @@ class Residual
 
     [[nodiscard]] double sampled_step() const
     {
-        return .8 * sampled_viscosity().step_limit(fixture_.get().initial_state, euler_.wave_sums(), .3).combined;
+        return .8 * sampled_viscosity().step_limit(fixture_.get().initial_state, waves(), .3).combined;
     }
 
     void evaluate(const ConservativeField &u, Evaluation &result, const RateUse use,
                   const CoefficientSampling sampling = {})
     {
-        const MeasureRate timer{work.at(static_cast<std::size_t>(use))};
-        ++assemblies;
         const auto &f{fixture_.get()};
-        euler_.assemble(u, nullptr, f.sources);
-        const auto v{std::visit(
-            [&](auto &op) -> ViscousEvaluation {
-                if constexpr (std::same_as<std::remove_cvref_t<decltype(op)>, Assembly>)
-                {
-                    op.fitted(u, f.gas, use == RateUse::Candidate ? "stationary candidate" : "stationary linearization",
-                              sampling);
-                    return {std::cref(op.residual), op.hoop, op.boundary};
-                }
-                else
-                {
-                    require(!sampling.capture && !sampling.frozen, "Constant viscosity has no coefficient samples.");
-                    op.assemble_conservative(u, f.gas, {});
-                    return {std::cref(op.residual()), op.hoop_sources(), op.boundary_flux()};
-                }
-            },
-            viscous_)};
-        result.viscous_linf = 0;
-        Total rates{};
-        for (Index cell = 0; cell < u.size(); ++cell)
-        {
-            const auto c{components(euler_.residual().state(cell))};
-            const auto d{components(v.rate.get().state(cell))};
-            const auto volume{f.geometry.cell_volumes()[cell]};
-            for (Index k = 0; k < 4; ++k)
-            {
-                const auto s{static_cast<long double>(c[k]) + d[k]};
-                rates[k] += s;
-                result.rate(index(cell, k)) = checked(s / volume);
-                result.viscous_linf = std::max(result.viscous_linf, std::abs(d[k] / volume));
-            }
-        }
-        const auto e{euler_.boundary_outflow()};
-        const auto p{f.total_source};
-        const auto hoop{std::accumulate(v.hoop.begin(), v.hoop.end(), 0.L)};
-        const auto b{v.boundary};
-        const Total expected{p.mass - e.mass, p.momentum_x - e.momentum_x + static_cast<long double>(b.traction.x),
-                             p.momentum_r - e.momentum_r + static_cast<long double>(b.traction.y) +
-                                 euler_.radial_source() + hoop,
-                             p.energy - e.energy + static_cast<long double>(b.work) - b.heat_out};
-        result.integrated_rate = rates;
-        result.boundary_and_source_rate = expected;
-        result.closure = 0;
-        for (Index k = 0; k < 4; ++k)
-            result.closure = std::max(result.closure, static_cast<double>(std::abs(rates[k] - expected[k])));
-        require(result.closure < 2e-13, "The complete steady residual violates its boundary/source balance.");
-        result.linf = result.rate.cwiseAbs().maxCoeff();
-        result.wall_heat = b.heat_out;
-        result.wall_traction = b.traction.x;
+        assemble(u, result, use, [&] {
+            return std::visit(
+                [&](auto &op) -> steady::ViscousEvaluation {
+                    if constexpr (std::same_as<std::remove_cvref_t<decltype(op)>, Assembly>)
+                    {
+                        op.fitted(u, f.gas,
+                                  use == RateUse::Candidate ? "stationary candidate" : "stationary linearization",
+                                  sampling);
+                        return {std::cref(op.residual), op.hoop, op.boundary};
+                    }
+                    else
+                    {
+                        require(!sampling.capture && !sampling.frozen,
+                                "Constant viscosity has no coefficient samples.");
+                        return steady::fitted_viscosity(op, u, f.gas);
+                    }
+                },
+                viscous_);
+        });
     }
 
-    Index assemblies{};
-    std::array<RateWork, static_cast<std::size_t>(RateUse::Count)> work{};
+    auto linearization(const ConservativeField &u, Evaluation &base, const bool freeze)
+    {
+        if (freeze)
+        {
+            const auto &grid{fixture_.get().grid};
+            samples_.reserve(grid.cell_count() * 16 + grid.face_count() * 2);
+            evaluate(u, base, RateUse::CoefficientBase, {&samples_, nullptr});
+        }
+        return [this, freeze](const ConservativeField &trial, Evaluation &out) {
+            const FrozenCoefficients frozen{std::cref(samples_)};
+            evaluate(trial, out, RateUse::Difference, {nullptr, freeze ? &frozen : nullptr});
+        };
+    }
 
   private:
     std::reference_wrapper<const Fixture> fixture_;
-    detail::AxisymmetricEulerSpatialOperator euler_;
     ViscousModel viscous_;
+    CoefficientSamples samples_;
 };
 
 long double mass(const Fixture &f, const ConservativeField &u)
@@ -340,93 +278,6 @@ long double mass(const Fixture &f, const ConservativeField &u)
         m += static_cast<long double>(f.geometry.cell_volumes()[cell]) * u.density()[cell];
     return m;
 }
-
-class Iterates
-{
-  public:
-    explicit Iterates(const Fixture &f)
-        : fixture_(f), fields_{f.initial_state, ConservativeField(f.initial_state.size())},
-          records_{Evaluation(f.initial_state.size()), Evaluation(f.initial_state.size())}
-    {
-    }
-
-    [[nodiscard]] const ConservativeField &state_now() const
-    {
-        return fields_.at(slot_);
-    }
-
-    [[nodiscard]] const Evaluation &evaluation() const
-    {
-        return records_.at(slot_);
-    }
-
-    void initial(Residual &r)
-    {
-        r.evaluate(state_now(), records_.at(slot_), RateUse::Initial);
-    }
-
-    bool attempt(Residual &r, const Vec &increment, const double scale, const bool check_decrease)
-    {
-        const auto start{Clock::now()};
-        const auto &work{r.work.at(static_cast<std::size_t>(RateUse::Candidate))};
-        const auto prior{work.elapsed};
-        const bool ok{attempt_candidate(r, increment, scale, check_decrease)};
-        const auto elapsed{seconds(start)};
-        update_seconds += elapsed - (work.elapsed - prior);
-        if (!ok)
-            rejected_seconds += elapsed;
-        return ok;
-    }
-
-    Index accepted{}, rejections{};
-    double update_seconds{}, rejected_seconds{};
-    std::string last_rejection;
-
-  private:
-    bool attempt_candidate(Residual &r, const Vec &increment, const double scale, const bool check_decrease)
-    {
-        const auto &f{fixture_.get()};
-        const auto other{1 - slot_};
-        auto &trial{fields_.at(other)};
-        try
-        {
-            for (Index cell = 0; cell < trial.size(); ++cell)
-            {
-                auto values{components(state_now().state(cell))};
-                for (Index k = 0; k < 4; ++k)
-                    values[k] += scale * increment(index(cell, k));
-                const auto u{state(values)};
-                (void)f.gas.evaluate(u);
-                trial.set_state(cell, u);
-            }
-            r.evaluate(trial, records_.at(other), RateUse::Candidate);
-        }
-        catch (const EulerStateAdmissibilityError &)
-        {
-            ++rejections;
-            return false;
-        }
-        catch (const ViscousTemperatureError &error)
-        {
-            last_rejection = error.what();
-            ++rejections;
-            return false;
-        }
-        if (check_decrease && records_.at(other).linf >= evaluation().linf)
-        {
-            ++rejections;
-            return false;
-        }
-        slot_ = other;
-        ++accepted;
-        return true;
-    }
-
-    std::reference_wrapper<const Fixture> fixture_;
-    std::array<ConservativeField, 2> fields_;
-    std::array<Evaluation, 2> records_;
-    Index slot_{};
-};
 
 double distance(const ConservativeField &a, const ConservativeField &b)
 {
@@ -449,11 +300,7 @@ double explicit_step(const Fixture &f)
         sampled.evaluate(f.initial_state, initial, RateUse::Initial);
         return sampled.sampled_step();
     }
-    AxisymmetricEulerOptions options;
-    options.cfl = .3;
-    AxisymmetricNavierStokesSolver solver{f.grid,       f.initial_state,      f.gas,  wall::convective(false),
-                                          f.properties, {f.walls, wall_rule}, options};
-    return .8 * solver.evaluate_step_limit().combined;
+    return steady::constant_base_step(f.grid, f.initial_state, f.gas, f.boundary, f.properties, f.walls);
 }
 
 void explicit_until(Residual &r, Iterates &u, double &dt, const double tolerance,
@@ -483,235 +330,10 @@ void print(const Fixture &f, const Iterates &u, const Residual &r, const std::st
               << q.wall_traction << ',' << build << ',' << solve << ',' << elapsed << '\n';
 }
 
-struct LinearWork
-{
-    double jacobian{}, solve{}, factor{};
-    double min_rcond{1}, maximum_linear_defect{};
-    Index matrices{}, solves{}, lagged_updates{}, stale_refreshes{}, peak_factor_entries{}, factorizations{};
-};
-
-enum class Linearization : std::uint8_t
-{
-    Complete,
-    FrozenTransport
-};
-
-enum class MatrixStorage : std::uint8_t
-{
-    Dense,
-    Colored,
-    ColoredReuseFactors
-};
-
-class ImplicitDirection
-{
-  public:
-    explicit ImplicitDirection(const Fixture &f, const Index maximum_uses = 1,
-                               const Linearization mode = Linearization::Complete,
-                               const MatrixStorage storage = MatrixStorage::Dense)
-        : fixture_(f), perturbed_(f.grid.cell_count()), plus_(perturbed_.size()), minus_(perturbed_.size()),
-          jacobian_(storage == MatrixStorage::Dense ? index(perturbed_.size(), 0) : 0,
-                    storage == MatrixStorage::Dense ? index(perturbed_.size(), 0) : 0),
-          system_(jacobian_.rows(), jacobian_.cols()), maximum_uses_(maximum_uses), uses_(maximum_uses), mode_(mode)
-    {
-        if (mode_ == Linearization::FrozenTransport)
-            samples_.reserve(f.grid.cell_count() * 16 + f.grid.face_count() * 2);
-        if (storage != MatrixStorage::Dense)
-        {
-            require(mode == Linearization::Complete, "The colored direction requires complete transport derivatives.");
-            using Reuse = steady_viscous::FactorizationReuse;
-            colored_.emplace(f.geometry, f.walls,
-                             storage == MatrixStorage::ColoredReuseFactors ? Reuse::SameShift : Reuse::None);
-        }
-    }
-
-    void linearize(Residual &r, const ConservativeField &u)
-    {
-        const auto start{Clock::now()};
-        const bool freeze{mode_ == Linearization::FrozenTransport};
-        if (freeze)
-            r.evaluate(u, plus_, RateUse::CoefficientBase, {&samples_, nullptr});
-        const FrozenCoefficients frozen{std::cref(samples_)};
-        const CoefficientSampling sampling{nullptr, freeze ? &frozen : nullptr};
-        for (Index cell = 0; cell < u.size(); ++cell)
-            perturbed_.set_state(cell, u.state(cell));
-        if (colored_)
-        {
-            auto &jacobian{*colored_};
-            for (const auto &group : jacobian.groups())
-                for (Index k = 0; k < 4; ++k)
-                    difference(r, u, group, k, sampling);
-            jacobian.accept_trial_values();
-        }
-        else
-            for (Index cell = 0; cell < u.size(); ++cell)
-                for (Index k = 0; k < 4; ++k)
-                    difference(r, u, std::span{&cell, 1}, k, sampling);
-        work.jacobian += seconds(start);
-        ++work.matrices;
-        uses_ = 0;
-    }
-
-    void prepare(Residual &r, const ConservativeField &u)
-    {
-        if (uses_ == maximum_uses_)
-            linearize(r, u);
-    }
-
-    bool refresh_stale_direction(Residual &r, const ConservativeField &u)
-    {
-        if (uses_ == 0)
-            return false;
-        linearize(r, u);
-        ++work.stale_refreshes;
-        return true;
-    }
-
-    void accepted()
-    {
-        if (uses_ > 0)
-            ++work.lagged_updates;
-        ++uses_;
-    }
-
-    [[nodiscard]] Vec apply(const Vec &direction) const
-    {
-        if (colored_)
-            return colored_->apply(direction);
-        return jacobian_ * direction;
-    }
-
-    [[nodiscard]] double coefficient(const Eigen::Index row, const Eigen::Index column) const
-    {
-        return colored_ ? colored_->coefficient(row, column) : jacobian_(row, column);
-    }
-
-    [[nodiscard]] const steady_viscous::ColoredJacobian *colored_jacobian() const
-    {
-        return colored_ ? &*colored_ : nullptr;
-    }
-
-    Vec solve(const Evaluation &e, const double dt)
-    {
-        if (colored_)
-        {
-            auto result{colored_->solve(e.rate, dt)};
-            work.factor += result.factor_seconds;
-            work.solve += result.solve_seconds;
-            work.maximum_linear_defect = std::max(work.maximum_linear_defect, result.defect);
-            work.peak_factor_entries = std::max(work.peak_factor_entries, result.factor_nonzeros);
-            work.factorizations += result.factorized;
-            ++work.solves;
-            return std::move(result.update);
-        }
-        const auto start{Clock::now()};
-        const auto volumes{fixture_.get().geometry.cell_volumes()};
-        const auto total{std::accumulate(volumes.begin(), volumes.end(), 0.)};
-        system_ = -jacobian_;
-        system_.diagonal().array() += 1. / dt;
-        system_.row(0).setZero();
-        for (Index cell = 0; cell < volumes.size(); ++cell)
-            system_(0, index(cell, 0)) = volumes[cell] / total;
-        Vec rhs{e.rate};
-        rhs[0] = 0;
-        const Eigen::PartialPivLU<Eigen::MatrixXd> lu{system_};
-        const auto factored{Clock::now()};
-        const auto rcond{lu.rcond()};
-        require(rcond > 1e-12 && std::isfinite(rcond), "Singular pseudo-time mass-constrained matrix.");
-        const Vec p{lu.solve(rhs)};
-        const auto defect{(system_ * p - rhs).cwiseAbs().maxCoeff() / std::max(1., rhs.cwiseAbs().maxCoeff())};
-        require(p.allFinite() && defect < 2e-12, "Dense pseudo-time solve failed its residual check.");
-        work.min_rcond = std::min(work.min_rcond, rcond);
-        work.maximum_linear_defect = std::max(work.maximum_linear_defect, defect);
-        work.factor += std::chrono::duration<double>(factored - start).count();
-        work.solve += seconds(factored);
-        ++work.factorizations;
-        ++work.solves;
-        return p;
-    }
-
-    LinearWork work;
-
-  private:
-    static double step(const double value)
-    {
-        return 1e-5 * std::max(1., std::abs(value));
-    }
-
-    void difference(Residual &r, const ConservativeField &u, const std::span<const Index> cells, const Index part,
-                    const CoefficientSampling sampling)
-    {
-        const auto displace = [&](const double sign) {
-            for (const auto cell : cells)
-            {
-                auto values{components(u.state(cell))};
-                auto &v{values.at(part)};
-                v += sign * step(v);
-                perturbed_.set_state(cell, state(values));
-            }
-        };
-        displace(1);
-        r.evaluate(perturbed_, plus_, RateUse::Difference, sampling);
-        displace(-1);
-        r.evaluate(perturbed_, minus_, RateUse::Difference, sampling);
-        for (const auto cell : cells)
-        {
-            const auto source{u.state(cell)};
-            const auto value{components(source).at(part)};
-            const auto eps{step(value)};
-            const double dx{(value + eps) - (value - eps)};
-            if (colored_)
-                colored_->set_trial_column(cell, part, plus_.rate, minus_.rate, dx);
-            else
-                jacobian_.col(index(cell, part)) = (plus_.rate - minus_.rate) / dx;
-            perturbed_.set_state(cell, source);
-        }
-    }
-
-    std::reference_wrapper<const Fixture> fixture_;
-    ConservativeField perturbed_;
-    Evaluation plus_, minus_;
-    Eigen::MatrixXd jacobian_, system_;
-    Index maximum_uses_, uses_;
-    Linearization mode_;
-    CoefficientSamples samples_;
-    std::optional<steady_viscous::ColoredJacobian> colored_;
-};
-
-void implicit_until(Residual &r, Iterates &u, ImplicitDirection &direction, double &dt, const double tolerance,
-                    const Clock::time_point deadline = Clock::time_point::max())
-{
-    while (u.evaluation().linf > tolerance)
-    {
-        if (deadline != Clock::time_point::max() &&
-            (Clock::now() >= deadline || u.accepted >= 80 || u.rejections >= 40))
-            return;
-        require(u.accepted < 80 && u.rejections < 40, "Implicit steady prototype did not converge within its guard.");
-        direction.prepare(r, u.state_now());
-        bool advanced{};
-        for (Index trial = 0; trial < 10; ++trial)
-        {
-            if (Clock::now() >= deadline)
-                return;
-            const auto p{direction.solve(u.evaluation(), dt)};
-            if (u.attempt(r, p, 1, true))
-            {
-                direction.accepted();
-                dt = std::min(5., dt * 4);
-                advanced = true;
-                break;
-            }
-            if (!direction.refresh_stale_direction(r, u.state_now()))
-                dt /= 4;
-        }
-        require(advanced, "No admissible and decreasing implicit candidate.");
-    }
-}
-
 void rejection_control(const Fixture &f)
 {
     Residual r{f};
-    Iterates u{f};
+    Iterates u{f.gas, f.initial_state};
     u.initial(r);
     const auto accepted{u.state_now()};
     const auto recorded{u.evaluation()};
@@ -733,7 +355,7 @@ void compare(const Index repeats)
     for (Index sample = 0; sample < repeats; ++sample)
     {
         Residual explicit_residual{f}, implicit_residual{f};
-        Iterates explicit_state{f}, implicit_state{f};
+        Iterates explicit_state{f.gas, f.initial_state}, implicit_state{f.gas, f.initial_state};
         ImplicitDirection direction{f};
         const auto run_explicit = [&] {
             const auto begin{Clock::now()};
@@ -783,7 +405,7 @@ void reference()
 {
     const Fixture f;
     Residual r{f};
-    Iterates u{f};
+    Iterates u{f.gas, f.initial_state};
     u.initial(r);
     auto dt{explicit_step(f)};
     std::clog << "initial-full " << u.evaluation().linf << " initial-viscous " << u.evaluation().viscous_linf
@@ -844,7 +466,7 @@ EndPoints benchmark_run(const Fixture &f, const Index size, const Index sample, 
                         const double dt_explicit, const double shared_preparation)
 {
     const auto setup{Clock::now()};
-    Iterates iterates{f};
+    Iterates iterates{f.gas, f.initial_state};
     Residual residual{f};
     std::optional<ImplicitDirection> direction;
     const auto storage{method == Method::Sparse               ? MatrixStorage::Colored
@@ -1108,7 +730,7 @@ void reduction_control()
 {
     const Fixture f{4, Material::Constant}, g{4, Material::Reduced};
     Residual native{f}, reduced{g};
-    Iterates a{f}, b{g};
+    Iterates a{f.gas, f.initial_state}, b{g.gas, g.initial_state};
     a.initial(native);
     b.initial(reduced);
     require(same_bits(a.evaluation().rate, b.evaluation().rate), "Constant-law initial reduction differs.");
@@ -1256,7 +878,7 @@ void variable_rejection_control()
 {
     const Fixture f{4, Material::FullSlope};
     Residual r{f};
-    Iterates u{f};
+    Iterates u{f.gas, f.initial_state};
     u.initial(r);
     const auto initial{u.state_now()};
     const auto accepted{u.evaluation()};
@@ -1378,7 +1000,7 @@ void sparse_rejection_control()
 {
     const Fixture f{4, Material::FullSlope};
     Residual residual{f};
-    Iterates iterates{f};
+    Iterates iterates{f.gas, f.initial_state};
     iterates.initial(residual);
     const auto accepted{iterates.state_now()};
     const auto ledger{iterates.evaluation()};
@@ -1456,6 +1078,34 @@ void sparse_controls()
         colored_direction_control(m);
     }
     sparse_rejection_control();
+
+    const Fixture f{8, Material::Historical};
+    AxisymmetricSteadyViscousSolver shared{f.grid,       f.initial_state, f.gas,    f.boundary,
+                                           f.properties, f.walls,         f.sources};
+    Residual residual{f};
+    Iterates iterates{f.gas, f.initial_state};
+    ImplicitDirection direction{f, 3, Linearization::Complete, MatrixStorage::ColoredReuseFactors};
+    iterates.initial(residual);
+    auto dt{20 * explicit_step(f)};
+    for (const Index cap : {1U, 80U})
+    {
+        shared.advance(1e-10, cap);
+        implicit_until(residual, iterates, direction, dt, 1e-10, Clock::time_point::max(), cap);
+        const auto d{shared.diagnostics()};
+        require(distance(shared.state(), iterates.state_now()) == 0 && d.iterations == iterates.accepted &&
+                    d.rejected == iterates.rejections && d.maximum_rate == iterates.evaluation().linf &&
+                    d.integrated_rate == iterates.evaluation().integrated_rate &&
+                    d.boundary_and_source_rate == iterates.evaluation().boundary_and_source_rate,
+                "The shared stationary solver differs on the manufactured witness.");
+        for (Index cell = 0; cell < shared.state().size(); ++cell)
+        {
+            const auto v{shared.normalized_rate(cell)};
+            for (Index k = 0; k < v.size(); ++k)
+                require(v.at(k) == iterates.evaluation().rate[index(cell, k)],
+                        "The shared stationary solver changed a cell residual.");
+        }
+        std::clog << "shared-constant-witness," << cap << ',' << d.iterations << ',' << d.maximum_rate << '\n';
+    }
 }
 
 enum class SparseComparison : std::uint8_t
