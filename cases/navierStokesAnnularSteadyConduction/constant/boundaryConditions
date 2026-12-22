@@ -1,0 +1,8 @@
+FoamFile { format ascii; class dictionary; object boundaryConditions; }
+boundaries
+{
+    innerWall { type SlipWall; viscous { mechanical NoSlip; thermal Isothermal; temperature 3; } }
+    outerWall { type SlipWall; viscous { mechanical NoSlip; thermal Isothermal; temperature 3.06; } }
+    left { type SlipWall; viscous { mechanical NoSlip; thermal Adiabatic; } }
+    right { type SlipWall; viscous { mechanical NoSlip; thermal Adiabatic; } }
+}

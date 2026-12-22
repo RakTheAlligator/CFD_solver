@@ -1,6 +1,7 @@
 #include "app/CompressibleCaseApp.hpp"
 #include "app/CompressibleRunOutput.hpp"
 #include "app/NavierStokesCase.hpp"
+#include "app/NavierStokesSteadyCase.hpp"
 #include "app/SimpleRunOutput.hpp"
 #include "cfd/configuration/CompressibleCase.hpp"
 #include "cfd/io/EulerCheckpoint.hpp"
@@ -199,6 +200,10 @@ void metadata(const fs::path &run, const CaseView &c, const Outcome &result,
         out << ",\"reason\":";
         write_json_string(out, result.reason);
         const auto *local = std::get_if<EulerLocalSteadyOptions>(&c.settings.get().solver);
+        const bool sparse{std::holds_alternative<SteadyViscousCaseOptions>(c.settings.get().solver)};
+        if (sparse)
+            out << ",\"pseudoTimeMethod\":\"SteadyImplicitSparse\",\"pseudoTimeQualification\":\"Experimental\""
+                   ",\"progressAxis\":\"AcceptedStationaryIteration\"";
         if (local && local->method == EulerLocalSteadyMethod::ScalarLUSGS)
         {
             out << ",\"pseudoTimeMethod\":";
@@ -224,7 +229,7 @@ void metadata(const fs::path &run, const CaseView &c, const Outcome &result,
             }
             out << "]}";
         }
-        const auto flux{local ? local->flux : std::get<TransientCaseOptions>(c.settings.get().solver).solver.flux};
+        const auto flux{local ? local->flux : (transient ? transient->solver.flux : EulerFluxOptions{})};
         const auto resolved_choice = [&](const std::string_view key) -> const std::string & {
             const auto parameters{c.parameters};
             const auto parameter{std::ranges::find(parameters, key, &Parameter::key)};
@@ -554,7 +559,8 @@ int execute_case(const Arguments &args, const CaseView &c, const PreparedMeshRep
                     << preparation->mesh_seconds << "\narchive_configuration," << archive_seconds << '\n';
         }
         outcome = execute(run);
-        if constexpr (!std::is_same_v<Solver, AxisymmetricNavierStokesSolver>)
+        if constexpr (std::is_same_v<Solver, AxisymmetricEulerSolver> ||
+                      std::is_same_v<Solver, AxisymmetricEulerSteadySolver>)
         {
             if (timings)
             {
@@ -582,6 +588,8 @@ int execute_case(const Arguments &args, const CaseView &c, const PreparedMeshRep
         const auto &last{solver.diagnostics()};
         if constexpr (std::is_same_v<Solver, AxisymmetricEulerSteadySolver>)
             outcome = {"FAILED", last.iteration, last.rejected_attempts, {}, error.what()};
+        else if constexpr (std::is_same_v<Solver, AxisymmetricSteadyViscousSolver>)
+            outcome = {"FAILED", last.iterations, last.rejected, {}, error.what()};
         else
             outcome = {"FAILED", last.accepted_steps, last.rejected_steps, last.time, error.what()};
         metadata(run, c, outcome, steady);
@@ -661,13 +669,27 @@ int run_case(const Arguments &args, const CaseView &c, const CompressibleCase *c
     if (args.action == Action::DryRun)
         return show(args, c, nullptr);
     const auto mesh_start{c.laminar ? Clock::now() : Clock::time_point{}};
-    const auto built{build_euler_case_mesh(c.settings.get().mesh, c.settings.get().uniform_tensor)};
-    const auto boundaries{resolve_euler_boundaries(built.mesh, c.settings.get().boundaries)};
+    const auto &s{c.settings.get()};
+    const auto built{s.annulus ? build_annular_case_mesh(*s.annulus) : build_euler_case_mesh(s.mesh, s.uniform_tensor)};
+    const auto boundaries{resolve_euler_boundaries(built.mesh, s.boundaries)};
     auto report{mesh_report(built.mesh, boundaries)};
-    const EulerCheckpointModel model{built.mesh, c.settings.get().gas, boundaries};
+    const EulerCheckpointModel model{built.mesh, s.gas, boundaries};
     if (common)
         if (const auto *physics{std::get_if<LaminarNavierStokesModel>(&common->physics())})
         {
+            if (const auto *options{std::get_if<SteadyViscousCaseOptions>(&s.solver)})
+            {
+                const auto walls{common->resolve_viscous_patches(built.mesh)};
+                const ConservativeField initial{built.mesh.cell_count(),
+                                                s.gas.to_conservative(s.initialization.uniform)};
+                AxisymmetricSteadyViscousSolver solver{built.mesh,         initial, s.gas, boundaries,
+                                                       physics->transport, walls};
+                if (args.action == Action::Prepare)
+                    return show(args, c, &report);
+                return execute_case(args, c, report, solver, false, [&](const fs::path &directory) {
+                    return app::run_steady_navier_stokes_case(directory, solver, built.mesh, s.gas, *options, s.output);
+                });
+            }
             const AppPreparationTimings timing{input, std::chrono::duration<double>(Clock::now() - mesh_start).count()};
             auto prepared{app::prepare_navier_stokes_case(*common, *physics, model)};
             report.navier_stokes = prepared.prepared;
@@ -682,11 +704,13 @@ int run_case(const Arguments &args, const CaseView &c, const CompressibleCase *c
                 timings ? &timing : nullptr);
         }
     return std::visit(
-        [&](const auto &solver) {
+        [&](const auto &solver) -> int {
             if constexpr (std::is_same_v<std::remove_cvref_t<decltype(solver)>, TransientCaseOptions>)
                 return prepare_transient(args, c, report, model, solver);
-            else
+            else if constexpr (std::is_same_v<std::remove_cvref_t<decltype(solver)>, EulerLocalSteadyOptions>)
                 return prepare_steady(args, c, report, model, solver);
+            else
+                throw std::logic_error("The experimental stationary solver requires a laminar case.");
         },
         c.settings.get().solver);
 }

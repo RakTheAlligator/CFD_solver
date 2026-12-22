@@ -70,6 +70,8 @@ matches all archived non-timing columns and endpoint gaps. A test compares
 the application-facing solver with the pilot at the first accepted step
 and at convergence, including each accepted cell rate and signed balance.
 
+The [experimental application mode](CompressibleSteadyAnnulus.md)
+adds a distinct source-free closed annulus with constant transport.
 The following describes the original qualification boundary.
 
 The [case configuration](../src/configuration/EulerCase.cpp) declares the steady regime unsupported for the laminar model. The [laminar runner](../src/app/NavierStokesCase.cpp) consumes transient settings and initializes a physical-time continuation with its checkpoint history. The qualified sparse graph also requires the closed off-axis tensor wall configuration. There is no stationary laminar run contract that can currently enforce these restrictions or define its outputs independently of physical-time continuation. The qualified directions therefore remain in the verification pilot.

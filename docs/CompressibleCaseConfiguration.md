@@ -95,8 +95,8 @@ wall
 | --- | --- | --- |
 | Convective flux | Rusanov, HLLC, HLLE, SLAU2, AUSMPlusUp in their documented combinations | Rusanov |
 | Convective reconstruction | Constant, Linear, AxisParity and compatible options | Constant |
-| Time | ForwardEuler or SSP-RK2 for transient runs. Historical steady methods and convergence controls. | Global physical time with ForwardEuler or SSP-RK2, and existing convective and diffusive restrictions |
-| Geometry | Rectangle and documented Euler step cases | Axis-touching rectangle, with geometric requirements determined by the viscous operator |
+| Time | ForwardEuler or SSP-RK2 for transient runs. Historical steady methods and convergence controls. | Global physical time with ForwardEuler or SSP-RK2, or explicit opt-in to [experimental sparse laminar stationarity](CompressibleSteadyAnnulus.md) |
+| Geometry | Rectangle and documented Euler step cases | Axis-touching rectangles for physical time, or a closed axis-free tensor annulus in the experimental stationary regime |
 | Wall-normal gradient | Not applicable | OneCell and PolynomialMoments on compatible uniform tensor QUAD. ProjectedOwner on compatible TRI/QUAD rectangles. |
 | Viscous temperature evaluation | Not applicable | `PositiveTrace` (default), or experimental `ConstantTransport` with active constant molecular transport |
 | Run verification status | See the [Euler reference](EulerCaseConfiguration.md) and model catalogue | Experimental, within the NS-7A/NS-6B compatibility and qualification scope |

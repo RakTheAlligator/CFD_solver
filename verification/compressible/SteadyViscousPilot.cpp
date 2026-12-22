@@ -1,5 +1,6 @@
 #include "cfd/compressible/solvers/AxisymmetricSteadyViscousSolver.hpp"
 #include "cfd/compressible/solvers/detail/SteadyViscousIteration.hpp"
+#include "cfd/configuration/EulerCase.hpp"
 #include "support/VariableTransportCases.hpp"
 
 #include "cfd/compressible/solvers/AxisymmetricNavierStokesSolver.hpp"
@@ -1167,6 +1168,34 @@ Index sparse_size(const std::string_view arg)
             "Select a supported sparse benchmark size (4, 8, 12, 24 or 36).");
     return size;
 }
+
+void physical_annulus(const Index cap)
+{
+    const auto built{configuration::build_annular_case_mesh({1.2, .65, 1.45, 8, 8})};
+    const auto &grid{built.mesh};
+    const CaloricallyPerfectGas gas{1.5, 1};
+    const ConservativeField initial{grid.cell_count(), gas.to_conservative({1, 0, 0, 3.02})};
+    const std::array<ViscousWallPatch, 4> walls{NoSlipWall{IsothermalWall{3}}, NoSlipWall{IsothermalWall{3.06}},
+                                                NoSlipWall{AdiabaticWall{}}, NoSlipWall{AdiabaticWall{}}};
+    AxisymmetricSteadyViscousSolver solver{grid, initial, gas, wall::convective(false), {.25, 5}, walls};
+    constexpr double tolerance{1e-10};
+    solver.advance(tolerance, cap);
+    const auto d{solver.diagnostics()};
+    std::clog << std::setprecision(std::numeric_limits<double>::max_digits10)
+              << (d.maximum_rate <= tolerance ? "CONVERGED" : "ITERATION_LIMIT") << ',' << d.iterations << ','
+              << d.rejected << ',' << d.maximum_rate << '\n';
+    std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
+              << "cell,rho,rhoUx,rhoUr,rhoE,rhoRate,rhoUxRate,rhoUrRate,rhoERate\n";
+    for (Index cell = 0; cell < grid.cell_count(); ++cell)
+    {
+        std::cout << cell;
+        for (const auto value : components(solver.state().state(cell)))
+            std::cout << ',' << value;
+        for (const auto rate : solver.normalized_rate(cell))
+            std::cout << ',' << rate;
+        std::cout << '\n';
+    }
+}
 } // namespace
 
 int main(const int argc, char **argv)
@@ -1174,6 +1203,19 @@ try
 {
     std::cout << std::setprecision(16);
     const std::string_view command{argc > 1 ? argv[1] : ""};
+    if (command == "physical-annulus" && (argc == 2 || argc == 3))
+    {
+        Index cap{AxisymmetricSteadyViscousSolver::maximum_iterations};
+        if (argc == 3)
+        {
+            const std::string_view text{argv[2]};
+            const auto [end, error]{std::from_chars(text.data(), text.data() + text.size(), cap)};
+            require(error == std::errc{} && end == text.data() + text.size() && cap > 0,
+                    "Invalid physical annulus iteration cap.");
+        }
+        physical_annulus(cap);
+        return 0;
+    }
     if (command == "sparse-controls" && argc == 2)
     {
         sparse_controls();

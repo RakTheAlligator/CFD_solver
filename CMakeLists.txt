@@ -232,6 +232,7 @@ add_library(cfd_compressible_case_app STATIC
     src/app/CompressibleCaseApp.cpp
     src/app/CompressibleRunOutput.cpp
     src/app/NavierStokesCase.cpp
+    src/app/NavierStokesSteadyCase.cpp
     src/app/SimpleRunOutput.cpp
 )
 target_include_directories(cfd_compressible_case_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
@@ -381,7 +382,7 @@ if(BUILD_VERIFICATION)
     cfd_add_verification(cfd_variable_transport_study verification/compressible/VariableTransportStudy.cpp)
     target_link_libraries(cfd_variable_transport_study PRIVATE cfd_compressible)
     cfd_add_verification(cfd_steady_viscous_pilot verification/compressible/SteadyViscousPilot.cpp)
-    target_link_libraries(cfd_steady_viscous_pilot PRIVATE cfd_compressible)
+    target_link_libraries(cfd_steady_viscous_pilot PRIVATE cfd_euler_configuration)
 
     cfd_add_verification(cfd_euler_wall_integration verification/compressible/EulerWallIntegration.cpp)
     target_link_libraries(cfd_euler_wall_integration PRIVATE cfd_compressible)
@@ -671,6 +672,11 @@ if(BUILD_TESTING)
         add_test(NAME axisymmetric_steady_viscous_scaling COMMAND cfd_steady_viscous_pilot scaling-controls)
         add_test(NAME axisymmetric_steady_viscous_variable COMMAND cfd_steady_viscous_pilot variable-controls)
         add_test(NAME axisymmetric_steady_viscous_sparse COMMAND cfd_steady_viscous_pilot sparse-controls)
+        add_test(NAME compressible_case_steady_viscous COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/app/SteadyViscousCaseTests.py"
+            $<TARGET_FILE:cfd_compressible_case> $<TARGET_FILE:cfd_steady_viscous_pilot>
+            "${PROJECT_SOURCE_DIR}/cases/navierStokesAnnularSteadyConduction")
+        set_tests_properties(compressible_case_steady_viscous PROPERTIES TIMEOUT 25 LABELS "io;integration")
         set_tests_properties(axisymmetric_steady_viscous_pilot axisymmetric_steady_viscous_scaling
             PROPERTIES TIMEOUT 20 LABELS "verification")
         set_tests_properties(axisymmetric_steady_viscous_variable PROPERTIES TIMEOUT 25 LABELS "verification")
