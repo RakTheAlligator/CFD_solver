@@ -11,6 +11,7 @@
 #include <bit>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <concepts>
 #include <cstdint>
 #include <functional>
@@ -1169,15 +1170,121 @@ Index sparse_size(const std::string_view arg)
     return size;
 }
 
+constexpr double conduction_pressure{3.02}, conduction_inner_temperature{3}, conduction_outer_temperature{3.06};
+constexpr double conduction_viscosity{.25}, conduction_conductivity{5};
+
+std::array<ViscousWallPatch, 4> conduction_walls(const double inner_temperature, const double outer_temperature)
+{
+    return {NoSlipWall{IsothermalWall{inner_temperature}}, NoSlipWall{IsothermalWall{outer_temperature}},
+            NoSlipWall{AdiabaticWall{}}, NoSlipWall{AdiabaticWall{}}};
+}
+
+long double mean_inverse_temperature(const double low, const double high, const Index intervals)
+{
+    const long double jump{static_cast<long double>(conduction_outer_temperature) - conduction_inner_temperature};
+    const auto log_span{std::log(static_cast<long double>(outer) / inner)};
+    const auto integrand{[&](const long double r) {
+        return r / (conduction_inner_temperature + jump * std::log(r / inner) / log_span);
+    }};
+    long double sum{integrand(low) + integrand(high)};
+    for (Index i = 1; i < intervals; ++i)
+        sum += (i % 2 == 0 ? 2 : 4) * integrand(std::lerp(static_cast<long double>(low), static_cast<long double>(high),
+                                                          static_cast<long double>(i) / intervals));
+    // Divide the Simpson integral of r/T by the meridional integral of r.
+    return 2 * sum / (3 * intervals * (static_cast<long double>(low) + high));
+}
+
+enum class ConductionProfile : std::uint8_t
+{
+    Uniform,
+    Logarithmic
+};
+
+void conduction_equilibrium(const Index side, const ConductionProfile profile)
+{
+    const auto built{configuration::build_annular_case_mesh({axial_length, inner, outer, side, side})};
+    const auto &grid{built.mesh};
+    const AxisymmetricGeometry geometry{grid};
+    const auto volumes{geometry.cell_volumes()};
+    const auto uniform{profile == ConductionProfile::Uniform};
+    const CaloricallyPerfectGas gas{1.5, 1};
+    const auto walls{uniform ? conduction_walls(conduction_pressure, conduction_pressure)
+                             : conduction_walls(conduction_inner_temperature, conduction_outer_temperature)};
+    std::vector<long double> inverse_temperature(side, 1.L / conduction_pressure);
+    if (!uniform)
+    {
+        // The annular mesh builder enumerates axial cells within each radial layer.
+        const auto radius{[side](const Index layer) {
+            return std::lerp(inner, outer, static_cast<double>(layer) / static_cast<double>(side));
+        }};
+        for (Index layer = 0; layer < side; ++layer)
+        {
+            const auto low{radius(layer)}, high{radius(layer + 1)};
+            const auto refined{mean_inverse_temperature(low, high, 128)};
+            require(std::abs(refined - mean_inverse_temperature(low, high, 64)) < 1e-13L,
+                    "The analytical volume projection has not converged.");
+            inverse_temperature.at(layer) = refined;
+        }
+    }
+
+    long double mass_at_unit_pressure{}, volume{};
+    for (Index cell = 0; cell < grid.cell_count(); ++cell)
+    {
+        volume += volumes[cell];
+        mass_at_unit_pressure += volumes[cell] * inverse_temperature.at(cell / side);
+    }
+    // R = 1, and the delivered initial field has unit density.
+    const auto pressure{uniform ? conduction_pressure : static_cast<double>(volume / mass_at_unit_pressure)};
+    const auto energy{pressure / (gas.gamma() - 1)};
+    ConservativeField field{grid.cell_count(), gas.to_conservative({1, 0, 0, pressure})};
+    if (!uniform)
+        for (Index cell = 0; cell < grid.cell_count(); ++cell)
+            field.set_state(cell, {static_cast<double>(pressure * inverse_temperature.at(cell / side)), 0, 0, energy});
+
+    const auto convective{wall::convective(false)};
+    steady::ConstantResidual residual{
+        geometry, gas, convective, {conduction_viscosity, conduction_conductivity}, walls};
+    steady::Evaluation full{grid.cell_count()};
+    residual.evaluate(field, full, steady::RateUse::Initial);
+    detail::AxisymmetricEulerSpatialOperator euler{grid, gas, convective};
+    euler.assemble(field);
+
+    std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
+              << "cell,volume,referenceT,rho,rhoRate,rhoUxRate,rhoUrRate,rhoERate,"
+                 "eulerRhoRate,eulerRhoUxRate,eulerRhoUrRate,eulerRhoERate\n";
+    for (Index cell = 0; cell < grid.cell_count(); ++cell)
+    {
+        std::cout << cell << ',' << volumes[cell] << ',' << static_cast<double>(1 / inverse_temperature.at(cell / side))
+                  << ',' << field.density()[cell];
+        for (Index component = 0; component < 4; ++component)
+            std::cout << ',' << full.rate(steady::index(cell, component));
+        for (const auto rate : components(euler.residual().state(cell)))
+            std::cout << ',' << rate / volumes[cell];
+        std::cout << '\n';
+    }
+
+    std::array<double, 4> wall_heat{};
+    const auto face_fluxes{residual.face_fluxes()};
+    for (Index face = 0; face < grid.face_count(); ++face)
+        if (grid.face_adjacencies()[face].is_boundary())
+            wall_heat.at(grid.face_boundary_ids()[face]) += face_fluxes[face].heat_out;
+    std::clog << std::setprecision(std::numeric_limits<double>::max_digits10)
+              << "pressure,innerWall,outerWall,left,right,closure\n"
+              << pressure;
+    for (const auto heat : wall_heat)
+        std::clog << ',' << heat;
+    std::clog << ',' << full.closure << '\n';
+}
+
 void physical_annulus(const Index cap)
 {
-    const auto built{configuration::build_annular_case_mesh({1.2, .65, 1.45, 8, 8})};
+    const auto built{configuration::build_annular_case_mesh({axial_length, inner, outer, 8, 8})};
     const auto &grid{built.mesh};
     const CaloricallyPerfectGas gas{1.5, 1};
-    const ConservativeField initial{grid.cell_count(), gas.to_conservative({1, 0, 0, 3.02})};
-    const std::array<ViscousWallPatch, 4> walls{NoSlipWall{IsothermalWall{3}}, NoSlipWall{IsothermalWall{3.06}},
-                                                NoSlipWall{AdiabaticWall{}}, NoSlipWall{AdiabaticWall{}}};
-    AxisymmetricSteadyViscousSolver solver{grid, initial, gas, wall::convective(false), {.25, 5}, walls};
+    const ConservativeField initial{grid.cell_count(), gas.to_conservative({1, 0, 0, conduction_pressure})};
+    const auto walls{conduction_walls(conduction_inner_temperature, conduction_outer_temperature)};
+    AxisymmetricSteadyViscousSolver solver{
+        grid, initial, gas, wall::convective(false), {conduction_viscosity, conduction_conductivity}, walls};
     constexpr double tolerance{1e-10};
     solver.advance(tolerance, cap);
     const auto d{solver.diagnostics()};
@@ -1203,6 +1310,19 @@ try
 {
     std::cout << std::setprecision(16);
     const std::string_view command{argc > 1 ? argv[1] : ""};
+    if (command == "conduction-equilibrium" && argc == 4)
+    {
+        const std::string_view size{argv[2]};
+        Index side{};
+        const auto [end, error]{std::from_chars(size.data(), size.data() + size.size(), side)};
+        require(error == std::errc{} && end == size.data() + size.size() && side >= 3 && side <= 36,
+                "Select an annular conduction side between 3 and 36 cells.");
+        const std::string_view profile{argv[3]};
+        require(profile == "uniform" || profile == "logarithmic", "Select uniform or logarithmic equilibrium.");
+        conduction_equilibrium(side,
+                               profile == "uniform" ? ConductionProfile::Uniform : ConductionProfile::Logarithmic);
+        return 0;
+    }
     if (command == "physical-annulus" && (argc == 2 || argc == 3))
     {
         Index cap{AxisymmetricSteadyViscousSolver::maximum_iterations};

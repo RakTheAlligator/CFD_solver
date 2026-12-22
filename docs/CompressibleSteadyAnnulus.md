@@ -93,3 +93,84 @@ The [manufactured sparse NS-10 reference](CompressibleSteadyViscousSparse.md)
 retains its own forcing and qualifies the extracted arithmetic. The
 [local archive](../output/verification/ns10-steady-case.2U2F3oHb/README.md)
 contains the predeclared gates, comparisons, exact commands and validation.
+
+## Physical accuracy under refinement
+
+The original 8×8 output field, final residual, wall heat rates, balance
+and metadata were reproduced byte for byte. The refinement doubles both
+cell counts on the unchanged geometry with unchanged physics. All
+three runs meet the maximum volume-rate tolerance of `1e-10`. The RMS
+uses revolved cell volumes and temperatures decoded from the projected
+conservative means. Wall errors measure the magnitude error against the
+signed reference on each wall. The net outward heat rate is computed
+separately. Adiabatic end fluxes are zero.
+
+| QUAD grid | RMS T (K) | Inner heat (W) | Outer heat (W) | Inner error | Outer error | Net heat (W) | Max Mach |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 8×8 | 9.828e-5 | +2.96693031 | −2.96693031 | 5.241% | 5.241% | −2.406e-12 | 1.264e-3 |
+| 16×16 | 3.459e-5 | +2.89932025 | −2.89932025 | 2.843% | 2.843% | −3.668e-13 | 7.461e-4 |
+| 32×32 | 1.249e-5 | +2.86110510 | −2.86110510 | 1.488% | 1.488% | +4.938e-13 | 4.025e-4 |
+
+Observed orders over the two refinements are 1.51 and 1.47 for the
+temperature RMS, 0.88 and 0.93 for either wall heat error, and 0.76 and
+0.89 for maximum Mach. These are measurements on this family.
+
+On 32×32 the maximum volume rate falls from `5.44e-11` to `1.32e-11`
+when the tolerance is tightened to `2e-11`. Each accuracy indicator
+changes by less than `1e-8` relative. The attempt at `1e-12` reports
+`FAILED` after 21 acceptances and 26 rejected trials because no
+admissible decreasing candidate was found. Its last accepted result
+gives the same physical conclusion. These results establish insensitivity
+to the stopping threshold over the achieved range, with a practical
+limit on additional residual reduction in this fine-grid run.
+
+### Residual on the analytical state
+
+The projection keeps both momenta zero and energy density constant at
+`p/(gamma-1)`. The density is `p/R <1/T>_V`, with pressure chosen to
+match the total mass of the uniform initial field. The independent
+radial integral of `r/T` is evaluated with composite Simpson quadrature
+at 64 and 128 intervals per radial layer. Their inverse-temperature
+means agree within `1e-13 K^-1`. The pilot assembles the shared total
+residual and separately samples the Euler contribution on these means.
+An isothermal uniform state with matching wall temperatures isolates
+the radial pressure and geometric-source balance. It gives zero mass,
+energy and wall heat rates, with maximum radial-momentum volume rates
+of `7.39e-15`, `1.72e-14` and `3.66e-14` on the three grids.
+
+The maximum mass rate on the logarithmic state is `0.0381`, `0.0396`
+and `0.0404 kg/(m³ s)`. An independent face-by-face calculation recovers
+this residual from the Rusanov mass diffusion `-a (rho_R-rho_L)/2`.
+The wall mass flux is zero. In the first radial layer, the internal face
+flux is proportional to the layer width and division by the cell volume
+can leave a finite maximum rate as the width shrinks. Moving off the
+projected rest state supplies a radial velocity that balances the
+internal mass diffusion in the discrete solution. The Mach of that
+solution decreases on these grids.
+
+On the projected rest field the directly sampled wall heat errors are
+at most 0.235%, 0.077% and 0.032% on the three grids, much smaller than
+the errors on the converged coupled solution. The energy-rate maximum
+on the rest field also decreases, from `2.08e-2` to `9.81e-3 W/m³`,
+with zero Euler energy contribution. The heat-rate discrepancy on the
+converged solution therefore involves the shift of the coupled field.
+The comparison isolates the mass diffusion and quantifies the wall
+closure error on the analytical state. It does not apportion all parts
+of the energy discrepancy on the coupled state. There is no observed
+plateau in the solution indicators and no operator change was made.
+
+### Shear qualification boundary
+
+The qualified configuration remains this closed conduction regime.
+The current `NoSlipWall` supplies zero wall velocity. Axial annular
+Couette flow requires a moving wall and axial periodicity or a compatible
+fully developed end condition. Pressure-driven annular Poiseuille flow
+requires open axial boundaries. The application rejects both a nonzero
+wall velocity entry and a pressure outlet before creating a result.
+The sparse graph and its global mass constraint assume closed walls.
+Qualifying either candidate requires new boundary work. This study
+leaves the user configuration and checkpoint contracts unchanged.
+
+The [refinement archive](../output/verification/ns10-annulus-physics.loWzT9ex/README.md)
+records the two stopping controls, per-cell residuals, raw runs, shear
+refusals and commands for reproducing the physical comparisons.
