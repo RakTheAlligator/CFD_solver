@@ -15,8 +15,10 @@ struct SteadyViscousDiagnostics
     std::array<long double, 4> integrated_rate{}, boundary_and_source_rate{};
 };
 
-/// Experimental stationary solver for closed off-axis tensor QUAD annuli.
-/// Uses Constant Rusanov, affine viscous gradients and tensor-moment walls.
+/// Experimental stationary solver for off-axis tensor QUAD annuli.
+/// Uses Constant Rusanov, affine viscous gradients and tensor-moment walls on closed meshes.
+/// An axial total inlet paired with a pressure outlet uses projected-owner
+/// derivatives and all continuity rows. Relative mass change is then diagnostic.
 /// Borrows the fixed mesh and owns the accepted state and prescribed cell-integrated forcing.
 class AxisymmetricSteadyViscousSolver
 {

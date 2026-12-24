@@ -1,6 +1,7 @@
 #include "cfd/compressible/solvers/AxisymmetricSteadyViscousSolver.hpp"
 #include "cfd/compressible/solvers/detail/SteadyViscousIteration.hpp"
 #include "cfd/configuration/EulerCase.hpp"
+#include "support/SteadyAnnulusShear.hpp"
 #include "support/VariableTransportCases.hpp"
 
 #include "cfd/compressible/solvers/AxisymmetricNavierStokesSolver.hpp"
@@ -1310,6 +1311,16 @@ try
 {
     std::cout << std::setprecision(16);
     const std::string_view command{argc > 1 ? argv[1] : ""};
+    if (command == "shear-controls" && argc == 2)
+    {
+        annulus::control();
+        return 0;
+    }
+    if (command == "pressure-annulus" && argc == 4)
+    {
+        annulus::flow(argv[2], argv[3]);
+        return 0;
+    }
     if (command == "conduction-equilibrium" && argc == 4)
     {
         const std::string_view size{argv[2]};

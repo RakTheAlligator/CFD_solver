@@ -671,6 +671,8 @@ if(BUILD_TESTING)
         add_test(NAME axisymmetric_steady_viscous_pilot COMMAND cfd_steady_viscous_pilot controls)
         add_test(NAME axisymmetric_steady_viscous_scaling COMMAND cfd_steady_viscous_pilot scaling-controls)
         add_test(NAME axisymmetric_steady_viscous_variable COMMAND cfd_steady_viscous_pilot variable-controls)
+        add_test(NAME axisymmetric_steady_viscous_ports COMMAND cfd_steady_viscous_pilot shear-controls)
+        set_tests_properties(axisymmetric_steady_viscous_ports PROPERTIES TIMEOUT 25 LABELS "verification")
         add_test(NAME axisymmetric_steady_viscous_sparse COMMAND cfd_steady_viscous_pilot sparse-controls)
         add_test(NAME compressible_case_steady_viscous COMMAND "${Python3_EXECUTABLE}" -B
             "${PROJECT_SOURCE_DIR}/tests/app/SteadyViscousCaseTests.py"

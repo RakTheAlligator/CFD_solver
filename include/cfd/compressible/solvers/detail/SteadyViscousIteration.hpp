@@ -100,9 +100,9 @@ struct ViscousEvaluation
 };
 
 inline ViscousEvaluation fitted_viscosity(AxisymmetricViscousOperator &op, const ConservativeField &u,
-                                          const CaloricallyPerfectGas &gas)
+                                          const CaloricallyPerfectGas &gas, ViscousBoundarySamples boundary = {})
 {
-    op.assemble_conservative(u, gas, {});
+    op.assemble_conservative(u, gas, boundary);
     return {std::cref(op.residual()), op.hoop_sources(), op.boundary_flux()};
 }
 
@@ -122,6 +122,11 @@ class ResidualAssembly
     std::array<RateWork, static_cast<std::size_t>(RateUse::Count)> work{};
 
   protected:
+    AxisymmetricEulerSpatialOperator &convection()
+    {
+        return euler_;
+    }
+
     [[nodiscard]] std::span<const double> waves() const
     {
         return euler_.wave_sums();
@@ -181,14 +186,25 @@ class ConstantResidual : public ResidualAssembly
                      const EulerBoundaryConditions &convective, ConstantMolecularTransport properties,
                      std::span<const ViscousWallPatch> walls, std::span<const EulerIntegralQuantities> sources = {})
         : ResidualAssembly(geometry, gas, convective, sources), gas_(gas),
-          viscous_(geometry, properties, {walls, wall_rule})
+          viscous_(geometry, properties, {walls, wall_gradient(walls)})
     {
         viscous_.require_compatible_walls(convective);
+        if (viscous_.has_open_boundaries())
+            convection().prepare_open_traces();
     }
 
     void evaluate(const ConservativeField &u, Evaluation &out, const RateUse use)
     {
-        assemble(u, out, use, [&] { return fitted_viscosity(viscous_, u, gas_); });
+        assemble(u, out, use, [&] {
+            const auto open{convection().assembly().open_traces()};
+            // PressureOutlet extrapolates supersonic states. Such a port
+            // would no longer impose the pressure used by this solve.
+            for (const auto &points : open)
+                for (const auto &point : points)
+                    if (point.available && !(std::abs(point.normal_mach) < 1))
+                        throw EulerBoundaryCompatibilityError("Stationary ports must remain subsonic.");
+            return fitted_viscosity(viscous_, u, gas_, {{}, {}, open});
+        });
     }
 
     auto linearization(const ConservativeField &, Evaluation &, const bool frozen)
@@ -214,7 +230,8 @@ inline double constant_base_step(BorrowedMesh mesh, const ConservativeField &ini
 {
     AxisymmetricEulerOptions options;
     options.cfl = .3;
-    AxisymmetricNavierStokesSolver solver{mesh, initial, gas, convective, transport, {walls, wall_rule}, options};
+    AxisymmetricNavierStokesSolver solver{mesh,   initial, gas, convective, transport, {walls, wall_gradient(walls)},
+                                          options};
     return .8 * solver.evaluate_step_limit().combined;
 }
 
@@ -284,6 +301,12 @@ class Iterates
             ++rejections;
             return false;
         }
+        catch (const EulerBoundaryCompatibilityError &error)
+        {
+            last_rejection = error.what();
+            ++rejections;
+            return false;
+        }
         catch (const ViscousTemperatureError &error)
         {
             last_rejection = error.what();
@@ -335,7 +358,8 @@ class ImplicitDirection
         : geometry_(geometry), perturbed_(geometry.mesh().cell_count()), plus_(perturbed_.size()),
           minus_(perturbed_.size()), jacobian_(storage == MatrixStorage::Dense ? index(perturbed_.size(), 0) : 0,
                                                storage == MatrixStorage::Dense ? index(perturbed_.size(), 0) : 0),
-          system_(jacobian_.rows(), jacobian_.cols()), maximum_uses_(maximum_uses), uses_(maximum_uses), mode_(mode)
+          system_(jacobian_.rows(), jacobian_.cols()), maximum_uses_(maximum_uses), uses_(maximum_uses), mode_(mode),
+          closed_(!has_ports(walls))
     {
         if (storage != MatrixStorage::Dense)
         {
@@ -426,15 +450,18 @@ class ImplicitDirection
         const auto total{std::accumulate(volumes.begin(), volumes.end(), 0.)};
         system_ = -jacobian_;
         system_.diagonal().array() += 1. / dt;
-        system_.row(0).setZero();
-        for (Index cell = 0; cell < volumes.size(); ++cell)
-            system_(0, index(cell, 0)) = volumes[cell] / total;
         Vec rhs{e.rate};
-        rhs[0] = 0;
+        if (closed_)
+        {
+            system_.row(0).setZero();
+            for (Index cell = 0; cell < volumes.size(); ++cell)
+                system_(0, index(cell, 0)) = volumes[cell] / total;
+            rhs[0] = 0;
+        }
         const Eigen::PartialPivLU<Eigen::MatrixXd> lu{system_};
         const auto factored{Clock::now()};
         const auto rcond{lu.rcond()};
-        require(rcond > 1e-12 && std::isfinite(rcond), "Singular pseudo-time mass-constrained matrix.");
+        require(rcond > 1e-12 && std::isfinite(rcond), "Singular implicit pseudo-time matrix.");
         const Vec p{lu.solve(rhs)};
         const auto defect{(system_ * p - rhs).cwiseAbs().maxCoeff() / std::max(1., rhs.cwiseAbs().maxCoeff())};
         require(p.allFinite() && defect < 2e-12, "Dense pseudo-time solve failed its residual check.");
@@ -492,6 +519,7 @@ class ImplicitDirection
     Eigen::MatrixXd jacobian_, system_;
     Index maximum_uses_, uses_;
     Linearization mode_;
+    bool closed_;
     std::optional<steady_viscous::ColoredJacobian> colored_;
 };
 

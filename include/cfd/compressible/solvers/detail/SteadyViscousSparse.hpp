@@ -23,6 +23,17 @@ namespace cfd::detail::steady_viscous
 
 inline constexpr auto wall_rule{WallNormalGradient::PolynomialMoments};
 
+inline bool has_ports(std::span<const ViscousWallPatch> patches)
+{
+    return std::ranges::any_of(patches,
+                               [](const auto &patch) { return std::holds_alternative<ViscousOpenBoundary>(patch); });
+}
+
+inline WallNormalGradient wall_gradient(std::span<const ViscousWallPatch> patches)
+{
+    return has_ports(patches) ? WallNormalGradient::ProjectedOwner : wall_rule;
+}
+
 inline void require(const bool ok, const std::string_view message)
 {
     if (!ok)
@@ -44,16 +55,16 @@ inline void unique_cells(std::vector<Index> &cells)
     cells.erase(std::ranges::unique(cells).begin(), cells.end());
 }
 
-/// Dependencies of the pilot's constant-state Euler and closed fitted viscous
+/// Dependencies of the pilot's constant-state Euler and affine fitted viscous
 /// residual. Conservative means feed four coupled output rows per cell.
 inline std::vector<std::vector<Index>> coupled_rows(const AxisymmetricGeometry &geometry,
                                                     const std::span<const ViscousWallPatch> patches)
 {
     const auto &mesh{geometry.mesh()};
     const detail::AxisymmetricEulerQuadrature quadrature{geometry, detail::EulerFaceRule::GaussTwoPoint};
-    const AxisymmetricViscousWalls walls{geometry, quadrature, {patches, wall_rule}};
-    require(!walls.has_open() && std::ranges::all_of(mesh.nodes(), [](Point2 p) { return p.y > 0; }),
-            "The sparse steady pilot requires a closed off-axis annulus.");
+    const AxisymmetricViscousWalls walls{geometry, quadrature, {patches, wall_gradient(patches)}};
+    require(std::ranges::all_of(mesh.nodes(), [](Point2 p) { return p.y > 0; }),
+            "The steady sparse solver requires an off-axis annulus.");
     const AxisymmetricPhysicalGradients fits{geometry, PhysicalGradientBasis::Affine};
     std::vector<std::vector<Index>> adjacent(mesh.cell_count());
     for (const auto &face : mesh.face_adjacencies())
@@ -89,7 +100,12 @@ inline std::vector<std::vector<Index>> coupled_rows(const AxisymmetricGeometry &
     {
         const auto a{mesh.face_adjacencies()[face]};
         if (a.is_boundary())
-            append(a.owner, walls.moment_cells(face));
+        {
+            // Constant convective traces depend on the owner. Projected
+            // viscous boundary samples also read its existing affine fit.
+            if (walls.is_wall(face))
+                append(a.owner, walls.moment_cells(face));
+        }
         else
         {
             append(a.owner, gradient_inputs.at(a.neighbor));
@@ -120,7 +136,7 @@ class ColoredJacobian
   public:
     ColoredJacobian(const AxisymmetricGeometry &geometry, const std::span<const ViscousWallPatch> patches,
                     const FactorizationReuse reuse)
-        : volume_weights_(geometry.cell_volumes().size()), reuse_(reuse)
+        : reuse_(reuse)
     {
         const auto rows{coupled_rows(geometry, patches)};
         std::vector<std::vector<Index>> by_column(rows.size());
@@ -144,12 +160,18 @@ class ColoredJacobian
         jacobian_ = detail::make_eigen_compressed_columns(offsets, indices);
         auxiliary_ = detail::make_eigen_compressed_columns(offsets, indices);
         pending_.resize(indices.size());
-        const auto volumes{geometry.cell_volumes()};
-        const auto total{std::accumulate(volumes.begin(), volumes.end(), 0.)};
-        require(total > 0 && std::isfinite(total), "The sparse mass constraint needs a positive finite volume.");
-        std::ranges::transform(volumes, volume_weights_.begin(), [total](double v) { return v / total; });
-        mass_row_rhs_ = Vec::Zero(jacobian_.rows());
-        mass_row_rhs_[0] = 1;
+        // A specified outlet pressure fixes the pressure level. Keep all
+        // continuity rows and allow mass to enter or leave through the ports.
+        if (!has_ports(patches))
+        {
+            volume_weights_.resize(geometry.cell_volumes().size());
+            const auto volumes{geometry.cell_volumes()};
+            const auto total{std::accumulate(volumes.begin(), volumes.end(), 0.)};
+            require(total > 0 && std::isfinite(total), "The sparse mass constraint needs a positive finite volume.");
+            std::ranges::transform(volumes, volume_weights_.begin(), [total](double v) { return v / total; });
+            mass_row_rhs_ = Vec::Zero(jacobian_.rows());
+            mass_row_rhs_[0] = 1;
+        }
         require(auxiliary_.isCompressed() && auxiliary_.cols() > 0,
                 "The colored direction requires a nonempty compressed pattern.");
         solver_.analyzePattern(auxiliary_);
@@ -220,24 +242,17 @@ class ColoredJacobian
             factorize(dt);
         const auto factored{Clock::now()};
         Vec rhs{rate};
-        rhs[0] = 0;
+        if (!volume_weights_.empty())
+            rhs[0] = 0;
         Vec update{solver_.solve(rhs)};
-        const Vec response{solver_.solve(mass_row_rhs_)};
-        require(solver_.info() == Eigen::Success && update.allFinite() && response.allFinite(),
-                "Sparse pseudo-time solve failed.");
-        const auto gauge = [&](const Vec &v) {
-            long double sum{};
-            for (Index cell = 0; cell < volume_weights_.size(); ++cell)
-                sum += static_cast<long double>(volume_weights_.at(cell)) * v[component_index(cell, 0)];
-            return sum;
-        };
-        const auto denominator{gauge(response)};
-        require(std::abs(denominator) > 1e-14L && std::isfinite(denominator), "Sparse mass gauge is singular.");
-        update -= static_cast<double>(gauge(update) / denominator) * response;
+        require(solver_.info() == Eigen::Success && update.allFinite(), "Sparse pseudo-time solve failed.");
+        if (!volume_weights_.empty())
+            enforce_mass(update);
         Vec residual{auxiliary_ * update - rhs};
-        residual[0] = static_cast<double>(gauge(update));
+        if (!volume_weights_.empty())
+            residual[0] = static_cast<double>(gauge(update));
         const auto defect{residual.cwiseAbs().maxCoeff() / std::max(1., rhs.cwiseAbs().maxCoeff())};
-        require(update.allFinite() && defect < 2e-12, "Sparse constrained update failed its linear defect check.");
+        require(update.allFinite() && defect < 2e-12, "Sparse implicit update failed its linear defect check.");
         return {std::move(update),
                 factorized ? std::chrono::duration<double>(factored - started).count() : 0,
                 std::chrono::duration<double>(Clock::now() - factored).count(),
@@ -247,6 +262,23 @@ class ColoredJacobian
     }
 
   private:
+    [[nodiscard]] long double gauge(const Vec &v) const
+    {
+        long double sum{};
+        for (Index cell = 0; cell < volume_weights_.size(); ++cell)
+            sum += static_cast<long double>(volume_weights_.at(cell)) * v[component_index(cell, 0)];
+        return sum;
+    }
+
+    void enforce_mass(Vec &update)
+    {
+        const Vec response{solver_.solve(mass_row_rhs_)};
+        require(solver_.info() == Eigen::Success && response.allFinite(), "Sparse mass response failed.");
+        const auto denominator{gauge(response)};
+        require(std::abs(denominator) > 1e-14L && std::isfinite(denominator), "Sparse mass gauge is singular.");
+        update -= static_cast<double>(gauge(update) / denominator) * response;
+    }
+
     void factorize(const double dt)
     {
         factor_step_ = 0;
@@ -255,7 +287,8 @@ class ColoredJacobian
             {
                 const auto row{jacobian_.innerIndexPtr()[slot]};
                 const auto shift{row == col ? 1 / dt : 0};
-                auxiliary_.valuePtr()[slot] = row == 0 ? (col == 0 ? 1. : 0.) : shift - jacobian_.valuePtr()[slot];
+                auxiliary_.valuePtr()[slot] =
+                    row == 0 && !volume_weights_.empty() ? (col == 0 ? 1. : 0.) : shift - jacobian_.valuePtr()[slot];
             }
         solver_.factorize(auxiliary_);
         require(solver_.info() == Eigen::Success, "Sparse pseudo-time factorization failed.");

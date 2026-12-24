@@ -30,9 +30,20 @@ struct AxisymmetricSteadyViscousSolver::Workspace
         steady::require(initial.size() == mesh.get().cell_count(), "Invalid stationary initial field cardinality.");
         steady::require(transport.dynamic_viscosity() > 0 && transport.thermal_conductivity() > 0,
                         "The stationary laminar mode requires positive constant transport.");
+        using BC = EulerBoundaryConditionType;
+        Index inlets{}, outlets{};
         for (Index patch = 0; patch < convective.size(); ++patch)
-            steady::require(convective[patch] == EulerBoundaryConditionType::SlipWall,
-                            "The stationary laminar mode requires closed slip-wall convection.");
+        {
+            const auto &condition{convective.condition(patch)};
+            if (condition.type() == BC::TotalConditionsInlet && condition.direction().x == 1 &&
+                condition.direction().y == 0)
+                ++inlets;
+            else if (condition.type() == BC::PressureOutlet)
+                ++outlets;
+            else
+                steady::require(condition.type() == BC::SlipWall, "Unsupported stationary convective boundary.");
+        }
+        steady::require(inlets == outlets && inlets <= 1, "Stationary flow needs one inlet and one pressure outlet.");
         iterates.initial(residual);
         initial_mass = integrated_mass(geometry, initial);
         dt = 20 * steady::constant_base_step(mesh, initial, gas, convective, transport, walls);
