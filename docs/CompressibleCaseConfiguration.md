@@ -140,7 +140,7 @@ are outside this qualification.
 "$exe" --case cases/navierStokesTubeConduction --output output/my-laminar-conduction
 ```
 
-The two laminar examples run on small tensor QUAD meshes. The first is a
+The two transient laminar examples run on small tensor QUAD meshes. The first is a
 closed tube with an axis, no-slip adiabatic walls, both transport
 coefficients, SSP-RK2, and a final checkpoint. The second uses
 ForwardEuler and conduction only. The gas starts at 300 K at rest and
@@ -148,9 +148,11 @@ the isothermal patches impose 300 K. This has the exact uniform
 zero-heat-flux solution and exercises the thermal boundary path and energy
 budget. The test workflow also imposes a common hotter wall temperature
 and checks the sign of the transient heat transfer. This is a tube
-equilibrium and boundary check. The user geometry reader has no annulus
-option. The independent annular conduction reference stays in scientific
-verification. A separate open-duct workflow uses known total conditions
+equilibrium and boundary check. The stationary QUAD annulus is selected separately
+with `SteadyImplicitSparse`. The two experimental cases use
+`PolynomialMoments` on closed conduction and `ProjectedOwner` on the
+pressure-driven annulus. The pressure case requires the exact named
+port pair and the documented low-Mach data. A separate open-duct workflow uses known total conditions
 at the inlet, static pressure at the outlet, and ProjectedOwner.
 
 The paths printed as `Run directory` contain the resolved parameters,

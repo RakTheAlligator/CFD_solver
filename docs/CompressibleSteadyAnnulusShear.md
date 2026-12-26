@@ -6,6 +6,62 @@ through-flow and signed wall shear with significant grid dependence.
 The [conduction mode](CompressibleSteadyAnnulus.md) retains its own
 boundary and mass constraints.
 
+## Application selection
+
+Use the [bundled dictionary](../cases/navierStokesAnnularSteadyShear)
+on an opt-in experimental path. The default mesh is 40×8. For the most
+accurate tested settings copy the case to a fresh directory, set
+`mesh/axialCells 80` and `mesh/radialCells 16`, and select
+`stationary/residualTolerance 1e-10`. The normal comparison uses
+`1e-9` and 80 accepted updates at most.
+
+```sh
+build=build-release
+exe="$build/cfd_compressible_case"
+case=cases/navierStokesAnnularSteadyShear
+"$exe" --case "$case" --prepare --json
+"$exe" --case "$case" --output "$(mktemp -d output/shear.XXXXXXXX)"
+```
+
+This is a demonstration of pressure-driven flow. The application bounds
+this mode to the physical data, uniform subsonic seed and geometry described
+below and to 40×8, 60×12 or 80×16 cells. The conductivity and viscosity
+are constant. The same laminar `SteadyImplicitSparse` selection uses
+`ProjectedOwner` for all viscous patches of this case, as required by
+the existing open-boundary operator. In `constant/boundaryConditions`:
+
+- `left` uses `TotalConditionsInlet` along +x and viscous `Inlet`.
+- `right` uses `PressureOutlet` and viscous `Outlet`.
+- `innerWall` and `outerWall` use `SlipWall` for Euler pressure fluxes
+  and stationary isothermal `NoSlip` for the viscous part.
+- Each port must remain subsonic with compatible flow direction.
+  Supersonic extrapolation, backflow, incompatible viscous pairings,
+  imported starts, restarts and checkpoint writing are outside this mode.
+  The two pressure levels set the driving force. No user source is added.
+
+The final outputs refer to accepted stationary iterations. There is no
+physical-time axis. `convergence/residuals.csv` reports absolute relative
+mass change from the starting guess. A change in the mass stored in the
+domain is expected. The conservation check uses signed port rates and
+the volume integral of the residual. `convergence/boundary-fluxes.csv`
+stores one integrated row per outward boundary face. The four transport
+columns are the actual Euler mass, axial and radial momentum and energy
+integrals. The remaining dimensional columns are the two viscous force
+components on the fluid (N), viscous work and outward heat (W).
+`wall-heat.csv` also includes the two port groups. The wall traction
+on each face is obtained by dividing the force by its area of revolution.
+The closed example retains its original heat file and mass-drift gate.
+
+The complete CLI replay compares the state, every normalized rate, stop
+status, iteration count and each component of the signed face ledger.
+Use the archive generated below to compare the three authorized grids
+and the tighter stopping run, keeping the replay outside the case inputs.
+
+```bash
+python3 -B tests/app/SteadyAnnulusShearCaseTests.py "$exe" \
+  "$build/cfd_steady_viscous_pilot" "$case" "$study/app-replay" "$study"
+```
+
 ## Independent limit and protocol
 
 Consider a stationary, concentric, source-free annulus with length
@@ -49,6 +105,21 @@ The Reynolds number based on the 1.6 m hydraulic diameter is about 0.0032.
 These controls bound the observed differences from the limiting model.
 They do not supply a rigorous finite-length compressible error bound.
 
+## Interpretation of the comparison
+
+At the tight stopping threshold the ledger gives opposing signed loads
+of −0.003567 Pa and −0.002716 Pa in the central zone. The inlet and
+outlet transport about 0.004770 kg/s. A separate volume-flow estimate
+from conservative cell means is 0.004340 m³/s, 8.46% below the reference.
+The fully developed limit neglects both density change and the conversion
+between stagnation and static pressure. The measured decrease of core
+pressure relative to the imposed gradient, the low Mach number, the
+density span and the temperature change above quantify those differences.
+The fine-grid solution discrepancy exceeds the sensitivity to the
+nonlinear threshold. A more precise flow-rate claim would have to
+reduce the measured artificial mass transfer and radial momentum
+dissipation or cover finer meshes.
+
 ## Resolution and conservation
 
 The accuracy targets were set before the first solve. The finest-grid
@@ -57,7 +128,7 @@ each wall stress. Constant Rusanov contributes a radial momentum diffusion
 of order rho times sound speed times radial spacing divided by two,
 about 12% of molecular viscosity at 16 layers. The target permits this
 first-order error while requiring a measurable, correctly signed shear.
-The two finer comparisons must improve, with low-speed and developed-flow
+The protocol required decreasing errors and low-speed, developed-flow
 checks. The extra 60×12 witness isolates the reversal seen from 4 to 8
 radial layers. The initial coarse-to-fine decrease criterion fails for
 the cell section flux when using 20×4 as the baseline. This grid is

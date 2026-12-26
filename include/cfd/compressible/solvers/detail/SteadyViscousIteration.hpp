@@ -132,11 +132,16 @@ class ResidualAssembly
         return euler_.wave_sums();
     }
 
-    template <class Fit> void assemble(const ConservativeField &u, Evaluation &result, const RateUse use, Fit fitted)
+    template <class Fit>
+    void assemble(const ConservativeField &u, Evaluation &result, const RateUse use, Fit fitted,
+                  EulerSpatialAssemblyTrace *trace = nullptr)
     {
         const MeasureRate timer{work.at(static_cast<std::size_t>(use))};
         ++assemblies;
-        euler_.assemble(u, nullptr, sources_);
+        if (trace)
+            euler_.assemble_traced(u, *trace, sources_);
+        else
+            euler_.assemble(u, nullptr, sources_);
         const auto v{fitted()};
         result.viscous_linf = 0;
         Total rates{};
@@ -193,18 +198,27 @@ class ConstantResidual : public ResidualAssembly
             convection().prepare_open_traces();
     }
 
-    void evaluate(const ConservativeField &u, Evaluation &out, const RateUse use)
+    [[nodiscard]] bool open() const noexcept
     {
-        assemble(u, out, use, [&] {
-            const auto open{convection().assembly().open_traces()};
-            // PressureOutlet extrapolates supersonic states. Such a port
-            // would no longer impose the pressure used by this solve.
-            for (const auto &points : open)
-                for (const auto &point : points)
-                    if (point.available && !(std::abs(point.normal_mach) < 1))
-                        throw EulerBoundaryCompatibilityError("Stationary ports must remain subsonic.");
-            return fitted_viscosity(viscous_, u, gas_, {{}, {}, open});
-        });
+        return viscous_.has_open_boundaries();
+    }
+
+    void evaluate(const ConservativeField &u, Evaluation &out, const RateUse use,
+                  EulerSpatialAssemblyTrace *trace = nullptr)
+    {
+        assemble(
+            u, out, use,
+            [&] {
+                const auto open{convection().assembly().open_traces()};
+                // PressureOutlet extrapolates supersonic states. Such a port
+                // would no longer impose the pressure used by this solve.
+                for (const auto &points : open)
+                    for (const auto &point : points)
+                        if (point.available && !(std::abs(point.normal_mach) < 1))
+                            throw EulerBoundaryCompatibilityError("Stationary ports must remain subsonic.");
+                return fitted_viscosity(viscous_, u, gas_, {{}, {}, open});
+            },
+            trace);
     }
 
     auto linearization(const ConservativeField &, Evaluation &, const bool frozen)

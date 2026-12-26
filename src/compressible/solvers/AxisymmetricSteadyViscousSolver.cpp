@@ -111,10 +111,24 @@ std::array<double, 4> AxisymmetricSteadyViscousSolver::normalized_rate(const Ind
             rate[steady::index(cell, 3)]};
 }
 
-std::span<const ViscousNormalFlux> AxisymmetricSteadyViscousSolver::accepted_face_fluxes()
+bool AxisymmetricSteadyViscousSolver::has_open_boundaries() const
+{
+    return work_->residual.open();
+}
+
+std::span<const ViscousNormalFlux> AxisymmetricSteadyViscousSolver::accepted_face_fluxes(
+    const std::span<EulerIntegralQuantities> convection)
 {
     auto &w{*work_};
-    w.residual.evaluate(state(), w.sampled, steady::RateUse::Initial);
+    if (convection.empty())
+        w.residual.evaluate(state(), w.sampled, steady::RateUse::Initial);
+    else
+    {
+        steady::require(convection.size() == w.geometry.mesh().face_count(), "Invalid stationary flux export size.");
+        detail::EulerSpatialAssemblyTrace trace{convection.size(), state().size()};
+        w.residual.evaluate(state(), w.sampled, steady::RateUse::Initial, &trace);
+        std::ranges::copy(trace.face_fluxes(), convection.begin());
+    }
     return w.residual.face_fluxes();
 }
 

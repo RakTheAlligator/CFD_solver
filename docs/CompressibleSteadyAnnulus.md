@@ -5,7 +5,11 @@ laminar `SteadyImplicitSparse` regime. The regular annulus is strictly off
 axis. The established Euler and physical-time Navier–Stokes paths keep
 their mesh, stepping and checkpoint contracts.
 
-## Reproducible case
+Two explicit experiments share this regime. The closed conduction case
+below keeps its original defaults. The [pressure-driven shear case](CompressibleSteadyAnnulusShear.md)
+uses an inlet/outlet pair, an open mass budget and a restricted input set.
+
+## Closed conduction case
 
 ```sh
 <build>/cfd_compressible_case --case cases/navierStokesAnnularSteadyConduction --prepare --json
@@ -159,17 +163,13 @@ closure error on the analytical state. It does not apportion all parts
 of the energy discrepancy on the coupled state. There is no observed
 plateau in the solution indicators and no operator change was made.
 
-### Shear qualification boundary
+### Original shear qualification boundary
 
-The qualified configuration remains this closed conduction regime.
-The current `NoSlipWall` supplies zero wall velocity. Axial annular
-Couette flow requires a moving wall and axial periodicity or a compatible
-fully developed end condition. Pressure-driven annular Poiseuille flow
-requires open axial boundaries. The application rejects both a nonzero
-wall velocity entry and a pressure outlet before creating a result.
-The sparse graph and its global mass constraint assume closed walls.
-Qualifying either candidate requires new boundary work. This study
-leaves the user configuration and checkpoint contracts unchanged.
+The closed study excluded moving walls and open ends. The later
+[pressure-driven test](CompressibleSteadyAnnulusShear.md) qualifies one
+subsonic port pair and leaves wall motion unsupported. The closed
+mass constraint, convergence log, conduction flux export and restart
+restrictions remain unchanged.
 
 The [refinement archive](../output/verification/ns10-annulus-physics.loWzT9ex/README.md)
 records the two stopping controls, per-cell residuals, raw runs, shear

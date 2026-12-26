@@ -924,6 +924,23 @@ ViscousWallPatch read_viscous_patch(Registry &r, const std::string &key, const E
     return patch;
 }
 
+// Keep the first open user path within the measured low-Mach witness.
+// This is an application qualification limit, independent of the residual.
+void qualify_pressure_annulus(const AnnularTensorMesh &mesh, const CaloricallyPerfectGas &gas,
+                              const ConstantMolecularTransport transport, const PrimitiveState initial)
+{
+    const auto layers{mesh.radial_cells};
+    if (mesh.length != 2.4 || mesh.inner_radius != .65 || mesh.outer_radius != 1.45 ||
+        (layers != 8 && layers != 12 && layers != 16) || mesh.axial_cells != 5 * layers)
+        throw std::invalid_argument("The pressure annulus requires the qualified 2.4 m annulus [0.65, 1.45] and a "
+                                    "40x8, 60x12 or 80x16 grid.");
+    if (gas.gamma() != 1.5 || gas.gas_constant() != 1 || transport.dynamic_viscosity() != .45 ||
+        transport.thermal_conductivity() != 3)
+        throw std::invalid_argument("The pressure annulus requires gamma 1.5, R 1, mu 0.45 and k 3.");
+    if (initial.velocity_x != .0009 || initial.velocity_r != 0 || initial.pressure != 3.009 || initial.density != 1.003)
+        throw std::invalid_argument("The pressure annulus requires the qualified uniform subsonic seed.");
+}
+
 struct CaseSettings
 {
     CompressibleCaseSettings common;
@@ -937,6 +954,8 @@ std::vector<NamedEulerBoundary> read_boundaries(Registry &r, const CaloricallyPe
     std::vector<NamedEulerBoundary> boundaries;
     constexpr std::array<std::string_view, 4> historic{"axis", "wall", "inlet", "outlet"};
     constexpr std::array<std::string_view, 4> annular{"innerWall", "outerWall", "left", "right"};
+    using BC = EulerBoundaryConditionType;
+    const bool pressure_flow{annulus && laminar && laminar->wall_normal_gradient == WallNormalGradient::ProjectedOwner};
     for (const auto name : annulus ? annular : historic)
     {
         const auto key{"boundaries/" + std::string{name}};
@@ -944,16 +963,30 @@ std::vector<NamedEulerBoundary> read_boundaries(Registry &r, const CaloricallyPe
         boundaries.push_back({std::string{name}, convective});
         if (laminar)
         {
-            if (annulus && convective.type() != EulerBoundaryConditionType::SlipWall)
-                r.reject(key + "/type", "the stationary annulus requires SlipWall convection");
-            const auto patch{read_viscous_patch(r, key + "/viscous", convective.type(), laminar->wall_normal_gradient)};
+            const bool radial{name == annular.at(0) || name == annular.at(1)};
             if (annulus)
             {
+                const auto expected{!pressure_flow || radial ? BC::SlipWall
+                                    : name == "left"         ? BC::TotalConditionsInlet
+                                                             : BC::PressureOutlet};
+                if (convective.type() != expected)
+                    r.reject(key + "/type", "incompatible with the selected stationary annulus wall gradient");
+            }
+            if (pressure_flow && name == "left" &&
+                (convective.direction().x != 1 || convective.direction().y != 0 ||
+                 convective.total_pressure() != 3.018 || convective.total_temperature() != 3))
+                r.reject(key, "the pressure annulus requires an axial total inlet at 3.018 Pa and 3 K");
+            if (pressure_flow && name == "right" && convective.static_pressure() != 3)
+                r.reject(key + "/pressure", "the pressure annulus requires a 3 Pa static outlet");
+            const auto patch{read_viscous_patch(r, key + "/viscous", convective.type(), laminar->wall_normal_gradient)};
+            if (annulus && (radial || !pressure_flow))
+            {
                 const auto *wall{std::get_if<NoSlipWall>(&patch)};
-                const bool radial{name == annular.at(0) || name == annular.at(1)};
                 if (!wall || radial != std::holds_alternative<IsothermalWall>(wall->thermal))
                     r.reject(key + "/viscous/thermal",
-                             "the stationary annulus uses isothermal radial walls and adiabatic ends");
+                             "the stationary annulus uses isothermal radial walls and adiabatic closed ends");
+                if (pressure_flow && std::get<IsothermalWall>(wall->thermal).temperature != 3)
+                    r.reject(key + "/viscous/temperature", "the pressure witness requires both radial walls at 3 K");
             }
             laminar->patches.push_back(patch);
         }
@@ -1047,7 +1080,7 @@ CaseSettings read_settings(Registry &r, const std::filesystem::path &directory,
             {"Wall-normal physical derivative", {}, {}, {}, Experimental, true, true},
             {{"OneCell", Gradient::OneCell, sparse ? Unsupported : Experimental},
              {"PolynomialMoments", Gradient::PolynomialMoments, Experimental},
-             {"ProjectedOwner", Gradient::ProjectedOwner, sparse ? Unsupported : Experimental}});
+             {"ProjectedOwner", Gradient::ProjectedOwner, Experimental}});
         r.derived("viscous/physicalGradients",
                   sparse ? "Physical least-squares basis on the off-axis annulus"
                          : "Physical least-squares basis on the supported axis-touching geometry",
@@ -1093,7 +1126,9 @@ CaseSettings read_settings(Registry &r, const std::filesystem::path &directory,
     initialization.uniform = primitive(r, "uniform", uniform, "Uniform initialization", true);
     if (uniform)
     {
-        if (sparse && (initialization.uniform.velocity_x != 0 || initialization.uniform.velocity_r != 0))
+        if (sparse && laminar->wall_normal_gradient == WallNormalGradient::ProjectedOwner)
+            qualify_pressure_annulus(annulus.value(), gas, laminar->transport, initialization.uniform);
+        else if (sparse && (initialization.uniform.velocity_x != 0 || initialization.uniform.velocity_r != 0))
             r.reject("uniform", "the stationary conduction mode requires an initial state at rest");
         if (!sparse && initialization.uniform.velocity_r != 0)
             r.reject("uniform/velocityR", "a uniform axis-touching state requires zero radial velocity");

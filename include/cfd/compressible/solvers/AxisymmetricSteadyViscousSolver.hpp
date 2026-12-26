@@ -41,8 +41,11 @@ class AxisymmetricSteadyViscousSolver
     [[nodiscard]] const ConservativeField &state() const;
     [[nodiscard]] SteadyViscousDiagnostics diagnostics() const;
     [[nodiscard]] std::array<double, 4> normalized_rate(Index cell) const;
+    [[nodiscard]] bool has_open_boundaries() const;
+    /// Optional Euler integrals must have one slot per face, owner-outward.
     /// Reassemble from the accepted state. The view is invalidated by a later advance or reassembly.
-    [[nodiscard]] std::span<const ViscousNormalFlux> accepted_face_fluxes();
+    [[nodiscard]] std::span<const ViscousNormalFlux> accepted_face_fluxes(
+        std::span<EulerIntegralQuantities> convection = {});
 
   private:
     struct Workspace;

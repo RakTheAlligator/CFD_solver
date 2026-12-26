@@ -61,6 +61,21 @@ The 1,296-cell times use exact numerical factor reuse. All 576- and 1,296-cell r
 
 At 1,296 cells, fill and factorization overtake colored residual assembly in the reference sparse profile. Retaining equal-shift factors reduces 14 numerical factorizations to 10 and the median total from `3.173` to `2.698 s` at constant transport, and from `3.252` to `2.790 s` at full slope. All paired endpoints coincide exactly. The time ranges are disjoint in both comparisons. Colored residual assembly again takes the largest share after reuse.
 
+## Pressure-port qualification
+
+The [pressure annulus](CompressibleSteadyAnnulusShear.md) adds one
+open pair. Open traces for convection and molecular transport come from
+the same residual evaluation. This includes every colored perturbation.
+The projected owner uses the owner primitive polynomial and the actual
+boundary trace. No solid moment list is queried at an open face.
+Pressure fixes the absolute pressure level, so the shifted factorization
+includes row zero and the right-hand side contains all continuity
+components. The mass response solve is specific to the closed case.
+The colored stencil, residual norms, candidate comparison and refresh
+policy stay common. Incompatible candidates leave all accepted values
+in place and the line search can retry. A failed Jacobian sample never
+replaces an accepted matrix.
+
 ## User integration boundary
 
 The shared stationary core now owns the iteration and residual arithmetic.

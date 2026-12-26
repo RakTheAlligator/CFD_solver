@@ -16,8 +16,8 @@ FIELDS = ('rho', 'rhoUx', 'rhoUr', 'rhoE')
 RATES = ('rhoRate', 'rhoUxRate', 'rhoUrRate', 'rhoERate')
 
 
-def execute(exe, *args, status=0):
-    result = subprocess.run([exe, *args], text=True, capture_output=True, timeout=8, check=False)
+def execute(exe, *args, status=0, timeout=8):
+    result = subprocess.run([exe, *args], text=True, capture_output=True, timeout=timeout, check=False)
     assert result.returncode == status, (result.args, result.returncode, result.stdout, result.stderr)
     return result
 
@@ -38,9 +38,9 @@ def edit(case, relative, old, new):
     path.write_text(content.replace(old, new), encoding='utf-8')
 
 
-def verify_run(directory, pilot, cap, status):
-    reference = execute(pilot, 'physical-annulus', str(cap))
-    expected_status, iterations, rejections, residual = reference.stderr.strip().split(',')
+def compare_accepted(directory, reference, cells, status):
+    """Match the accepted transaction, including all four rates in every cell."""
+    expected_status, iterations, rejections, residual = reference.stderr.splitlines()[0].split(',')[:4]
     metadata = json_file(directory / 'metadata.json')
     assert metadata['status'] == status == expected_status, metadata
     assert metadata['accepted'] == int(iterations) and metadata['rejected'] == int(rejections)
@@ -53,21 +53,29 @@ def verify_run(directory, pilot, cap, status):
     assert observations[0]['iteration'] == '0' and float(observations[0]['maxVolumeRate']) > 1e-10
     assert observations[-1]['iteration'] == iterations
     assert float(observations[-1]['maxVolumeRate']) == float(residual)
-    assert float(observations[-1]['relativeMassDrift']) < 2e-13
 
     mesh = ET.parse(directory / 'fields/final.vtu')
     coordinates = [float(x) for x in mesh.find('.//Points/DataArray').text.split()]
-    assert min(coordinates[1::3]) == .65 and max(coordinates[1::3]) == 1.45
     fields = {v.attrib['Name']: list(map(float, v.text.split())) for v in mesh.findall('.//CellData/DataArray')}
     rates = rows(convergence / 'final-residual.csv')
     expected = list(csv.DictReader(reference.stdout.splitlines()))
-    assert len(rates) == len(expected) == 64
+    assert len(rates) == len(expected) == cells
     for cell, (actual, row) in enumerate(zip(rates, expected, strict=True)):
         assert actual['iteration'] == iterations and int(actual['cell']) == int(row['cell']) == cell
         assert all(fields[name][cell] == float(row[name]) for name in FIELDS), cell
         assert all(float(actual[q]) == float(row[q]) for q in RATES), cell
     assert all(abs(float(s['closureError'])) < 2e-13 for s in rows(convergence / 'balances.csv'))
     assert max(abs(float(s[q])) for s in rates for q in RATES) == float(residual)
+    return fields, observations, coordinates
+
+
+def verify_run(directory, pilot, cap, status):
+    reference = execute(pilot, 'physical-annulus', str(cap))
+    fields, observations, coordinates = compare_accepted(directory, reference, 64, status)
+    assert min(coordinates[1::3]) == .65 and max(coordinates[1::3]) == 1.45
+    assert float(observations[-1]['relativeMassDrift']) < 2e-13
+    convergence = directory / 'convergence'
+    assert not (convergence / 'boundary-fluxes.csv').exists()
     return fields, {row['patch']: float(row['outwardHeatRate']) for row in rows(convergence / 'wall-heat.csv')}
 
 

@@ -24,7 +24,26 @@ void final_diagnostics(const std::filesystem::path &directory, const Mesh &mesh,
         balance << names.at(k) << ',' << accepted.iterations << ',' << accepted.integrated_rate.at(k) << ','
                 << accepted.boundary_and_source_rate.at(k) << ','
                 << accepted.integrated_rate.at(k) - accepted.boundary_and_source_rate.at(k) << '\n';
-    const auto faces{solver.accepted_face_fluxes()};
+    const bool open{solver.has_open_boundaries()};
+    std::vector<EulerIntegralQuantities> convection(open ? mesh.face_count() : 0);
+    const auto faces{solver.accepted_face_fluxes(convection)};
+    if (open)
+    {
+        auto ledger{csv(directory, "boundary-fluxes.csv",
+                        "patch,cell,iteration,mass,momentumX,momentumR,energy,tx,tr,work,heat")};
+        for (Index face = 0; face < mesh.face_count(); ++face)
+        {
+            const auto adjacent{mesh.face_adjacencies()[face]};
+            if (!adjacent.is_boundary())
+                continue;
+            const auto &inviscid{convection.at(face)};
+            const auto &viscous{faces[face]};
+            ledger << mesh.boundary_groups()[mesh.face_boundary_ids()[face]].name << ',' << adjacent.owner << ','
+                   << accepted.iterations << ',' << inviscid.mass << ',' << inviscid.momentum_x << ','
+                   << inviscid.momentum_r << ',' << inviscid.energy << ',' << viscous.traction.x << ','
+                   << viscous.traction.y << ',' << viscous.work << ',' << viscous.heat_out << '\n';
+        }
+    }
     std::vector<long double> by_patch(mesh.boundary_groups().size());
     for (Index face = 0; face < mesh.face_count(); ++face)
         if (mesh.face_adjacencies()[face].is_boundary())
@@ -44,7 +63,10 @@ case_output::Outcome run_steady_navier_stokes_case(const std::filesystem::path &
     using namespace case_output;
     const auto cap{output.stop_after == 0 ? options.maximum_iterations
                                           : std::min(options.maximum_iterations, output.stop_after)};
-    auto log{csv(directory, "residuals.csv", "iteration,rejected,maxVolumeRate,balanceClosure,relativeMassDrift")};
+    const bool closed{!solver.has_open_boundaries()};
+    auto log{csv(directory, "residuals.csv",
+                 closed ? "iteration,rejected,maxVolumeRate,balanceClosure,relativeMassDrift"
+                        : "iteration,rejected,maxVolumeRate,balanceClosure,relativeMassChange")};
     const auto sample = [&](const SteadyViscousDiagnostics &d) {
         log << d.iterations << ',' << d.rejected << ',' << d.maximum_rate << ',' << d.closure_error << ','
             << d.relative_mass_drift << '\n';
@@ -76,7 +98,7 @@ case_output::Outcome run_steady_navier_stokes_case(const std::filesystem::path &
             fields(directory, mesh, solver.state(), std::to_string(d.iterations), &gas);
     }
     d = solver.diagnostics();
-    if (failure.empty() && !(d.relative_mass_drift < 2e-13L))
+    if (closed && failure.empty() && !(d.relative_mass_drift < 2e-13L))
         failure = "The accepted stationary state exceeds the relative mass drift tolerance.";
     if (last_sample != d.iterations || !failure.empty())
         sample(d);

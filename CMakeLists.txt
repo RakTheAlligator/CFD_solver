@@ -674,6 +674,11 @@ if(BUILD_TESTING)
         add_test(NAME axisymmetric_steady_viscous_ports COMMAND cfd_steady_viscous_pilot shear-controls)
         set_tests_properties(axisymmetric_steady_viscous_ports PROPERTIES TIMEOUT 25 LABELS "verification")
         add_test(NAME axisymmetric_steady_viscous_sparse COMMAND cfd_steady_viscous_pilot sparse-controls)
+        add_test(NAME compressible_case_steady_shear COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/app/SteadyAnnulusShearCaseTests.py"
+            $<TARGET_FILE:cfd_compressible_case> $<TARGET_FILE:cfd_steady_viscous_pilot>
+            "${PROJECT_SOURCE_DIR}/cases/navierStokesAnnularSteadyShear")
+        set_tests_properties(compressible_case_steady_shear PROPERTIES TIMEOUT 65 LABELS "io;integration")
         add_test(NAME compressible_case_steady_viscous COMMAND "${Python3_EXECUTABLE}" -B
             "${PROJECT_SOURCE_DIR}/tests/app/SteadyViscousCaseTests.py"
             $<TARGET_FILE:cfd_compressible_case> $<TARGET_FILE:cfd_steady_viscous_pilot>
