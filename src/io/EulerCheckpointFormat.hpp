@@ -205,12 +205,8 @@ inline void validate_monitor(AxisymmetricEulerSolver &solver, const EulerSteadyO
     const EulerSteadyMonitor monitor{solver, options, monitor_state};
 }
 
-inline std::string mesh_text(BorrowedMesh mesh_ref, const EulerBoundaryConditions &boundaries)
+inline void put_mesh_geometry(std::ostream &out, const Mesh &mesh)
 {
-    std::ostringstream out;
-    out.imbue(std::locale::classic());
-    out << std::setprecision(std::numeric_limits<double>::max_digits10);
-    const auto &mesh{mesh_ref.get()};
     put(out, mesh.node_count(), mesh.cell_count(), mesh.face_count(), mesh.boundary_groups().size());
     for (const auto &n : mesh.nodes())
         put(out, n.x, n.y);
@@ -232,6 +228,10 @@ inline std::string mesh_text(BorrowedMesh mesh_ref, const EulerBoundaryCondition
             mesh.face_centers()[f].x, mesh.face_centers()[f].y, mesh.face_area_vectors()[f].x,
             mesh.face_area_vectors()[f].y);
     }
+}
+
+inline void put_mesh_boundaries(std::ostream &out, const Mesh &mesh, const EulerBoundaryConditions &boundaries)
+{
     if (boundaries.size() != mesh.boundary_groups().size())
         throw std::runtime_error("Euler checkpoint: BC cardinality.");
     for (const auto &group : mesh.boundary_groups())
@@ -242,7 +242,44 @@ inline std::string mesh_text(BorrowedMesh mesh_ref, const EulerBoundaryCondition
         put(out, static_cast<int>(b.type()), b.total_pressure(), b.total_temperature(), b.inward_mass_flow(),
             b.direction().x, b.direction().y, p.density, p.velocity_x, p.velocity_r, p.pressure);
     }
+}
+
+inline std::string mesh_text(BorrowedMesh mesh_ref, const EulerBoundaryConditions &boundaries)
+{
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::setprecision(std::numeric_limits<double>::max_digits10);
+    const auto &mesh{mesh_ref.get()};
+    put_mesh_geometry(out, mesh);
+    put_mesh_boundaries(out, mesh, boundaries);
     return out.str();
+}
+
+inline std::streamsize block_length(std::istream &in)
+{
+    std::streamsize size{};
+    get(in, size);
+    if (size < 0 || in.get() != '\n')
+        throw std::runtime_error("Euler checkpoint: invalid metadata length.");
+    return size;
+}
+
+inline void expect_block(std::istream &in, const std::string_view expected, const std::string &description)
+{
+    const auto size{block_length(in)};
+    if (static_cast<std::uintmax_t>(size) != expected.size())
+        throw std::runtime_error(description);
+    std::string saved(static_cast<std::size_t>(size), '\0');
+    in.read(saved.data(), size);
+    if (!in || saved != expected)
+        throw std::runtime_error(description);
+}
+
+inline void expect_end(std::istream &in)
+{
+    in >> std::ws;
+    if (!in.eof())
+        throw std::runtime_error("Euler checkpoint: unexpected trailing data.");
 }
 
 // FNV-1a-64 detects accidental byte corruption, not malicious modification.

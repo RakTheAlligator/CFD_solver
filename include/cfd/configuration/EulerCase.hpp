@@ -64,6 +64,19 @@ struct TransientCaseOptions
     Index monitor_every{1};
 };
 
+struct SteadyViscousCaseOptions
+{
+    double tolerance{1e-10};
+    Index maximum_iterations{80};
+    Index monitor_every{1};
+};
+
+struct AnnularTensorMesh
+{
+    double length{}, inner_radius{}, outer_radius{};
+    Index axial_cells{}, radial_cells{};
+};
+
 struct Initialization
 {
     StartMethod method{StartMethod::Uniform};
@@ -85,10 +98,11 @@ struct EulerCaseSettings
     input::MeshInput mesh;
     CaloricallyPerfectGas gas;
     std::vector<NamedEulerBoundary> boundaries;
-    std::variant<TransientCaseOptions, EulerLocalSteadyOptions> solver;
+    std::variant<TransientCaseOptions, EulerLocalSteadyOptions, SteadyViscousCaseOptions> solver;
     Initialization initialization;
     OutputOptions output;
     bool uniform_tensor{};
+    std::optional<AnnularTensorMesh> annulus{};
 };
 
 /// The validated configuration owns the settings used for construction and their read-only presentation.
@@ -130,6 +144,7 @@ class EulerCase
 [[nodiscard]] std::vector<Parameter> euler_case_catalogue();
 /// Reuse the built-in mesher, separating its r=0 wall edges before topology construction.
 [[nodiscard]] MeshBuildResult build_euler_case_mesh(const input::MeshInput &options, bool uniform_tensor = false);
+[[nodiscard]] MeshBuildResult build_annular_case_mesh(const AnnularTensorMesh &options);
 [[nodiscard]] EulerBoundaryConditions resolve_euler_boundaries(const Mesh &mesh,
                                                                std::span<const NamedEulerBoundary> conditions);
 

@@ -144,33 +144,6 @@ unsigned file_version(std::istream &in)
     return version;
 }
 
-std::streamsize block_length(std::istream &in)
-{
-    std::streamsize size{};
-    get(in, size);
-    if (size < 0 || in.get() != '\n')
-        throw std::runtime_error("Euler checkpoint: invalid metadata length.");
-    return size;
-}
-
-void expect_block(std::istream &in, const std::string_view expected, const char *description)
-{
-    const auto size{block_length(in)};
-    if (static_cast<std::uintmax_t>(size) != expected.size())
-        throw std::runtime_error(description);
-    std::string saved(static_cast<std::size_t>(size), '\0');
-    in.read(saved.data(), size);
-    if (!in || saved != expected)
-        throw std::runtime_error(description);
-}
-
-void expect_end(std::istream &in)
-{
-    in >> std::ws;
-    if (!in.eof())
-        throw std::runtime_error("Euler checkpoint: unexpected trailing data.");
-}
-
 long double byte_budget(const EulerCheckpointModel &model, const std::size_t mesh_bytes,
                         const std::size_t numerics_bytes)
 {

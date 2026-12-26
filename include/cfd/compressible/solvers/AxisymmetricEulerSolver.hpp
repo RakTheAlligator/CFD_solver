@@ -212,6 +212,15 @@ class AxisymmetricEulerSolver
   private:
     friend class verification::BoundaryAwareExperiment;
     friend class AxisymmetricNavierStokesSolver;
+
+    struct AdoptField
+    {
+    };
+
+    AxisymmetricEulerSolver(AdoptField, BorrowedMesh mesh, ConservativeField initial_state, CaloricallyPerfectGas gas,
+                            EulerBoundaryConditions boundaries, AxisymmetricEulerOptions options,
+                            std::span<const EulerIntegralQuantities> additional_cell_sources = {});
+    void restore_restart_diagnostics(const AxisymmetricEulerRestartState &restart);
     [[nodiscard]] const detail::EulerSpatialAssembly &accepted_assembly() const;
     [[nodiscard]] const detail::EulerSpatialAssembly *assemble_candidate(const ConservativeField &field, double time,
                                                                          const char *context, std::string &failure,

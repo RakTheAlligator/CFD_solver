@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Render or compare archived Euler configuration JSON using the standard library."""
+"""Render or compare archived compressible case configuration JSON."""
 
 import argparse
+import csv
 import html
 import json
+import os
 from pathlib import Path
+from urllib.parse import quote
 
 
 SECTIONS = {
@@ -47,7 +50,7 @@ def table(headers, rows, css=''):
     return f'<div class="scroll"><table class="{css}"><thead><tr>{columns}</tr></thead><tbody>{"".join(body)}</tbody></table></div>'
 
 
-def render(data, metadata):
+def render(data, metadata, links=(), balances=()):
     def key_values(values):
         return table(('Property', 'Value'), ((key, (value,)) for key, value in values.items()))
 
@@ -60,6 +63,8 @@ def render(data, metadata):
     sections.append(('Overview', warnings + key_values(overview)))
     if data['mesh'] is not None:
         sections.append(('Prepared mesh', key_values(data['mesh'])))
+    if 'initialAssembly' in data:
+        sections.append(('Prepared state and step estimates', key_values(data['initialAssembly'])))
     for file, label in SECTIONS.items():
         rows = [p for p in parameters if p['file'] == file]
         if not rows:
@@ -73,10 +78,21 @@ def render(data, metadata):
     if experimental:
         sections.append(('Experimental features', table(('Parameter', 'Value'),
                                                         ((p['key'], (p['value'],)) for p in experimental))))
+    if balances:
+        sections.append(('Conservation balances', table(tuple(balances[0].keys()),
+                         ((row['quantity'], tuple(row.values())[1:]) for row in balances))))
+    if links:
+        entries = ''.join(f'<li><a href="{html.escape(url, quote=True)}">{html.escape(label)}</a></li>'
+                          for label, url in links)
+        sections.append(('Run files', f'<ul>{entries}</ul>'))
     sections.append(('Reproducibility', key_values(data['build'])))
     nav = ''.join(f'<a href="#section-{i}">{html.escape(label)}</a>' for i, (label, _) in enumerate(sections))
     content = ''.join(f'<section id="section-{i}"><h2>{html.escape(label)}</h2>{body}</section>'
                       for i, (label, body) in enumerate(sections))
+    model = 'Laminar Navier–Stokes' if metadata.get('physicalModel') == 'NavierStokesLaminar' else 'Euler'
+    if model == 'Euler' and any(p['key'] == 'physics/equations' and p['value'] == 'NavierStokesLaminar'
+                                for p in parameters):
+        model = 'Laminar Navier–Stokes'
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -97,7 +113,7 @@ th,td {{padding:.45rem .55rem;border-bottom:1px solid var(--rule);overflow-wrap:
 thead th {{background:#edf4f5;white-space:nowrap}} tbody th {{font-weight:550}}
 .warning {{border-left:3px solid #a76e14;padding:.5rem .7rem;background:#fff6e3}}
 @media (max-width:800px) {{.layout {{display:block}} nav {{position:static;flex-flow:row wrap;margin-bottom:1rem}}}}
-</style></head><body><header><div>CFD Solver · Euler simulation summary</div><h1>{html.escape(data['case'])}</h1></header>
+</style></head><body><header><div>CFD Solver · {model} simulation summary</div><h1>{html.escape(data['case'])}</h1></header>
 <div class="layout"><nav aria-label="Report sections">{nav}</nav><main>{content}</main></div></body></html>'''
 
 
@@ -123,6 +139,25 @@ def comparison(a, b):
     return rows
 
 
+def run_files(config, output, metadata):
+    if metadata.get('physicalModel') != 'NavierStokesLaminar':
+        return (), ()
+    source = Path(config)
+    run = source if source.is_dir() else source.parent.parent
+    expected = (
+        ('ParaView time series', 'solution.pvd'), ('Final field', 'fields/final.vtu'),
+        ('Final checkpoint', 'checkpoints/final.chk'), ('Physical time diagnostics', 'convergence/residuals.csv'),
+        ('Conservation balances', 'convergence/balances.csv'), ('Resolved input', 'configuration/resolvedConfig.json'),
+    )
+    links = [(label, quote(os.path.relpath(run / name, output.parent))) for label, name in expected
+             if (run / name).is_file()]
+    path = run / 'convergence/balances.csv'
+    if path.is_file():
+        with path.open(encoding='utf-8', newline='') as stream:
+            return links, list(csv.DictReader(stream))
+    return links, ()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -136,7 +171,8 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == 'report':
-            page = render(*load(args.config))
+            data, metadata = load(args.config)
+            page = render(data, metadata, *run_files(args.config, args.output, metadata))
             with args.output.open('x', encoding='utf-8') as stream:
                 stream.write(page)
         else:

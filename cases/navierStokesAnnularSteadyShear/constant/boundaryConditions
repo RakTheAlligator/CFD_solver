@@ -1,0 +1,16 @@
+FoamFile { format ascii; class dictionary; object boundaryConditions; }
+boundaries
+{
+    innerWall { type SlipWall; viscous { mechanical NoSlip; thermal Isothermal; temperature 3; } }
+    outerWall { type SlipWall; viscous { mechanical NoSlip; thermal Isothermal; temperature 3; } }
+    left
+    {
+        type TotalConditionsInlet;
+        totalPressure 3.018;
+        totalTemperature 3;
+        directionX 1;
+        directionR 0;
+        viscous { mechanical Inlet; }
+    }
+    right { type PressureOutlet; pressure 3; viscous { mechanical Outlet; } }
+}

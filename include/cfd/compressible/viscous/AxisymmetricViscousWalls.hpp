@@ -13,6 +13,7 @@ namespace cfd
 
 class AxisymmetricGeometry;
 class EulerBoundaryConditions;
+enum class EulerBoundaryConditionType : std::uint8_t;
 
 namespace detail
 {
@@ -45,6 +46,10 @@ enum class ViscousOpenBoundary : std::uint8_t
 };
 
 using ViscousWallPatch = std::variant<ViscousAxis, NoSlipWall, ViscousOpenBoundary>;
+
+/// Model compatibility on a named patch before any geometry-dependent checks.
+[[nodiscard]] bool viscous_patch_compatible(EulerBoundaryConditionType convective,
+                                            const ViscousWallPatch &viscous) noexcept;
 
 struct PhysicalOpenTrace
 {
@@ -91,6 +96,15 @@ class AxisymmetricViscousWalls
     }
 
     [[nodiscard]] std::size_t storage_bytes() const noexcept;
+
+    /// State-independent cell inputs to the prepared solid-wall moment fit.
+    /// Projected-owner walls have no moment rows. The view borrows this object.
+    [[nodiscard]] std::span<const Index> moment_cells(Index face) const;
+
+    [[nodiscard]] std::span<const ViscousWallPatch> patches() const noexcept
+    {
+        return patches_;
+    }
 
     /// A solid-face sample in the prepared quadrature order. The owner sample
     /// provides the adiabatic temperature and tangential derivative. Means are

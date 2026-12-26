@@ -1,6 +1,7 @@
 #include "cfd/linear_algebra/EigenSparseMatrixPattern.hpp"
 
 #include "cfd/linear_algebra/ScalarLinearSystem.hpp"
+#include "cfd/linear_algebra/detail/EigenCompressedColumns.hpp"
 #include "cfd/mesh/Face.hpp"
 #include "cfd/mesh/Mesh.hpp"
 
@@ -28,6 +29,23 @@ void require_finite(const std::span<const double> values, const char *message)
 }
 
 } // namespace
+
+detail::EigenCompressedMatrix detail::make_eigen_compressed_columns(std::span<const EigenSparseIndex> offsets,
+                                                                    std::span<const EigenSparseIndex> rows)
+{
+    const auto size{static_cast<Eigen::Index>(offsets.size() - 1)};
+    EigenCompressedMatrix matrix{size, size};
+    matrix.reserve(static_cast<Eigen::Index>(rows.size()));
+    for (Eigen::Index column = 0; column < size; ++column)
+    {
+        matrix.startVec(column);
+        const auto i{static_cast<Index>(column)};
+        for (auto slot = offsets[i]; slot < offsets[i + 1]; ++slot)
+            matrix.insertBackByOuterInner(column, rows[static_cast<Index>(slot)]) = 0.0;
+    }
+    matrix.finalize();
+    return matrix;
+}
 
 EigenSparseMatrixPattern::EigenSparseMatrixPattern(BorrowedMesh mesh_ref)
     : mesh_(mesh_ref), cell_count_(mesh_ref.get().cell_count()), face_count_(mesh_ref.get().face_count())
@@ -120,18 +138,7 @@ void EigenSparseMatrixPattern::validate_system(const ScalarLinearSystem &system)
 
 void EigenSparseMatrixPattern::initialize_matrix(SparseMatrix &matrix) const
 {
-    const auto size{static_cast<Eigen::Index>(cell_count_)};
-    SparseMatrix initialized{size, size};
-    initialized.reserve(static_cast<Eigen::Index>(row_indices_.size()));
-    for (Index column = 0; column < cell_count_; ++column)
-    {
-        initialized.startVec(static_cast<Eigen::Index>(column));
-        for (StorageIndex slot = column_offsets_[column]; slot < column_offsets_[column + 1]; ++slot)
-        {
-            initialized.insertBackByOuterInner(static_cast<Eigen::Index>(column), row_indices_[slot]) = 0.0;
-        }
-    }
-    initialized.finalize();
+    auto initialized{detail::make_eigen_compressed_columns(column_offsets_, row_indices_)};
     matrix.swap(initialized);
 }
 

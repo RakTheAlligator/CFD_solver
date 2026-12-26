@@ -176,6 +176,7 @@ add_library(
     src/compressible/spatial/AxisymmetricEulerSpatialOperator.cpp
     src/compressible/solvers/AxisymmetricEulerSolver.cpp
     src/compressible/solvers/NavierStokesTime.cpp
+    src/compressible/solvers/AxisymmetricSteadyViscousSolver.cpp
     src/compressible/solvers/AxisymmetricEulerSteadySolver.cpp
     src/compressible/residual_smoothing/EulerImplicitResidualSmoothing.cpp
     src/compressible/monitoring/EulerLocalSteadyMonitor.cpp
@@ -188,6 +189,7 @@ add_library(
     src/io/EulerCheckpoint.cpp
     src/io/EulerCheckpointFormat.cpp
     src/io/EulerContinuationCheckpoint.cpp
+    src/io/NavierStokesCheckpoint.cpp
 )
 target_link_libraries(cfd_compressible PUBLIC cfd_core)
 cfd_enable_warnings(cfd_compressible)
@@ -226,10 +228,24 @@ target_compile_definitions(cfd_euler_configuration PRIVATE
     CFD_CASE_COMPILER="${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
 )
 
-add_executable(cfd_euler_case src/app/EulerCaseMain.cpp src/app/SimpleRunOutput.cpp)
-target_include_directories(cfd_euler_case PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(cfd_euler_case PRIVATE cfd_euler_configuration)
+add_library(cfd_compressible_case_app STATIC
+    src/app/CompressibleCaseApp.cpp
+    src/app/CompressibleRunOutput.cpp
+    src/app/NavierStokesCase.cpp
+    src/app/NavierStokesSteadyCase.cpp
+    src/app/SimpleRunOutput.cpp
+)
+target_include_directories(cfd_compressible_case_app PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(cfd_compressible_case_app PUBLIC cfd_euler_configuration)
+cfd_enable_warnings(cfd_compressible_case_app)
+
+add_executable(cfd_euler_case src/app/EulerCaseMain.cpp)
+target_link_libraries(cfd_euler_case PRIVATE cfd_compressible_case_app)
 cfd_enable_warnings(cfd_euler_case)
+
+add_executable(cfd_compressible_case src/app/CompressibleCaseMain.cpp)
+target_link_libraries(cfd_compressible_case PRIVATE cfd_compressible_case_app)
+cfd_enable_warnings(cfd_compressible_case)
 
 # -----------------------------------------------------------------------------
 # Main executable
@@ -357,6 +373,16 @@ if(BUILD_VERIFICATION)
     target_link_libraries(cfd_viscous_wall_study PRIVATE cfd_compressible)
     cfd_add_verification(cfd_physical_gradient_study verification/compressible/PhysicalGradientStudy.cpp)
     target_link_libraries(cfd_physical_gradient_study PRIVATE cfd_compressible)
+    cfd_add_verification(cfd_thermal_reconstruction_study verification/compressible/ThermalReconstructionStudy.cpp)
+    target_link_libraries(cfd_thermal_reconstruction_study PRIVATE cfd_compressible)
+    cfd_add_verification(cfd_primitive_mean_study verification/compressible/PrimitiveMeanStudy.cpp)
+    target_link_libraries(cfd_primitive_mean_study PRIVATE cfd_compressible)
+    cfd_add_verification(cfd_viscous_spatial_study verification/compressible/ViscousSpatialStudy.cpp)
+    target_link_libraries(cfd_viscous_spatial_study PRIVATE cfd_compressible)
+    cfd_add_verification(cfd_variable_transport_study verification/compressible/VariableTransportStudy.cpp)
+    target_link_libraries(cfd_variable_transport_study PRIVATE cfd_compressible)
+    cfd_add_verification(cfd_steady_viscous_pilot verification/compressible/SteadyViscousPilot.cpp)
+    target_link_libraries(cfd_steady_viscous_pilot PRIVATE cfd_euler_configuration)
 
     cfd_add_verification(cfd_euler_wall_integration verification/compressible/EulerWallIntegration.cpp)
     target_link_libraries(cfd_euler_wall_integration PRIVATE cfd_compressible)
@@ -530,6 +556,12 @@ if(BUILD_TESTING)
     target_link_libraries(cfd_euler_checkpoint_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_euler_checkpoint_tests PRIVATE ${PROJECT_SOURCE_DIR}/verification)
 
+    cfd_add_test(cfd_navier_stokes_checkpoint_tests navier_stokes_checkpoint tests/io/NavierStokesCheckpointTests.cpp)
+    target_link_libraries(cfd_navier_stokes_checkpoint_tests PRIVATE cfd_euler_configuration)
+    target_include_directories(cfd_navier_stokes_checkpoint_tests PRIVATE "${PROJECT_SOURCE_DIR}/verification")
+    target_compile_definitions(cfd_navier_stokes_checkpoint_tests PRIVATE
+        CFD_NS_CHECKPOINT_CASE="${PROJECT_SOURCE_DIR}/tests/app/fixtures/compressible/closed")
+
     add_executable(cfd_euler_case_reference tests/app/EulerCaseReference.cpp)
     target_link_libraries(cfd_euler_case_reference PRIVATE cfd_euler_configuration)
     cfd_enable_warnings(cfd_euler_case_reference)
@@ -539,6 +571,23 @@ if(BUILD_TESTING)
             $<TARGET_FILE:cfd_euler_case> $<TARGET_FILE:cfd_euler_case_reference> "${PROJECT_SOURCE_DIR}" "${suite}")
         set_tests_properties(euler_case_workflow_${suite} PROPERTIES TIMEOUT 25 LABELS "io;integration")
     endforeach()
+
+    add_executable(cfd_compressible_case_reference tests/app/CompressibleCaseReference.cpp)
+    target_link_libraries(cfd_compressible_case_reference PRIVATE cfd_euler_configuration)
+    cfd_enable_warnings(cfd_compressible_case_reference)
+    foreach(suite IN ITEMS configuration preparation execution continuation initialization thermal_policy)
+        add_test(NAME compressible_case_workflow_${suite} COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/app/CompressibleCaseWorkflowTests.py"
+            $<TARGET_FILE:cfd_compressible_case> $<TARGET_FILE:cfd_euler_case>
+            $<TARGET_FILE:cfd_compressible_case_reference> "${PROJECT_SOURCE_DIR}" "${suite}")
+        set_tests_properties(compressible_case_workflow_${suite} PROPERTIES TIMEOUT 25 LABELS "io;integration")
+    endforeach()
+
+    cfd_add_test(cfd_compressible_case_tests compressible_case_configuration tests/app/CompressibleCaseTests.cpp)
+    target_link_libraries(cfd_compressible_case_tests PRIVATE cfd_euler_configuration)
+    target_compile_definitions(cfd_compressible_case_tests PRIVATE
+        CFD_COMPRESSIBLE_CASE_FIXTURES="${PROJECT_SOURCE_DIR}/tests/app/fixtures/compressible"
+        CFD_EULER_TRANSIENT_CASE="${PROJECT_SOURCE_DIR}/cases/eulerTubeTransient")
 
     cfd_add_test(
         cfd_incompressible_case_initialization_tests
@@ -600,6 +649,46 @@ if(BUILD_TESTING)
         tests/compressible/AxisymmetricViscousAssemblyTests.cpp)
     target_link_libraries(cfd_axisymmetric_viscous_assembly_tests PRIVATE cfd_compressible)
     target_include_directories(cfd_axisymmetric_viscous_assembly_tests PRIVATE "${PROJECT_SOURCE_DIR}/verification")
+    if(TARGET cfd_thermal_reconstruction_study)
+        add_test(NAME axisymmetric_thermal_reconstruction COMMAND cfd_thermal_reconstruction_study controls)
+        set_tests_properties(axisymmetric_thermal_reconstruction PROPERTIES TIMEOUT 10 LABELS "verification")
+    endif()
+    if(TARGET cfd_primitive_mean_study)
+        add_test(NAME axisymmetric_primitive_mean_reconstruction COMMAND cfd_primitive_mean_study controls)
+        set_tests_properties(axisymmetric_primitive_mean_reconstruction PROPERTIES TIMEOUT 10 LABELS "verification")
+    endif()
+    if(TARGET cfd_viscous_spatial_study)
+        add_test(NAME axisymmetric_viscous_spatial_qualification COMMAND cfd_viscous_spatial_study controls)
+        set_tests_properties(axisymmetric_viscous_spatial_qualification PROPERTIES TIMEOUT 10 LABELS "verification")
+    endif()
+
+    if(TARGET cfd_variable_transport_study)
+        add_test(NAME axisymmetric_variable_transport_qualification COMMAND cfd_variable_transport_study controls)
+        set_tests_properties(axisymmetric_variable_transport_qualification PROPERTIES TIMEOUT 10 LABELS "verification")
+    endif()
+
+    if(TARGET cfd_steady_viscous_pilot)
+        add_test(NAME axisymmetric_steady_viscous_pilot COMMAND cfd_steady_viscous_pilot controls)
+        add_test(NAME axisymmetric_steady_viscous_scaling COMMAND cfd_steady_viscous_pilot scaling-controls)
+        add_test(NAME axisymmetric_steady_viscous_variable COMMAND cfd_steady_viscous_pilot variable-controls)
+        add_test(NAME axisymmetric_steady_viscous_ports COMMAND cfd_steady_viscous_pilot shear-controls)
+        set_tests_properties(axisymmetric_steady_viscous_ports PROPERTIES TIMEOUT 25 LABELS "verification")
+        add_test(NAME axisymmetric_steady_viscous_sparse COMMAND cfd_steady_viscous_pilot sparse-controls)
+        add_test(NAME compressible_case_steady_shear COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/app/SteadyAnnulusShearCaseTests.py"
+            $<TARGET_FILE:cfd_compressible_case> $<TARGET_FILE:cfd_steady_viscous_pilot>
+            "${PROJECT_SOURCE_DIR}/cases/navierStokesAnnularSteadyShear")
+        set_tests_properties(compressible_case_steady_shear PROPERTIES TIMEOUT 65 LABELS "io;integration")
+        add_test(NAME compressible_case_steady_viscous COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/app/SteadyViscousCaseTests.py"
+            $<TARGET_FILE:cfd_compressible_case> $<TARGET_FILE:cfd_steady_viscous_pilot>
+            "${PROJECT_SOURCE_DIR}/cases/navierStokesAnnularSteadyConduction")
+        set_tests_properties(compressible_case_steady_viscous PROPERTIES TIMEOUT 25 LABELS "io;integration")
+        set_tests_properties(axisymmetric_steady_viscous_pilot axisymmetric_steady_viscous_scaling
+            PROPERTIES TIMEOUT 20 LABELS "verification")
+        set_tests_properties(axisymmetric_steady_viscous_variable PROPERTIES TIMEOUT 25 LABELS "verification")
+        set_tests_properties(axisymmetric_steady_viscous_sparse PROPERTIES TIMEOUT 25 LABELS "verification")
+    endif()
 
     cfd_add_test(cfd_navier_stokes_open_boundary_tests navier_stokes_open_boundaries
         tests/compressible/NavierStokesOpenBoundaryTests.cpp)

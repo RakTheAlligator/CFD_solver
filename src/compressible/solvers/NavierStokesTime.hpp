@@ -5,6 +5,9 @@
 namespace cfd::detail
 {
 
+void validate_transport_diagnostics(const NavierStokesTimeDiagnostics &diagnostics,
+                                    const AxisymmetricEulerResult &accepted, bool active_transport);
+
 /// Molecular part of a transactional physical-time assembly. Stores only scalar
 /// ledgers and limits per accepted/trial Euler assembly. One viscous workspace
 /// serves both, since its rate is folded into the corresponding Euler buffer.
@@ -12,13 +15,24 @@ class NavierStokesTime
 {
   public:
     NavierStokesTime(const AxisymmetricEulerSpatialOperator &euler, ConstantMolecularTransport transport,
-                     ViscousWallConfiguration walls, double cfl, bool timings, IntegratedTimeSource source);
+                     ViscousWallConfiguration walls, double cfl, bool timings, IntegratedTimeSource source,
+                     ViscousTemperatureContract temperature_contract);
 
     [[nodiscard]] std::span<const EulerIntegralQuantities> sources(double time);
 
     [[nodiscard]] bool has_open_boundaries() const noexcept
     {
         return viscous_.has_open_boundaries();
+    }
+
+    [[nodiscard]] std::span<const ViscousWallPatch> wall_patches() const noexcept
+    {
+        return viscous_.wall_patches();
+    }
+
+    [[nodiscard]] bool has_source() const noexcept
+    {
+        return static_cast<bool>(source_);
     }
 
     void add(const AxisymmetricEulerSpatialOperator &euler, const ConservativeField &field,
@@ -36,6 +50,7 @@ class NavierStokesTime
 
     [[nodiscard]] std::size_t workspace_bytes() const noexcept;
     void rejected(NavierStokesRejection reason);
+    void restore_diagnostics(const NavierStokesTimeDiagnostics &diagnostics, const AxisymmetricEulerResult &accepted);
 
     void accepted(NavierStokesStageRates rates) noexcept
     {
